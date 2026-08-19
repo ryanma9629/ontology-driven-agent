@@ -1,0 +1,493 @@
+"""The ontoda CLI."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Optional, Sequence
+
+from .tbox.loader import TBoxError, load_tbox
+
+
+def _run_validate(path: str, as_json: bool) -> int:
+    try:
+        tbox = load_tbox(path)
+    except TBoxError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "errors": exc.errors or [str(exc)]}, indent=2))
+        else:
+            print(f"\u2717 {exc}", file=sys.stderr)
+            for err in exc.errors or []:
+                print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    summary = {
+        "object_types": len(tbox.object_types),
+        "properties": sum(len(ot.properties) for ot in tbox.object_types.values()),
+        "links": sum(len(ot.links) for ot in tbox.object_types.values()),
+        "actions": sum(len(ot.actions) for ot in tbox.object_types.values()),
+    }
+    if as_json:
+        print(json.dumps({"ok": True, "summary": summary, "warnings": tbox.warnings}, indent=2))
+    else:
+        print(f"\u2713 {path}: valid T-Box")
+        print(
+            f"  object types: {summary['object_types']}, properties: {summary['properties']}, "
+            f"links: {summary['links']}, actions: {summary['actions']}"
+        )
+        for warning in tbox.warnings:
+            print(f"  \u26a0 {warning}")
+    return 0
+
+
+def _add_service_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--tbox",
+        default=os.environ.get("ONTODA_TBOX", "ontoda.yaml"),
+        help="path to the T-Box YAML (env ONTODA_TBOX; default: ontoda.yaml)",
+    )
+    parser.add_argument(
+        "--dsn",
+        default=os.environ.get("ONTODA_DSN"),
+        help="SQLAlchemy DSN for the tenant PostgreSQL (env ONTODA_DSN; required)",
+    )
+    parser.add_argument(
+        "--allow-write-actions",
+        action="store_true",
+        default=os.environ.get("ONTODA_ALLOW_WRITE_ACTIONS") == "1",
+        help="permit write actions without approval (dangerous; default: off)",
+    )
+    parser.add_argument(
+        "--embedding-provider",
+        default=None,
+        help="embedder: 'openai' (default) or 'hash' (env ONTODA_EMBEDDING_PROVIDER)",
+    )
+    parser.add_argument(
+        "--embedding-model",
+        default=None,
+        help="embedding model name (env ONTODA_EMBEDDING_MODEL)",
+    )
+    parser.add_argument(
+        "--embedding-base-url",
+        default=None,
+        help="OpenAI-compatible embeddings base URL (env ONTODA_EMBEDDING_BASE_URL)",
+    )
+    parser.add_argument(
+        "--embedding-api-key",
+        default=None,
+        help="embeddings API key (env ONTODA_EMBEDDING_API_KEY; never commit)",
+    )
+
+
+def _require_dsn(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if not args.dsn:
+        parser.error("--dsn is required (or set ONTODA_DSN)")
+
+
+def _make_service(args: argparse.Namespace):
+    from .recall.factory import embedder_from_env
+    from .service import OntodaService
+
+    embedder = embedder_from_env(
+        provider=args.embedding_provider,
+        model=args.embedding_model,
+        base_url=args.embedding_base_url,
+        api_key=args.embedding_api_key,
+    )
+    return OntodaService.from_config(
+        args.tbox,
+        args.dsn,
+        allow_write_actions=args.allow_write_actions,
+        embedder=embedder,
+    )
+
+
+def _run_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    _require_dsn(args, _SERVE_PARSER)
+    from .api.app import create_app
+    from .tenants import TenantRegistry
+
+    tenants_path = os.environ.get("ONTODA_TENANTS")
+    if tenants_path:
+        registry = TenantRegistry.from_tenants_file(tenants_path)
+        print(f"\u2713 {len(registry._factories)} tenant(s) from {tenants_path}")
+    else:
+        api_key = args.api_key or os.environ.get("ONTODA_API_KEY", "dev")
+        registry = TenantRegistry.single(
+            args.tbox,
+            args.dsn,
+            api_key=api_key,
+            allow_write_actions=args.allow_write_actions,
+        )
+        print(f"\u2713 single tenant, API key: {api_key!r}")
+
+    from .tracing import init_tracing
+
+    if os.environ.get("ONTODA_OTEL_ENDPOINT"):
+        init_tracing("ontoda", use_console=False)
+        print(f"\u2713 OpenTelemetry traces -> {os.environ['ONTODA_OTEL_ENDPOINT']}")
+
+    app = create_app(registry)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+def _run_mcp(args: argparse.Namespace) -> int:
+    _require_dsn(args, _MCP_PARSER)
+    from .api.mcp import create_mcp
+
+    service = _make_service(args)
+    mcp = create_mcp(service, host=args.host, port=args.port)
+    mcp.run(transport=args.transport)
+    return 0
+
+
+def _run_drift_check(args: argparse.Namespace) -> int:
+    _require_dsn(args, _DRIFT_PARSER)
+    import sqlalchemy as sa
+
+    from .drift import check_mapping
+    from .tbox.loader import load_tbox
+
+    tbox = load_tbox(args.tbox)
+    engine = sa.create_engine(args.dsn)
+    try:
+        issues = check_mapping(engine, tbox)
+    finally:
+        engine.dispose()
+    if args.json:
+        print(json.dumps({"ok": not issues, "issues": [i.__dict__ for i in issues]}, indent=2))
+    elif issues:
+        print(f"\u2717 {len(issues)} mapping issue(s) in {args.tbox}:", file=sys.stderr)
+        for issue in issues:
+            print(f"  - {issue.path}: {issue.message}", file=sys.stderr)
+        return 1
+    else:
+        print(f"\u2713 {args.tbox}: mappings match the database")
+    return 0
+
+
+def _run_approvals(args: argparse.Namespace) -> int:
+    _require_dsn(args, _APPROVALS_PARSER)
+    import sqlalchemy as sa
+
+    from . import actions
+
+    engine = sa.create_engine(args.dsn)
+    try:
+        if args.approval_cmd == "list":
+            for item in actions.list_approvals(engine, status=args.status):
+                print(
+                    f"#{item['id']} {item['status']:<8} {item['concept']}.{item['action']} "
+                    f"key={item['instance_key']} args={json.dumps(item['args'], sort_keys=True)}"
+                )
+            return 0
+        status = "approved" if args.approval_cmd == "approve" else "denied"
+        if actions.set_approval_status(engine, args.id, status):
+            print(f"\u2713 approval #{args.id} {status}")
+            return 0
+        print(f"\u2717 approval #{args.id} not found or already decided", file=sys.stderr)
+        return 1
+    finally:
+        engine.dispose()
+
+
+def _run_index(args: argparse.Namespace) -> int:
+    _require_dsn(args, _INDEX_PARSER)
+    from .snapshots import register
+
+    service = _make_service(args)
+    service._ensure_indexed()
+    register(service._engine, service.snapshot_hash)
+    print(
+        f"\u2713 indexed snapshot {service.snapshot_hash[:12]}\u2026 "
+        f"({len(service.tbox.object_types)} object types)"
+    )
+    return 0
+
+
+def _run_snapshots(args: argparse.Namespace) -> int:
+    _require_dsn(args, _SNAPSHOTS_PARSER)
+    import sqlalchemy as sa
+
+    from .snapshots import gc_snapshots, list_snapshots
+
+    engine = sa.create_engine(args.dsn)
+    try:
+        if args.snapshot_cmd == "list":
+            snapshots = list_snapshots(engine)
+            if not snapshots:
+                print("(no snapshots indexed)")
+            for s in snapshots:
+                print(
+                    f"{s['snapshot_hash'][:12]}\u2026  created={s['created_at']} "
+                    f"last_indexed={s['last_indexed_at']}"
+                )
+            return 0
+        if args.snapshot_cmd == "gc":
+            removed = gc_snapshots(engine, older_than_days=args.older_than_days)
+            print(f"\u2713 collected {removed} stale snapshot(s)")
+            return 0
+    finally:
+        engine.dispose()
+    return 2
+
+
+def _run_eval_recall(args: argparse.Namespace) -> int:
+    _require_dsn(args, _EVAL_PARSER)
+    import yaml
+
+    from .eval import evaluate
+
+    with open(args.golden, encoding="utf-8") as handle:
+        golden = yaml.safe_load(handle) or []
+    service = _make_service(args)
+    service._ensure_indexed()
+
+    def recall_fn(query: str, top_k: int) -> list[dict]:
+        return service.recall(query, top_k=top_k, threshold=args.threshold)["cards"]
+
+    result = evaluate(golden, recall_fn, k=args.k)
+    for item in result.queries:
+        print(
+            f"{item.query!r:28} p@{args.k}={item.precision_at_k:.2f} "
+            f"r@{args.k}={item.recall_at_k:.2f} hits={item.hits}"
+        )
+    agg = result.aggregate()
+    print(
+        f"\nmean p@{args.k}={agg['mean_precision_at_k']:.2f}  "
+        f"mean r@{args.k}={agg['mean_recall_at_k']:.2f}"
+    )
+    if args.min_precision is not None and agg["mean_precision_at_k"] < args.min_precision:
+        print(
+            f"\u2717 mean precision below gate {args.min_precision}",
+            file=sys.stderr,
+        )
+        return 1
+    if args.min_recall is not None and agg["mean_recall_at_k"] < args.min_recall:
+        print(f"\u2717 mean recall below gate {args.min_recall}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _run_feedback(args: argparse.Namespace) -> int:
+    _require_dsn(args, _FEEDBACK_PARSER)
+    import sqlalchemy as sa
+
+    from . import feedback
+
+    engine = sa.create_engine(args.dsn)
+    try:
+        rows = feedback.report(engine, min_downvotes=args.min_downvotes)
+        if not rows:
+            print("(no thumbs-down feedback to suggest aliases for)")
+            return 0
+        for row in rows:
+            print(
+                f"{row['concept']:<12} {row['downvotes']}x down  "
+                f"query={row['query']!r}  suggested_aliases={row['suggested_aliases']}"
+            )
+        print(
+            "\nAdd winning words to the T-Box `aliases` and reindex "
+            "(`ontoda index`) to close the loop."
+        )
+        return 0
+    finally:
+        engine.dispose()
+
+
+def _run_demo(args: argparse.Namespace) -> int:
+    _require_dsn(args, _DEMO_PARSER)
+    from dotenv import load_dotenv
+
+    from .demo import ChatClient, DemoAgent
+
+    load_dotenv()
+    chat_base = args.chat_base_url or os.environ.get(
+        "ONTODA_CHAT_BASE_URL",
+        "https://llm-iq7g8idyxzuzaqg9.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    )
+    chat_model = args.chat_model or os.environ.get("ONTODA_CHAT_MODEL", "qwen-max")
+    chat_key = args.chat_api_key or os.environ.get("ONTODA_CHAT_API_KEY") or os.environ.get(
+        "ONTODA_EMBEDDING_API_KEY"
+    )
+    if not chat_key:
+        print("\u2717 ONTODA_CHAT_API_KEY (or ONTODA_EMBEDDING_API_KEY) is not set", file=sys.stderr)
+        return 1
+
+    service = _make_service(args)
+    agent = DemoAgent(service, ChatClient(chat_base, chat_key, chat_model))
+    print(f"\u2713 demo agent ready (model={chat_model}); tools: recall/expand/query/action/domains\n")
+
+    if args.question:
+        print(agent.run(args.question))
+        return 0
+
+    print("Ask a question about the ontology ('quit' to exit):")
+    while True:
+        try:
+            question = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not question:
+            continue
+        if question.lower() in {"quit", "exit"}:
+            break
+        print(agent.run(question))
+        print()
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="ontoda", description="Ontoda ontology service tooling")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    pv = sub.add_parser("validate", help="validate an ontoda.yaml T-Box file")
+    pv.add_argument(
+        "path",
+        nargs="?",
+        default="ontoda.yaml",
+        help="path to the T-Box YAML (default: ontoda.yaml)",
+    )
+    pv.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+
+    ps = sub.add_parser("serve", help="run the REST API (the five tools over HTTP)")
+    _add_service_args(ps)
+    ps.add_argument("--host", default="127.0.0.1")
+    ps.add_argument("--port", type=int, default=8000)
+    ps.add_argument(
+        "--api-key",
+        default=None,
+        help="single-tenant API key (env ONTODA_API_KEY; default 'dev'). "
+        "Set ONTODA_TENANTS to a tenants YAML for multi-tenancy.",
+    )
+
+    pm = sub.add_parser("mcp", help="run the MCP server (the five tools over MCP)")
+    _add_service_args(pm)
+    pm.add_argument("--host", default="127.0.0.1")
+    pm.add_argument("--port", type=int, default=8001)
+    pm.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http"],
+        default="stdio",
+        help="MCP transport (default: stdio)",
+    )
+
+    pd = sub.add_parser(
+        "drift-check",
+        help="check T-Box mappings against the database (information_schema)",
+    )
+    _add_service_args(pd)
+    pd.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+
+    pa = sub.add_parser("approvals", help="manage write-action approvals (ADR-0006)")
+    _common = argparse.ArgumentParser(add_help=False)
+    _common.add_argument(
+        "--dsn", default=os.environ.get("ONTODA_DSN"), help="SQLAlchemy DSN (env ONTODA_DSN)"
+    )
+    pasub = pa.add_subparsers(dest="approval_cmd", required=True)
+    pal = pasub.add_parser("list", parents=[_common], help="list approvals")
+    pal.add_argument("--status", default=None, choices=["pending", "approved", "denied"])
+    pap = pasub.add_parser("approve", parents=[_common], help="approve a pending write action")
+    pap.add_argument("id", type=int, help="approval id")
+    pad = pasub.add_parser("deny", parents=[_common], help="deny a pending write action")
+    pad.add_argument("id", type=int, help="approval id")
+
+    pi = sub.add_parser("index", help="build the recall index for a T-Box snapshot")
+    _add_service_args(pi)
+
+    psn = sub.add_parser("snapshots", help="manage T-Box snapshots (SPEC §11)")
+    psn_common = argparse.ArgumentParser(add_help=False)
+    psn_common.add_argument(
+        "--dsn", default=os.environ.get("ONTODA_DSN"), help="SQLAlchemy DSN (env ONTODA_DSN)"
+    )
+    psnsub = psn.add_subparsers(dest="snapshot_cmd", required=True)
+    psn_list = psnsub.add_parser("list", parents=[psn_common], help="list indexed snapshots")
+    psn_gc = psnsub.add_parser("gc", parents=[psn_common], help="collect stale snapshots")
+    psn_gc.add_argument("--older-than-days", type=int, default=30, help="age cutoff (default: 30)")
+
+    pe = sub.add_parser(
+        "eval-recall",
+        help="score recall against a golden set (precision@k/recall@k, SPEC §13)",
+    )
+    _add_service_args(pe)
+    pe.add_argument("--golden", required=True, help="golden set YAML: [{query, expected: [...]}]")
+    pe.add_argument("--k", type=int, default=3, help="top-k (default: 3)")
+    pe.add_argument("--threshold", type=float, default=0.4, help="semantic threshold")
+    pe.add_argument("--min-precision", type=float, default=None, help="CI gate: min mean precision@k")
+    pe.add_argument("--min-recall", type=float, default=None, help="CI gate: min mean recall@k")
+
+    pf = sub.add_parser("feedback", help="recall feedback loop (SPEC §13)")
+    pf_common = argparse.ArgumentParser(add_help=False)
+    pf_common.add_argument(
+        "--dsn", default=os.environ.get("ONTODA_DSN"), help="SQLAlchemy DSN (env ONTODA_DSN)"
+    )
+    pfsub = pf.add_subparsers(dest="feedback_cmd", required=True)
+    pfr = pfsub.add_parser("report", parents=[pf_common], help="suggest aliases from thumbs-down")
+    pfr.add_argument("--min-downvotes", type=int, default=1, help="threshold (default: 1)")
+
+    pdemo = sub.add_parser(
+        "demo",
+        help="run the reference agent (pull-based demo, F1-B)",
+    )
+    _add_service_args(pdemo)
+    pdemo.add_argument("--question", default=None, help="ask one question and exit")
+    pdemo.add_argument("--chat-model", default=None, help="chat model (env ONTODA_CHAT_MODEL)")
+    pdemo.add_argument("--chat-base-url", default=None, help="chat base URL (env ONTODA_CHAT_BASE_URL)")
+    pdemo.add_argument("--chat-api-key", default=None, help="chat API key (env ONTODA_CHAT_API_KEY)")
+
+    args = parser.parse_args(argv)
+
+    # stash the parsers so the run handlers can call parser.error on bad args
+    global _SERVE_PARSER, _MCP_PARSER, _DRIFT_PARSER, _APPROVALS_PARSER, _INDEX_PARSER
+    global _SNAPSHOTS_PARSER, _EVAL_PARSER, _FEEDBACK_PARSER, _DEMO_PARSER
+    _SERVE_PARSER = ps
+    _MCP_PARSER = pm
+    _DRIFT_PARSER = pd
+    _APPROVALS_PARSER = pa
+    _INDEX_PARSER = pi
+    _SNAPSHOTS_PARSER = psn
+    _EVAL_PARSER = pe
+    _FEEDBACK_PARSER = pf
+    _DEMO_PARSER = pdemo
+
+    if args.command == "validate":
+        return _run_validate(args.path, args.json)
+    try:
+        if args.command == "serve":
+            return _run_serve(args)
+        if args.command == "mcp":
+            return _run_mcp(args)
+        if args.command == "drift-check":
+            return _run_drift_check(args)
+        if args.command == "approvals":
+            return _run_approvals(args)
+        if args.command == "index":
+            return _run_index(args)
+        if args.command == "snapshots":
+            return _run_snapshots(args)
+        if args.command == "eval-recall":
+            return _run_eval_recall(args)
+        if args.command == "feedback":
+            return _run_feedback(args)
+        if args.command == "demo":
+            return _run_demo(args)
+    except (ValueError, TBoxError) as exc:
+        print(f"\u2717 {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
+_SERVE_PARSER: Optional[argparse.ArgumentParser] = None
+_MCP_PARSER: Optional[argparse.ArgumentParser] = None
+_DRIFT_PARSER: Optional[argparse.ArgumentParser] = None
+_APPROVALS_PARSER: Optional[argparse.ArgumentParser] = None
+_INDEX_PARSER: Optional[argparse.ArgumentParser] = None
+_SNAPSHOTS_PARSER: Optional[argparse.ArgumentParser] = None
+_EVAL_PARSER: Optional[argparse.ArgumentParser] = None
+_FEEDBACK_PARSER: Optional[argparse.ArgumentParser] = None
+_DEMO_PARSER: Optional[argparse.ArgumentParser] = None

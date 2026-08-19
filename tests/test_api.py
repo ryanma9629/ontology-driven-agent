@@ -1,0 +1,158 @@
+"""Tests for the REST transport: the five tools over FastAPI (SPEC §7/§8)."""
+
+from __future__ import annotations
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from ontoda.api.app import create_app
+from ontoda.service import OntodaService
+from ontoda.tbox.loader import load_tbox
+
+TEST_DSN_URL = "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook"
+
+
+API_KEY = "test-key"
+
+
+def _post(client, url, payload):
+    return client.post(url, json=payload, headers={"Authorization": f"Bearer {API_KEY}"})
+
+
+def _make_client(engine, service=None, **kwargs):
+    from ontoda.tenants import TenantRegistry
+
+    registry = TenantRegistry()
+    registry.register_service(
+        API_KEY,
+        service or OntodaService(load_tbox("examples/chinook.yaml"), engine, **kwargs),
+    )
+    return TestClient(create_app(registry))
+
+
+@pytest.fixture(scope="module")
+def client(engine):
+    return _make_client(engine)
+
+
+def test_health(client) -> None:
+    assert client.get("/health").json() == {"ok": True}
+
+
+def test_recall_ok_envelope(client) -> None:
+    body = _post(client, "/tools/recall_ontology", {"query": "bill"}).json()
+    assert body["ok"] is True
+    assert body["data"]["cards"][0]["name"] == "Invoice"
+
+
+def test_expand_ok_envelope(client) -> None:
+    body = _post(client, "/tools/expand", {"concept": "Track"}).json()
+    assert body["ok"] is True
+    assert body["data"]["concept"]["name"] == "Track"
+
+
+def test_domains_ok_envelope(client) -> None:
+    body = _post(client, "/tools/ontology_domains", {}).json()
+    assert body["ok"] is True
+    assert len(body["data"]["domains"]) == 3
+
+
+def test_query_ok_envelope(client) -> None:
+    body = _post(client, "/tools/query_ontology", {"query": {"select": "Employee"}}).json()
+    assert body["ok"] is True
+    assert len(body["data"]["items"]) == 8
+
+
+def test_query_error_envelope(client) -> None:
+    body = _post(client, "/tools/query_ontology", {"query": {"select": "Nope"}}).json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "unknown_concept"
+
+
+def test_invoke_write_blocked_envelope(client) -> None:
+    body = _post(
+        client, "/tools/invoke_action",
+        {"concept": "Playlist", "action": "rename", "key": 1, "args": {"name": "x"}},
+    ).json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "action_needs_approval"
+
+
+def test_invalid_request_body_envelope(client) -> None:
+    body = _post(client, "/tools/recall_ontology", {"query": 123}).json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "validation_error"
+
+
+def test_schema_drift_mapped_from_missing_table(tmp_path, engine) -> None:
+    yaml_file = tmp_path / "ghost.yaml"
+    yaml_file.write_text(
+        "version: 1\n"
+        "object_types:\n"
+        "  Ghost:\n"
+        "    description: maps to a missing table\n"
+        "    source: missing_table\n"
+        "    properties:\n"
+        "      a: { type: string }\n",
+        encoding="utf-8",
+    )
+    client = _make_client(engine, service=OntodaService(load_tbox(str(yaml_file)), engine))
+    body = _post(client, "/tools/query_ontology", {"query": {"select": "Ghost"}}).json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "schema_drift"
+
+
+def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
+    # SPEC §9: statement timeout 5s. A cancelled statement surfaces as the
+    # 'timeout' code, not a generic db_error.
+    yaml_file = tmp_path / "sleepy.yaml"
+    yaml_file.write_text(
+        "version: 1\n"
+        "object_types:\n"
+        "  Sleepy:\n"
+        "    description: a property that sleeps per row\n"
+        "    source: track\n"
+        "    key: track_id\n"
+        "    properties:\n"
+        "      slow:\n"
+        "        type: int\n"
+        "        source: \"pg_sleep(1)\"\n",
+        encoding="utf-8",
+    )
+    timeout_engine = sa.create_engine(
+        TEST_DSN_URL,
+        connect_args={"options": "-c statement_timeout=200"},
+    )
+    try:
+        client = _make_client(
+            timeout_engine, service=OntodaService(load_tbox(str(yaml_file)), timeout_engine)
+        )
+        body = _post(
+            client, "/tools/query_ontology", {"query": {"select": "Sleepy", "limit": 1}}
+        ).json()
+        assert body["ok"] is False
+        assert body["error"]["code"] == "timeout"
+    finally:
+        timeout_engine.dispose()
+    # a runtime SQL error (division by zero) must not leak the SQL text
+    yaml_file = tmp_path / "boom.yaml"
+    yaml_file.write_text(
+        "version: 1\n"
+        "object_types:\n"
+        "  Boom:\n"
+        "    description: a property that explodes at runtime\n"
+        "    source: track\n"
+        "    key: track_id\n"
+        "    properties:\n"
+        "      oops:\n"
+        "        type: decimal\n"
+        "        source: \"1/0\"\n",
+        encoding="utf-8",
+    )
+    client = _make_client(engine, service=OntodaService(load_tbox(str(yaml_file)), engine))
+    response = _post(client, "/tools/query_ontology", {"query": {"select": "Boom"}})
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "db_error"
+    assert "1/0" not in response.text

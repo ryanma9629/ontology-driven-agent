@@ -1,0 +1,92 @@
+# A complete, valid T-Box example (SPEC §4).
+version: 1
+
+domains:
+  order_management: "Receiving and fulfilling orders."
+  billing: "Invoicing and payment."
+
+object_types:
+  Customer:
+    description: "A buyer who places orders."
+    domain: order_management
+    aliases: [client, buyer]
+    source: customers
+    key: id
+    properties:
+      name:
+        type: string
+        description: "Display name of the customer."
+        source: full_name
+      tier:
+        type: enum
+        description: "Customer tier used for prioritization."
+        values: [regular, gold, vip]
+        source: meta.tier
+      total_spend:
+        type: decimal
+        description: "Lifetime order value."
+        source: "SUM(orders.total)"
+    links:
+      orders:
+        target: Order
+        cardinality: "1:N"
+        inverse: customer
+        description: "Orders placed by this customer."
+        source: { via: customer_id }
+    actions:
+      mark_vip:
+        description: "Promote this customer to VIP."
+        idempotent: true
+        inputs:
+          reason:
+            type: string
+            required: true
+            description: "Why the promotion is granted."
+        outputs:
+          new_tier:
+            type: enum
+            values: [regular, gold, vip]
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE customers SET meta = jsonb_set(meta, '{tier}', '\"vip\"') WHERE id = :id"
+
+  Order:
+    description: "A customer's request for goods."
+    domain: order_management
+    source: orders
+    key: id
+    properties:
+      amount:
+        type: decimal
+        description: "Total order value in base currency."
+        source: total
+      status:
+        type: enum
+        description: "Current fulfillment status."
+        values: [pending, paid, shipped, cancelled]
+      created_at:
+        type: datetime
+        description: "When the order was placed."
+    links:
+      customer:
+        target: Customer
+        cardinality: "N:1"
+        inverse: orders
+        description: "Who placed this order."
+        source: { via: customer_id }
+    actions:
+      cancel:
+        description: "Cancel the order and restock items."
+        inputs:
+          reason:
+            type: string
+            required: true
+        outputs:
+          new_status:
+            type: enum
+            values: [pending, paid, shipped, cancelled]
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE orders SET status = 'cancelled' WHERE id = :id"

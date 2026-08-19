@@ -1,0 +1,69 @@
+"""Tests for the recall feedback loop (SPEC §13): capture + alias suggestions."""
+
+from __future__ import annotations
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from ontoda.api.app import create_app
+from ontoda.feedback import report
+from ontoda.service import OntodaService
+from ontoda.tenants import TenantRegistry
+from ontoda.tbox.loader import load_tbox
+
+API_KEY = "test-key"
+
+
+@pytest.fixture(scope="module")
+def service(engine):
+    return OntodaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
+
+
+def test_record_and_report_suggests_aliases(service, engine) -> None:
+    # isolate: the feedback table persists across runs
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM ontoda.recall_feedback WHERE tenant = 'acme'"))
+    # a query that keeps getting thumbs-down for a concept suggests aliases
+    for _ in range(3):
+        service.recall_feedback("bill", "Invoice", liked=False)
+    service.recall_feedback("bill", "Invoice", liked=True)  # one positive: excluded
+    rows = report(service._engine, min_downvotes=2)
+    assert any(
+        r["concept"] == "Invoice" and "bill" in r["query"] and r["downvotes"] >= 3
+        for r in rows
+    )
+
+
+def test_positive_feedback_only_produces_no_suggestions(service, engine) -> None:
+    service.recall_feedback("song", "Track", liked=True)
+    rows = report(service._engine, min_downvotes=1)
+    assert all("song" not in r["query"] for r in rows)
+
+
+def test_feedback_report_returns_query_words_as_candidate_aliases(service, engine) -> None:
+    service.recall_feedback("receipt statement", "Invoice", liked=False)
+    rows = report(service._engine, min_downvotes=1)
+    suggestion = next(r for r in rows if r["concept"] == "Invoice" and "receipt statement" in r["query"])
+    assert suggestion["suggested_aliases"]  # words from the failing query
+
+
+def test_rest_feedback_endpoint(engine) -> None:
+    registry = TenantRegistry()
+    registry.register_service(
+        API_KEY, OntodaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
+    )
+    client = TestClient(create_app(registry))
+    ok = client.post(
+        "/feedback/recall",
+        json={"query": "album record", "concept": "Album", "liked": False},
+        headers={"Authorization": f"Bearer {API_KEY}"},
+    ).json()
+    assert ok["ok"] is True
+
+    denied = client.post(
+        "/feedback/recall",
+        json={"query": "x", "concept": "Album", "liked": True},
+    ).json()
+    assert denied["ok"] is False
+    assert denied["error"]["code"] == "permission_denied"

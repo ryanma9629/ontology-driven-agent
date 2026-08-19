@@ -1,0 +1,321 @@
+"""Tests for the SQL rewrite engine (SPEC §6): DSL -> SQLAlchemy select.
+
+Fixture T-Box exercises every mapping form: plain columns, JSON-path
+properties, SQL-expression properties, FK links (both directions), M:N
+join tables, raw-condition links, self-referential links, missing keys.
+"""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from ontoda.query.dsl import Query
+from ontoda.query.errors import QueryError
+from ontoda.query.rewrite import build_query
+from ontoda.tbox.loader import parse_tbox
+
+TBOX_RAW = {
+    "object_types": {
+        "Customer": {
+            "description": "A buyer who places orders.",
+            "source": "customers",
+            "key": "id",
+            "properties": {
+                "name": {"type": "string", "source": "full_name"},
+                "tier": {"type": "enum", "values": ["regular", "gold", "vip"], "source": "meta.tier"},
+                "total_spend": {"type": "decimal", "source": "SUM(orders.total)"},
+            },
+        },
+        "Order": {
+            "description": "A request for goods.",
+            "source": "orders",
+            "key": "id",
+            "properties": {
+                "amount": {"type": "decimal", "source": "total"},
+                "status": {"type": "enum", "values": ["pending", "paid", "shipped", "cancelled"]},
+                "created_at": {"type": "datetime"},
+            },
+            "links": {
+                "customer": {
+                    "target": "Customer",
+                    "cardinality": "N:1",
+                    "source": {"via": "customer_id"},
+                    "description": "Who placed this order.",
+                },
+                "items": {
+                    "target": "OrderItem",
+                    "cardinality": "1:N",
+                    "source": {"via": "order_id"},
+                    "description": "Line items on this order.",
+                },
+                "tags": {
+                    "target": "Tag",
+                    "cardinality": "M:N",
+                    "source": {"join_table": "order_tags", "left": "order_id", "right": "tag_id"},
+                    "description": "Labels attached to this order.",
+                },
+                "org": {
+                    "target": "Organization",
+                    "cardinality": "N:1",
+                    "source": {"condition": "{self}.org_id = {target}.id"},
+                    "description": "Organization that owns this order.",
+                },
+            },
+        },
+        "OrderItem": {
+            "description": "A line on an order.",
+            "source": "order_items",
+            "key": "id",
+            "properties": {"qty": {"type": "int"}},
+        },
+        "Tag": {
+            "description": "A label.",
+            "source": "tags",
+            "key": "id",
+            "properties": {"label": {"type": "string"}},
+        },
+        "Organization": {
+            "description": "An organization.",
+            "source": "orgs",
+            "key": "id",
+            "properties": {"name": {"type": "string"}},
+            "links": {
+                "owner": {
+                    "target": "Organization",
+                    "cardinality": "N:1",
+                    "source": {"via": "parent_id"},
+                    "description": "Parent organization.",
+                }
+            },
+        },
+        "Note": {
+            "description": "A free-form note (no key declared).",
+            "source": "notes",
+            "properties": {"text": {"type": "string"}},
+        },
+        "Derived": {
+            "description": "Inline query source, must be rejected in v1.",
+            "source": "SELECT * FROM orders WHERE active",
+            "properties": {"amount": {"type": "decimal"}},
+        },
+    }
+}
+
+
+@pytest.fixture(scope="module")
+def tbox():
+    return parse_tbox(TBOX_RAW)
+
+
+def sql(cq) -> str:
+    # Compile for the target dialect (PostgreSQL) with literal binds so
+    # tests assert the real SQL text, not bound-parameter placeholders.
+    return str(cq.statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+def test_select_default_projection(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order"))
+    s = sql(cq)
+    assert "FROM orders" in s
+    assert "orders.id" in s and "orders.total" in s and "orders.status" in s
+    assert [c.path for c in cq.output_columns] == ["id", "amount", "status", "created_at"]
+    assert cq.truncated is False
+    assert cq.effective_limit == 100
+
+
+def test_default_key_is_id(tbox) -> None:
+    cq = build_query(tbox, Query(select="Note"))
+    assert "notes.id" in sql(cq)
+    assert [c.path for c in cq.output_columns] == ["id", "text"]
+
+
+def test_where_equality(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"status": "paid"}))
+    assert "orders.status =" in sql(cq)
+
+
+def test_where_on_key_column(tbox) -> None:
+    # the key is not a declared property, but filtering by it must work
+    cq = build_query(tbox, Query(select="Order", where={"id": 7}))
+    assert "orders.id =" in sql(cq)
+
+
+def test_where_in_list(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"status": ["paid", "shipped"]}))
+    assert "orders.status IN" in sql(cq)
+
+
+def test_where_operator_map_combined_with_and(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"amount": {"$gt": 100, "$lte": 500}}))
+    s = sql(cq)
+    assert "orders.total >" in s
+    assert "orders.total <=" in s
+
+
+def test_where_contains_is_ilike(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"status": {"$contains": "paid"}}))
+    assert "ILIKE" in sql(cq)
+
+
+def test_where_link_path_joins_target(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"customer.name": "Acme"}))
+    s = sql(cq)
+    assert "JOIN customers ON orders.customer_id = customers.id" in s
+    assert "customers.full_name =" in s
+
+
+def test_where_jsonpath_property(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"customer.tier": "gold"}))
+    s = sql(cq)
+    assert "jsonb_extract_path_text(customers.meta, 'tier')" in s
+
+
+def test_one_to_many_fk_on_target_side(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"items.qty": 5}))
+    assert "JOIN order_items ON orders.id = order_items.order_id" in sql(cq)
+
+
+def test_many_to_many_join_table(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"tags.label": "urgent"}))
+    s = sql(cq)
+    assert "JOIN order_tags ON orders.id = order_tags.order_id" in s
+    assert "JOIN tags ON order_tags.tag_id = tags.id" in s
+    assert "tags.label =" in s
+
+
+def test_condition_link_substitutes_aliases(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"org.name": "Acme"}))
+    assert "JOIN orgs ON orders.org_id = orgs.id" in sql(cq)
+
+
+def test_project_subset(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", project=["amount"]))
+    assert "orders.total" in sql(cq)
+    assert "orders.status" not in sql(cq)
+    assert [c.path for c in cq.output_columns] == ["amount"]
+
+
+def test_traverse_projects_linked_properties(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(select="Order", project=["amount"], traverse=[{"link": "customer", "project": ["name"]}]),
+    )
+    s = sql(cq)
+    assert "JOIN customers ON orders.customer_id = customers.id" in s
+    assert "customers.full_name" in s
+    assert [c.path for c in cq.output_columns] == ["amount", "customer.name"]
+
+
+def test_traverse_default_project(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", traverse=[{"link": "customer"}]))
+    assert [c.path for c in cq.output_columns][4:] == [
+        "customer.id",
+        "customer.name",
+        "customer.tier",
+        "customer.total_spend",
+    ]
+
+
+def test_join_reused_between_where_and_traverse(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            where={"customer.name": "Acme"},
+            traverse=[{"link": "customer", "project": ["name"]}],
+        ),
+    )
+    assert sql(cq).count("JOIN customers") == 1
+
+
+def test_order_by_and_paging(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(select="Order", order_by=[{"property": "amount", "direction": "desc"}], limit=20, offset=10),
+    )
+    s = sql(cq)
+    assert "ORDER BY orders.total DESC" in s
+    assert "LIMIT 20 OFFSET 10" in s
+
+
+def test_limit_capped_at_100(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", limit=500))
+    assert cq.effective_limit == 100
+    assert cq.truncated is True
+    assert "LIMIT 100" in sql(cq)
+
+
+def test_unknown_select_type(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Nope"))
+    assert exc.value.code == "unknown_concept"
+
+
+def test_unknown_where_property(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", where={"nope": 1}))
+    assert exc.value.code == "unknown_concept"
+
+
+def test_unknown_link_in_path(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", where={"nope.x": 1}))
+    assert exc.value.code == "unknown_concept"
+
+
+def test_filtering_directly_on_link_rejected(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", where={"customer": "x"}))
+    assert exc.value.code == "validation_error"
+
+
+def test_unknown_project_property(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", project=["nope"]))
+    assert exc.value.code == "unknown_concept"
+
+
+def test_unknown_traverse_link(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", traverse=[{"link": "nope"}]))
+    assert exc.value.code == "unknown_concept"
+
+
+def test_traverse_on_one_to_many_rejected(tbox) -> None:
+    # inline traverse on 1:N would multiply rows and break LIMIT semantics
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", traverse=[{"link": "items"}]))
+    assert exc.value.code == "validation_error"
+
+
+def test_traverse_on_many_to_many_rejected(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", traverse=[{"link": "tags"}]))
+    assert exc.value.code == "validation_error"
+
+
+def test_numeric_filter_rejects_string(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", where={"amount": "abc"}))
+    assert exc.value.code == "validation_error"
+
+
+def test_self_referential_chain_within_depth(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"org.owner.owner.name": "x"}))
+    s = sql(cq)
+    assert "orgs_1" in s  # second orgs table is aliased
+    assert "orgs_2" in s  # third orgs table is aliased
+
+
+def test_chain_beyond_depth_three_is_too_expensive(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", where={"org.owner.owner.owner.name": "x"}))
+    assert exc.value.code == "query_too_expensive"
+
+
+def test_inline_query_source_rejected_with_view_hint(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Derived"))
+    assert exc.value.code == "validation_error"
+    assert "view" in exc.value.message

@@ -1,0 +1,164 @@
+"""REST transport: the five tools over HTTP (SPEC §7, §8, §12).
+
+Every ``/tools/*`` request is authenticated by ``Authorization: Bearer
+<api_key>`` (or ``X-API-Key``) and routed to that tenant's service. All
+tool responses return the SPEC §8 envelope with HTTP 200; the envelope
+carries the success/failure state.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from ..errors import OntodaError
+from ..service import OntodaService
+from ..tenants import TenantRegistry
+from .envelope import err, guard, ok
+
+
+class RecallRequest(BaseModel):
+    query: str
+    top_k: int = 8
+    domain: Optional[str] = None
+    threshold: float = 0.4
+    token_budget: int = 2000
+
+
+class ExpandRequest(BaseModel):
+    concept: str
+
+
+class QueryRequest(BaseModel):
+    query: dict
+    cursor: Optional[str] = None
+
+
+class InvokeActionRequest(BaseModel):
+    concept: str
+    action: str
+    key: Any
+    args: dict = Field(default_factory=dict)
+    idempotency_key: Optional[str] = None
+    approval_id: Optional[int] = None
+
+
+class FeedbackRequest(BaseModel):
+    query: str
+    concept: str
+    liked: bool
+
+
+def _api_key(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.headers.get("x-api-key", "")
+
+
+def create_app(registry: TenantRegistry) -> FastAPI:
+    app = FastAPI(title="Ontoda", version="0.1.0")
+
+    @app.middleware("http")
+    async def log_requests(request: Request, call_next):
+        import json
+        import logging
+        import time
+
+        from ..tracing import get_tracer
+
+        start = time.perf_counter()
+        with get_tracer().start_as_current_span("http_request") as span:
+            response = await call_next(request)
+            span.set_attribute("method", request.method)
+            span.set_attribute("path", request.url.path)
+            span.set_attribute("status", response.status_code)
+        logging.getLogger("ontoda.http").info(
+            json.dumps(
+                {
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": response.status_code,
+                    "latency_ms": round((time.perf_counter() - start) * 1000, 2),
+                }
+            )
+        )
+        return response
+
+    def service_for(request: Request) -> OntodaService:
+        service = registry.resolve(_api_key(request))
+        if service is None:
+            raise OntodaError(
+                "permission_denied",
+                "invalid or missing API key",
+                hint="send `Authorization: Bearer <api_key>`",
+            )
+        return service
+
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation(request: Any, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=200, content=err("validation_error", str(exc)))
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"ok": True}
+
+    @app.get("/metrics")
+    def metrics() -> JSONResponse:
+        from fastapi import Response
+
+        from ..metrics import get_metrics
+
+        return Response(
+            content=get_metrics().render(),
+            media_type="text/plain; version=0.0.4",
+        )
+
+    @app.post("/tools/ontology_domains")
+    @guard
+    def ontology_domains(request: Request) -> dict:
+        return service_for(request).domains()
+
+    @app.post("/tools/recall_ontology")
+    @guard
+    def recall_ontology(request: Request, req: RecallRequest) -> dict:
+        return service_for(request).recall(
+            req.query,
+            top_k=req.top_k,
+            domain=req.domain,
+            threshold=req.threshold,
+            token_budget=req.token_budget,
+        )
+
+    @app.post("/tools/expand")
+    @guard
+    def expand(request: Request, req: ExpandRequest) -> dict:
+        return service_for(request).expand(req.concept)
+
+    @app.post("/tools/query_ontology")
+    @guard
+    def query_ontology(request: Request, req: QueryRequest) -> dict:
+        return service_for(request).query(req.query, cursor=req.cursor)
+
+    @app.post("/tools/invoke_action")
+    @guard
+    def invoke_action(request: Request, req: InvokeActionRequest) -> dict:
+        return service_for(request).invoke_action(
+            req.concept,
+            req.action,
+            req.key,
+            req.args,
+            req.idempotency_key,
+            req.approval_id,
+        )
+
+    @app.post("/feedback/recall")
+    @guard
+    def recall_feedback(request: Request, req: FeedbackRequest) -> dict:
+        return service_for(request).recall_feedback(req.query, req.concept, req.liked)
+
+    return app

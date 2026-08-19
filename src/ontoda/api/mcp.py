@@ -1,0 +1,81 @@
+"""MCP transport: the same five tools over the Model Context Protocol.
+
+Exposes one MCP server (FastMCP) with the five tools; the SPEC §8
+envelope is the tool result so agents can read errors as data.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from mcp.server.fastmcp import FastMCP
+
+from ..service import OntodaService
+from .envelope import guard
+
+INSTRUCTIONS = (
+    "Ontoda: an ontology-driven agent service. The T-Box describes the "
+    "domain's object types, properties, links, and actions.\n\n"
+    "Use recall_ontology to discover which concepts are relevant to the "
+    "current task (exact match plus semantic similarity over the T-Box). "
+    "Use expand to get a concept's full definition. Use query_ontology to "
+    "fetch instance data with a structured query, and invoke_action to run "
+    "a permissioned operation. Use ontology_domains for the opt-in domain "
+    "index."
+)
+
+
+def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001) -> FastMCP:
+    mcp = FastMCP("ontoda", instructions=INSTRUCTIONS, host=host, port=port)
+
+    @mcp.tool()
+    @guard
+    def recall_ontology(
+        query: str,
+        top_k: int = 8,
+        domain: Optional[str] = None,
+        threshold: float = 0.4,
+        token_budget: int = 2000,
+    ) -> dict:
+        """Discover relevant T-Box concepts (exact + semantic, hybrid)."""
+        return service.recall(
+            query,
+            top_k=top_k,
+            domain=domain,
+            threshold=threshold,
+            token_budget=token_budget,
+        )
+
+    @mcp.tool()
+    @guard
+    def expand(concept: str) -> dict:
+        """Return the full definition of an object type."""
+        return service.expand(concept)
+
+    @mcp.tool()
+    @guard
+    def query_ontology(query: dict, cursor: Optional[str] = None) -> dict:
+        """Fetch A-Box instances with a structured JSON query."""
+        return service.query(query, cursor=cursor)
+
+    @mcp.tool()
+    @guard
+    def invoke_action(
+        concept: str,
+        action: str,
+        key: Any,
+        args: Optional[dict] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> dict:
+        """Run a permissioned action on an instance (write actions gated)."""
+        return service.invoke_action(
+            concept, action, key, args, idempotency_key=idempotency_key
+        )
+
+    @mcp.tool()
+    @guard
+    def ontology_domains() -> dict:
+        """Return the opt-in domain index (domain names and descriptions)."""
+        return service.domains()
+
+    return mcp

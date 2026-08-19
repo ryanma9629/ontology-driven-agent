@@ -1,0 +1,69 @@
+# Ontoda
+
+Ontology-driven agent infrastructure: a service that lets an agent query a project's ontology at runtime and inject the relevant schema and data into its context.
+
+## Language
+
+**Ontology**:
+A formal description of a domain, split into a schema layer (T-Box) and an instance layer (A-Box), covering the domain's object types, properties, links, and actions.
+_Avoid_: taxonomy, knowledge graph
+
+**T-Box**:
+The schema layer of an ontology — the object types, properties, links, and actions. Declared declaratively (YAML/DSL) and versioned in git.
+_Avoid_: schema, metamodel
+
+**A-Box**:
+The instance layer of an ontology — the actual objects and the links between them. In Ontoda these are rows in an existing PostgreSQL database, exposed through the T-Box.
+_Avoid_: data, records
+
+**Virtual mapping**:
+The binding from a T-Box to an existing PostgreSQL schema so that A-Box instances are existing rows and no data is migrated. Projection-style: an Object Type's `source` is a table, view, or query; a Property's source is a column, JSON path, or SQL expression; a Link's source is a foreign key, join table, or join condition. Ontology queries are rewritten into SQL.
+_Avoid_: ETL, ingestion, materialization
+
+**Typed object model**:
+The ontology metamodel — four primitives: Object Type, Property, Link, Action.
+_Avoid_: RDF/OWL, LPG, property graph
+
+**Object Type**:
+A class of things in the domain, e.g. an order or a customer.
+_Avoid_: class, entity, node
+
+**Property**:
+A scalar attribute of an object type, e.g. an order's amount.
+_Avoid_: attribute, field, column
+
+**Link**:
+A named relationship between two object types, e.g. an order and its customer.
+_Avoid_: relation, edge, association
+
+**Key**:
+The expression that identifies a single A-Box instance of an Object Type — a primary key by default, but may be a composite key, natural key, or expression.
+_Avoid_: id, identifier, primary key
+
+**Action**:
+A named, permissioned operation on an object type with typed inputs and outputs, executable against the mapped database (a parameterized SQL write) or an external HTTP endpoint.
+_Avoid_: method, function, command
+
+**Recall**:
+Discovering which T-Box concepts are relevant to the current task, by exact match plus semantic similarity. Targets the T-Box only.
+_Avoid_: lookup, search
+
+**Structured query**:
+A deterministic fetch of A-Box instances by submitting a typed query against the T-Box; results are rows, not similarity matches.
+_Avoid_: retrieval, recall
+
+**T-Box snapshot**:
+An immutable, content-hash-pinned version of a T-Box that a tenant runs against; sessions stay on the snapshot they started with.
+_Avoid_: live schema, current schema
+
+**Concept card**:
+The unit returned by recall — a compact summary of one Object Type (name, description, and the names of its properties, links, and actions) without full definitions.
+_Avoid_: snippet, summary, hit
+
+**Schema drift**:
+The state where a T-Box mapping no longer matches the physical PostgreSQL schema (a missing table, column, or constraint).
+_Avoid_: mismatch, breakage
+
+**Ontology Service**:
+The standalone product — an HTTP service plus an agent SDK/tool through which agents query the ontology.
+_Avoid_: ontology engine, knowledge service
