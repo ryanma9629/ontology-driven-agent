@@ -419,6 +419,26 @@ class OntodaService:
             "suggestions": feedback.report(self._engine, min_downvotes=min_downvotes)
         }
 
+    def record_question(
+        self, question: str, succeeded: bool, attempts: Optional[list] = None
+    ) -> dict:
+        from . import feedback
+
+        feedback_id = feedback.record_question(
+            self._engine,
+            tenant=self._tenant,
+            snapshot_hash=self.snapshot_hash,
+            question=question,
+            succeeded=succeeded,
+            attempts=attempts,
+        )
+        return {"feedback_id": feedback_id}
+
+    def question_feedback_report(self, min_failures: int = 2) -> dict:
+        from . import feedback
+
+        return {"failed_questions": feedback.question_report(self._engine, min_failures=min_failures)}
+
     # -- domains --------------------------------------------------------
 
     def domains(self) -> dict:

@@ -34,9 +34,14 @@ class ExecutedQuery:
 
 
 def _shape(row: Any, columns: list[OutputColumn]) -> dict[str, Any]:
-    """Turn one result row into a T-Box-named object, nesting dotted paths."""
+    """Turn one result row into a T-Box-named object, nesting dotted paths.
+
+    Internal columns (e.g. the base key for N+1 traverses) are skipped.
+    """
     obj: dict[str, Any] = {}
     for column, value in zip(columns, row):
+        if column.internal:
+            continue
         parts = column.path.split(".")
         node = obj
         for part in parts[:-1]:
@@ -70,15 +75,51 @@ class QueryExecutor:
         with self._engine.connect() as conn:
             rows = conn.execute(stmt).all()
 
-        truncated = len(rows) > compiled.effective_limit
-        if truncated:
-            rows = rows[: compiled.effective_limit]
+            truncated = len(rows) > compiled.effective_limit
+            if truncated:
+                rows = rows[: compiled.effective_limit]
 
-        if compiled.flat:
-            # aggregation results are flat key/value rows (no nesting)
-            keys = [column.path for column in compiled.output_columns]
-            items = [dict(zip(keys, row)) for row in rows]
-        else:
-            items = [_shape(row, compiled.output_columns) for row in rows]
+            if compiled.flat:
+                # aggregation results are flat key/value rows (no nesting)
+                visible = [
+                    (i, c) for i, c in enumerate(compiled.output_columns) if not c.internal
+                ]
+                items = [{c.path: row[i] for i, c in visible} for row in rows]
+            else:
+                items = [_shape(row, compiled.output_columns) for row in rows]
+
+            if compiled.traverse_plans and rows:
+                items = self._attach_traverses(conn, compiled, items, rows)
+
         next_cursor = str(offset + compiled.effective_limit) if truncated else None
         return ExecutedQuery(items, truncated, next_cursor)
+
+    def _attach_traverses(
+        self,
+        conn: sa.Connection,
+        compiled: CompiledQuery,
+        items: list[dict],
+        rows: list[Any],
+    ) -> list[dict]:
+        """Run one follow-up query per deferred (1:N / M:N) traverse link.
+
+        Each follow-up selects ``[group_key, *projected]`` filtered by
+        ``group_key IN (base keys)``; linked objects are grouped by the
+        matching base key and attached as a list under the link name.
+        """
+        key_index = next(
+            i
+            for i, c in enumerate(compiled.output_columns)
+            if c.path == compiled.key_path
+        )
+        base_keys = [row[key_index] for row in rows]
+
+        for plan in compiled.traverse_plans:
+            linked = conn.execute(plan.statement, {"keys": base_keys}).all()
+            groups: dict[Any, list[dict]] = {}
+            for linked_row in linked:
+                obj = dict(zip(plan.output_names, linked_row[1:]))
+                groups.setdefault(linked_row[0], []).append(obj)
+            for item, key in zip(items, base_keys):
+                item[plan.link_name] = groups.get(key, [])
+        return items

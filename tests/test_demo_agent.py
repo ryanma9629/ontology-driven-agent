@@ -131,15 +131,22 @@ def test_tool_error_is_fed_back_as_data(service) -> None:
 
 
 def test_max_turns_stops_runaway_loop(service) -> None:
+    requests: list[dict] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if "tools" not in body or not body.get("tools"):
+            return httpx.Response(200, json=_content_response("forced stop"))
         return httpx.Response(
             200,
             json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
         )
 
     agent = DemoAgent(service, _chat_client(handler), max_turns=3)
-    answer = agent.run("loop")
-    assert "max turns" in answer
+    assert agent.run("loop") == "forced stop"
+    # 3 tool turns + 1 wind-down = exactly 4 requests, never more
+    assert len(requests) == 4
 
 
 def test_chat_api_error_raises() -> None:
@@ -233,3 +240,75 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
     assert llm["calls"][0]["name"] == "query_ontology"
     query_event = dict(events)["query"]
     assert "SELECT" in query_event["sql"]
+
+
+def test_wind_down_forces_answer_when_turns_exhausted(service) -> None:
+    from ontoda.demo import DemoAgent
+
+    requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if "tools" not in body or not body.get("tools"):
+            return httpx.Response(200, json=_content_response("final answer from gathered data"))
+        return httpx.Response(
+            200,
+            json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
+        )
+
+    chat = ChatClient("https://example.com/v1", "k", "m", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    answer = DemoAgent(service, chat, max_turns=2).run("question")
+    assert answer == "final answer from gathered data"
+    # the wind-down request must not offer tools
+    assert "tools" not in requests[-1]
+
+
+def test_max_turns_parameter_controls_budget(service) -> None:
+    from ontoda.demo import DemoAgent
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls["n"] += 1
+        if "tools" not in body or not body.get("tools"):
+            return httpx.Response(200, json=_content_response("wound down"))
+        return httpx.Response(
+            200,
+            json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
+        )
+
+    chat = ChatClient("https://example.com/v1", "k", "m", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    DemoAgent(service, chat, max_turns=3).run("x")
+    # 3 tool-call turns + 1 wind-down request
+    assert calls["n"] == 4
+
+
+def test_query_tool_schema_mentions_date_ranges() -> None:
+    spec = next(t for t in TOOL_SPECS if t["function"]["name"] == "query_ontology")
+    description = spec["function"]["description"]
+    assert "$gte" in description
+    assert "invoice_date" in description
+
+
+def test_conversation_reports_outcome_and_attempts(service) -> None:
+    from ontoda.demo import Conversation
+
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(body)
+        if "tools" not in body or not body.get("tools"):
+            return httpx.Response(200, json=_content_response("wound down"))
+        return httpx.Response(
+            200,
+            json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
+        )
+
+    conversation = Conversation(service, _chat_client(handler), max_turns=2)
+    answer = conversation.ask("question")
+    assert answer == "wound down"
+    assert conversation.last_outcome == "wound_down"
+    assert any(a["tool"] == "expand" for a in conversation.last_attempts)

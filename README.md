@@ -16,7 +16,7 @@ Ontology-driven agent service. Spec and decisions live in [`docs/SPEC.md`](docs/
 - `ontoda index` / `ontoda snapshots` — snapshot lifecycle (SPEC §11)
 - `ontoda eval-recall` — golden-set recall evaluation, precision@k/recall@k with CI gates (SPEC §13)
 - `ontoda demo` — reference pull-based agent over any OpenAI-compatible chat endpoint (default: Aliyun MaaS, `ONTODA_CHAT_MODEL`)
-- `ontoda feedback report` — thumbs-down feedback → candidate alias suggestions (SPEC §13)
+- `ontoda feedback report` — thumbs-down feedback → candidate alias suggestions; repeatedly-failed agent questions → suggest adding a read action/view (SPEC §13)
 - OpenTelemetry traces: set `ONTODA_OTEL_ENDPOINT` (OTLP/HTTP) to export tool/service/HTTP spans
 - Multi-tenancy: `ONTODA_TENANTS=tenants.yaml` (per-tenant tbox/DSN/API key/write policy)
 - Test dataset: Chinook loaded into a local PostgreSQL (below)

@@ -241,3 +241,139 @@ def test_aggregate_count_and_max(executor, tbox) -> None:
     assert "customer.country" in first and "count" in first and "max_total" in first
     assert int(first["count"]) > 0
     assert float(first["max_total"]) > 0
+
+
+def test_aggregate_distinct_customers_per_country(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Invoice",
+            group_by=["customer.country"],
+            aggregate=[{"function": "count", "property": "customer.email", "distinct": True}],
+            order_by=[{"property": "count_customer_email", "direction": "desc"}],
+            limit=1,
+        ),
+    )
+    result = executor.execute(cq)
+    assert result.items[0]["customer.country"] == "USA"
+    assert int(result.items[0]["count_customer_email"]) == 13  # 13 distinct USA customers
+
+
+def test_traverse_one_to_many_returns_lists(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Customer",
+            where={"customer_id": 1},
+            traverse=[{"link": "invoices", "project": ["total", "billing_country"]}],
+        ),
+    )
+    result = executor.execute(cq)
+    assert len(result.items) == 1
+    invoices = result.items[0]["invoices"]
+    assert isinstance(invoices, list)
+    assert len(invoices) > 0
+    assert "total" in invoices[0] and "billing_country" in invoices[0]
+    assert "customer_id" in result.items[0]  # key stays visible in projection
+
+
+def test_traverse_many_to_many_returns_lists(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Playlist",
+            where={"playlist_id": 1},
+            traverse=[{"link": "tracks", "project": ["name"]}],
+        ),
+    )
+    result = executor.execute(cq)
+    assert len(result.items) == 1
+    tracks = result.items[0]["tracks"]
+    assert isinstance(tracks, list)
+    assert len(tracks) > 0
+    assert all("name" in t for t in tracks)
+
+
+def test_traverse_lists_respect_pagination(executor, tbox) -> None:
+    # limit applies to base objects; each item carries its full linked list
+    cq = build_query(
+        tbox,
+        Query(
+            select="Customer",
+            limit=3,
+            traverse=[{"link": "invoices", "project": ["total"]}],
+        ),
+    )
+    result = executor.execute(cq)
+    assert len(result.items) == 3
+    assert all("invoices" in item for item in result.items)
+    assert result.truncated is True  # more customers exist
+
+
+def test_aggregate_median_cross_checked(executor, tbox, engine) -> None:
+    cq = build_query(
+        tbox,
+        Query(select="Invoice", aggregate=[{"function": "median", "property": "total"}]),
+    )
+    result = executor.execute(cq)
+    got = float(result.items[0]["median_total"])
+    with engine.connect() as conn:
+        expected = conn.execute(
+            sa.text("SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY total) FROM invoice")
+        ).scalar_one()
+    assert got == pytest.approx(float(expected))
+
+
+def test_top_n_tracks_per_genre(executor, tbox, engine) -> None:
+    from collections import Counter
+
+    cq = build_query(
+        tbox,
+        Query(
+            select="InvoiceLine",
+            group_by=["track.genre.name", "track.name"],
+            aggregate=[{"function": "sum", "property": "quantity", "alias": "sold"}],
+            top_n={
+                "partition_by": ["track.genre.name"],
+                "order_by": [{"property": "sold", "direction": "desc"}],
+                "per_group": 5,
+            },
+            order_by=[{"property": "track.genre.name"}],
+        ),
+    )
+    result = executor.execute(cq)
+    per_genre = Counter(i["track.genre.name"] for i in result.items)
+    assert per_genre and all(count <= 5 for count in per_genre.values())
+    # each genre's rows are ranked by sold quantity descending
+    rock = [i for i in result.items if i["track.genre.name"] == "Rock"]
+    assert rock
+    sold = [float(i["sold"]) for i in rock]
+    assert sold == sorted(sold, reverse=True)
+    # cross-check against raw SQL: total rows equals the raw top-5-per-genre
+    with engine.connect() as conn:
+        raw_total = conn.execute(
+            sa.text(
+                """
+                SELECT count(*) FROM (
+                    SELECT genre.name, track.name,
+                           SUM(invoice_line.quantity) AS sold,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY genre.name
+                               ORDER BY SUM(invoice_line.quantity) DESC
+                           ) AS rn
+                    FROM invoice_line
+                    JOIN track ON invoice_line.track_id = track.track_id
+                    JOIN genre ON track.genre_id = genre.genre_id
+                    GROUP BY genre.name, track.name
+                ) t WHERE rn <= 5
+                """
+            )
+        ).scalar_one()
+    # walk all pages (100-row cap) and compare the full result to raw SQL
+    all_items = list(result.items)
+    cursor = result.next_cursor
+    while cursor is not None:
+        page = executor.execute(cq, cursor=cursor)
+        all_items.extend(page.items)
+        cursor = page.next_cursor
+    assert len(all_items) == raw_total

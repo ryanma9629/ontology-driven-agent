@@ -293,8 +293,17 @@ def _run_feedback(args: argparse.Namespace) -> int:
             )
         print(
             "\nAdd winning words to the T-Box `aliases` and reindex "
-            "(`ontoda index`) to close the loop."
+            "(`ontoda index`) to close the loop.\n"
         )
+        failed = feedback.question_report(engine, min_downvotes=args.min_downvotes)
+        if failed:
+            print("反复失败的问题（建议为它们添加读动作或 SQL 视图）:")
+            for item in failed:
+                print(
+                    f"  {item['failures']}x 失败  {item['question']!r}"
+                )
+                for attempt in (item.get("last_attempts") or [])[:3]:
+                    print(f"      - {attempt.get('tool')}({attempt.get('arguments')})")
         return 0
     finally:
         engine.dispose()
@@ -320,6 +329,8 @@ def _run_demo(args: argparse.Namespace) -> int:
         return 1
     chat_timeout = args.chat_timeout or float(os.environ.get("ONTODA_CHAT_TIMEOUT", "300"))
 
+    max_turns = args.max_turns or int(os.environ.get("ONTODA_MAX_TURNS", "16"))
+
     service = _make_service(args)
     trace = None
     if args.verbose:
@@ -327,18 +338,29 @@ def _run_demo(args: argparse.Namespace) -> int:
 
         trace = TracePrinter()
     agent = DemoAgent(
-        service, ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout), trace=trace
+        service,
+        ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
+        trace=trace,
+        max_turns=max_turns,
     )
     print(f"\u2713 demo agent ready (model={chat_model}); tools: recall/expand/query/action/domains\n")
 
     if args.question:
-        print(agent.run(args.question))
+        answer = agent.run(args.question)
+        service.record_question(
+            args.question, succeeded=agent.last_outcome == "answer",
+            attempts=agent.last_attempts,
+        )
+        print(answer)
         return 0
 
     from .demo import Conversation
 
     conversation = Conversation(
-        service, ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout), trace=trace
+        service,
+        ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
+        trace=trace,
+        max_turns=max_turns,
     )
     print("Ask a question about the ontology ('quit' to exit; follow-ups keep context):")
     while True:
@@ -350,7 +372,12 @@ def _run_demo(args: argparse.Namespace) -> int:
             continue
         if question.lower() in {"quit", "exit"}:
             break
-        print(conversation.ask(question))
+        answer = conversation.ask(question)
+        service.record_question(
+            question, succeeded=conversation.last_outcome == "answer",
+            attempts=conversation.last_attempts,
+        )
+        print(answer)
         print()
     return 0
 
@@ -462,6 +489,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--verbose",
         action="store_true",
         help="print the agent's step trace: recalled cards, generated SQL, row counts",
+    )
+    pdemo.add_argument(
+        "--max-turns",
+        type=int,
+        default=None,
+        help="max tool-loop turns per question (env ONTODA_MAX_TURNS; default 16)",
     )
 
     args = parser.parse_args(argv)

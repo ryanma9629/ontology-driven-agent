@@ -103,7 +103,7 @@ class TraverseSpec(BaseModel):
         return self
 
 
-AggregateFunction = Literal["sum", "avg", "count", "min", "max"]
+AggregateFunction = Literal["sum", "avg", "count", "min", "max", "median"]
 
 
 class AggregateSpec(BaseModel):
@@ -115,12 +115,17 @@ class AggregateSpec(BaseModel):
     property_: Optional[str] = Field(
         None, alias="property", description="property path; optional only for count"
     )
+    distinct: bool = False  # e.g. COUNT(DISTINCT property)
     alias: Optional[str] = None  # defaults to {function}_{property} or "count"
 
     @model_validator(mode="after")
     def _check(self) -> "AggregateSpec":
         if self.property_ is None and self.function != "count":
             raise ValueError(f"aggregate '{self.function}' requires a 'property'")
+        if self.function == "median" and self.property_ is None:
+            raise ValueError("aggregate 'median' requires a 'property'")
+        if self.property_ is None and self.distinct:
+            raise ValueError("distinct requires a 'property' (COUNT(DISTINCT x))")
         if self.property_ is not None and not _PATH_RE.match(self.property_):
             raise ValueError(
                 f"aggregate property {self.property_!r} must be a dotted snake_case path"
@@ -135,7 +140,33 @@ class AggregateSpec(BaseModel):
             return self.alias
         if self.property_ is None:
             return "count"
-        return f"{self.function}_{self.property_}"
+        return f"{self.function}_{self.property_.replace('.', '_')}"
+
+
+class TopNSpec(BaseModel):
+    """Top-N per group (window function) in an aggregation query (SPEC §6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    partition_by: list[str] = Field(default_factory=list)  # group key paths
+    order_by: list[OrderBy] = Field(default_factory=list)  # aliases or group keys
+    per_group: int = Field(..., ge=1)
+
+    @field_validator("partition_by")
+    @classmethod
+    def _partition_paths(cls, v: list[str]) -> list[str]:
+        for path in v:
+            if not _PATH_RE.match(path):
+                raise ValueError(
+                    f"top_n partition_by entry {path!r} must be a dotted snake_case path"
+                )
+        return v
+
+    @model_validator(mode="after")
+    def _requires_order(self) -> "TopNSpec":
+        if not self.order_by:
+            raise ValueError("top_n requires at least one order_by entry")
+        return self
 
 
 class Query(BaseModel):
@@ -148,6 +179,7 @@ class Query(BaseModel):
     group_by: list[str] = Field(default_factory=list)
     aggregate: list[AggregateSpec] = Field(default_factory=list)
     having: dict[str, Any] = Field(default_factory=dict)
+    top_n: Optional[TopNSpec] = None
     order_by: list[OrderBy] = Field(default_factory=list)
     limit: int = Field(100, ge=1)
     offset: int = Field(0, ge=0)
@@ -201,6 +233,8 @@ class Query(BaseModel):
         if not aggregated:
             if self.having:
                 raise ValueError("having requires group_by or aggregate")
+            if self.top_n is not None:
+                raise ValueError("top_n requires group_by and aggregate")
             return self
         if self.project is not None:
             raise ValueError("project is not allowed together with group_by/aggregate")
@@ -214,4 +248,18 @@ class Query(BaseModel):
                 raise ValueError(
                     f"having key {key!r} must be an aggregate alias: {sorted(aliases)}"
                 )
+        if self.top_n is not None:
+            group_keys = set(self.group_by)
+            for path in self.top_n.partition_by:
+                if path not in group_keys:
+                    raise ValueError(
+                        f"top_n partition_by {path!r} must be a group_by entry: {sorted(group_keys)}"
+                    )
+            referable = set(aliases) | group_keys
+            for spec in self.top_n.order_by:
+                if spec.property not in referable:
+                    raise ValueError(
+                        f"top_n order_by {spec.property!r} must be a group key or "
+                        f"aggregate alias: {sorted(referable)}"
+                    )
         return self

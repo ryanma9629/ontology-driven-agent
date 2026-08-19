@@ -282,17 +282,25 @@ def test_unknown_traverse_link(tbox) -> None:
     assert exc.value.code == "unknown_concept"
 
 
-def test_traverse_on_one_to_many_rejected(tbox) -> None:
-    # inline traverse on 1:N would multiply rows and break LIMIT semantics
-    with pytest.raises(QueryError) as exc:
-        build_query(tbox, Query(select="Order", traverse=[{"link": "items"}]))
-    assert exc.value.code == "validation_error"
+def test_traverse_one_to_many_is_deferred(tbox) -> None:
+    # 1:N traverse is executed as a follow-up query (N+1), not an inline join
+    cq = build_query(
+        tbox,
+        Query(select="Order", where={"id": 7}, traverse=[{"link": "items", "project": ["qty"]}]),
+    )
+    assert [p.link_name for p in cq.traverse_plans] == ["items"]
+    assert cq.traverse_plans[0].cardinality == "1:N"
+    # the base key is recorded for N+1 matching (already in default projection)
+    assert cq.key_path == "id"
 
 
-def test_traverse_on_many_to_many_rejected(tbox) -> None:
-    with pytest.raises(QueryError) as exc:
-        build_query(tbox, Query(select="Order", traverse=[{"link": "tags"}]))
-    assert exc.value.code == "validation_error"
+def test_traverse_many_to_many_is_deferred(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(select="Order", where={"id": 7}, traverse=[{"link": "tags", "project": ["label"]}]),
+    )
+    assert [p.link_name for p in cq.traverse_plans] == ["tags"]
+    assert cq.traverse_plans[0].cardinality == "M:N"
 
 
 def test_numeric_filter_rejects_string(tbox) -> None:
@@ -451,3 +459,56 @@ def test_aggregate_group_by_link_itself_rejected(tbox) -> None:
             Query(select="Order", group_by=["customer"], aggregate=[{"function": "count"}]),
         )
     assert exc.value.code == "validation_error"
+
+
+def test_aggregate_count_distinct(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "count", "property": "customer.name", "distinct": True}],
+        ),
+    )
+    assert "count(DISTINCT customers.full_name)" in sql(cq)
+
+
+def test_deferred_traverse_synthesizes_internal_key_when_not_projected(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(select="Order", project=["amount"], traverse=[{"link": "items", "project": ["qty"]}]),
+    )
+    assert cq.key_path == "id"
+    assert any(c.internal for c in cq.output_columns)  # id not projected -> internal
+
+
+def test_aggregate_median(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "median", "property": "amount"}],
+        ),
+    )
+    assert "percentile_cont(0.5) WITHIN GROUP (ORDER BY orders.total)" in sql(cq)
+
+
+def test_top_n_builds_window_query(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "count"}],
+            top_n={
+                "partition_by": ["status"],
+                "order_by": [{"property": "count", "direction": "desc"}],
+                "per_group": 5,
+            },
+        ),
+    )
+    s = sql(cq)
+    assert "row_number() OVER (PARTITION BY orders.status" in s
+    assert "GROUP BY orders.status" in s
+    assert "count(*) " in s

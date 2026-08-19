@@ -40,6 +40,14 @@ _QUERY_DSL_AGGREGATE_EXAMPLE = (
     '"having": {"sum_total": {"$gt": 100}}, '
     '"order_by": [{"property": "sum_total", "direction": "desc"}], "limit": 10}'
 )
+_QUERY_DSL_TOP_N_EXAMPLE = (
+    '{"select": "InvoiceLine", '
+    '"group_by": ["track.genre.name", "track.name"], '
+    '"aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}], '
+    '"top_n": {"partition_by": ["track.genre.name"], '
+    '"order_by": [{"property": "sold", "direction": "desc"}], "per_group": 5}, '
+    '"order_by": [{"property": "track.genre.name"}]}'
+)
 
 SYSTEM_PROMPT = (
     "You are an agent grounded in the Ontoda ontology service. The ontology "
@@ -104,7 +112,10 @@ TOOL_SPECS: list[dict] = [
                 "Fetch A-Box instances with a structured JSON query. "
                 "IMPORTANT: project only accepts flat property names of the select "
                 "type; for linked-object fields use traverse (e.g. "
-                "{\"link\": \"customer\", \"project\": [\"first_name\"]})."
+                "{\"link\": \"customer\", \"project\": [\"first_name\"]}) — 1:N "
+                "traverse returns a list. For date ranges use operators on the date "
+                "property, e.g. \"invoice_date\": {\"$gte\": \"2023-01-01\", "
+                "\"$lt\": \"2024-01-01\"} (dates as YYYY-MM-DD)."
             ),
             "parameters": {
                 "type": "object",
@@ -116,6 +127,10 @@ TOOL_SPECS: list[dict] = [
                             + _QUERY_DSL_EXAMPLE
                             + ". Aggregation example: "
                             + _QUERY_DSL_AGGREGATE_EXAMPLE
+                            + ". Top-N per group example: "
+                            + _QUERY_DSL_TOP_N_EXAMPLE
+                            + ". Median: "
+                            + '{"function": "median", "property": "total"}' 
                         ),
                     },
                     "cursor": {"type": "string", "description": "Pagination cursor."},
@@ -176,10 +191,14 @@ class ChatClient:
         self._client = client or httpx.Client(timeout=timeout)
 
     def complete(self, messages: list[dict], tools: Sequence[dict]) -> ChatResult:
+        payload: dict = {"model": self.model, "messages": messages}
+        if tools:
+            payload["tools"] = list(tools)
+            payload["tool_choice"] = "auto"
         try:
             response = self._client.post(
                 f"{self.base_url}/chat/completions",
-                json={"model": self.model, "messages": messages, "tools": list(tools), "tool_choice": "auto"},
+                json=payload,
                 headers={"Authorization": f"Bearer {self.api_key}"},
             )
         except httpx.TimeoutException as exc:
@@ -241,21 +260,40 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
         return {"ok": False, "error": {"code": "internal_error", "message": str(exc)[:200]}}
 
 
+WIND_DOWN_PROMPT = (
+    "You have no more tool calls available. Answer the original question now "
+    "using the information already gathered; if something is missing, say so "
+    "explicitly instead of guessing."
+)
+
+
 def _complete_turn(
     service: OntodaService,
     chat: ChatClient,
     messages: list[dict],
     max_turns: int,
     trace: Optional[Callable[[str, dict], None]] = None,
+    outcome: Optional[dict] = None,
+    attempts: Optional[list] = None,
 ) -> str:
-    """Run the tool loop over *messages* until the model answers directly."""
-    for _ in range(max_turns):
+    """Run the tool loop over *messages* until the model answers directly.
+
+    When the turn budget is exhausted mid-loop, a final no-tool request
+    forces an answer from the data already gathered instead of failing.
+    ``outcome``/``attempts`` (when given) receive the turn's result kind and
+    the tool-call trace, for feedback recording.
+    """
+    for turn in range(max_turns):
         try:
             result = chat.complete(messages, TOOL_SPECS)
         except OntodaError as exc:
             # chat-level failures degrade to a message instead of crashing
+            if outcome is not None:
+                outcome["kind"] = "chat_error"
             return f"[chat error] {exc.message}"
         if not result.tool_calls:
+            if outcome is not None:
+                outcome["kind"] = "answer"
             return result.content or ""
         if trace is not None:
             trace(
@@ -291,14 +329,37 @@ def _complete_turn(
                 arguments = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 arguments = {}
-            outcome = _run_tool(service, name, arguments)
+            tool_outcome = _run_tool(service, name, arguments)
+            if attempts is not None:
+                attempts.append(
+                    {
+                        "tool": name,
+                        "arguments": arguments,
+                        "ok": tool_outcome.get("ok"),
+                        "error_code": (tool_outcome.get("error") or {}).get("code"),
+                    }
+                )
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": tc["id"],
-                    "content": json.dumps(outcome, ensure_ascii=False, default=str),
+                    "content": json.dumps(tool_outcome, ensure_ascii=False, default=str),
                 }
             )
+        if turn == max_turns - 1:
+            # budget exhausted: one final request without tools
+            messages.append({"role": "user", "content": WIND_DOWN_PROMPT})
+            try:
+                final = chat.complete(messages, [])
+            except OntodaError as exc:
+                if outcome is not None:
+                    outcome["kind"] = "chat_error"
+                return f"[chat error] {exc.message}"
+            if outcome is not None:
+                outcome["kind"] = "wound_down"
+            return final.content or "[no answer produced]"
+    if outcome is not None:
+        outcome["kind"] = "exhausted"
     return "max turns reached without a final answer"
 
 
@@ -322,6 +383,8 @@ class DemoAgent:
         self._max_turns = max_turns
         self._system_prompt = system_prompt
         self._trace = trace
+        self.last_outcome: str = ""
+        self.last_attempts: list[dict] = []
         if trace is not None:
             service.set_listener(trace)
 
@@ -330,9 +393,15 @@ class DemoAgent:
             {"role": "system", "content": self._system_prompt},
             {"role": "user", "content": question},
         ]
-        return _complete_turn(
-            self._service, self._chat, messages, self._max_turns, self._trace
+        outcome: dict = {}
+        attempts: list[dict] = []
+        answer = _complete_turn(
+            self._service, self._chat, messages, self._max_turns, self._trace,
+            outcome=outcome, attempts=attempts,
         )
+        self.last_outcome = outcome.get("kind", "unknown")
+        self.last_attempts = attempts
+        return answer
 
 
 class Conversation:
@@ -355,14 +424,21 @@ class Conversation:
         self._max_turns = max_turns
         self._messages: list[dict] = [{"role": "system", "content": system_prompt}]
         self._trace = trace
+        self.last_outcome: str = ""
+        self.last_attempts: list[dict] = []
         if trace is not None:
             service.set_listener(trace)
 
     def ask(self, question: str) -> str:
         self._messages.append({"role": "user", "content": question})
+        outcome: dict = {}
+        attempts: list[dict] = []
         answer = _complete_turn(
-            self._service, self._chat, self._messages, self._max_turns, self._trace
+            self._service, self._chat, self._messages, self._max_turns, self._trace,
+            outcome=outcome, attempts=attempts,
         )
+        self.last_outcome = outcome.get("kind", "unknown")
+        self.last_attempts = attempts
         self._messages.append({"role": "assistant", "content": answer})
         return answer
 

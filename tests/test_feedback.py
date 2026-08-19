@@ -67,3 +67,26 @@ def test_rest_feedback_endpoint(engine) -> None:
     ).json()
     assert denied["ok"] is False
     assert denied["error"]["code"] == "permission_denied"
+
+
+def test_record_question_and_report(service, engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM ontoda.question_feedback WHERE tenant = 'acme'"))
+    attempts = [{"tool": "query_ontology", "arguments": {"select": "Invoice"}, "outcome": True}]
+    service.record_question("top countries?", succeeded=False, attempts=attempts)
+    service.record_question("top countries?", succeeded=False, attempts=attempts)
+    service.record_question("top countries?", succeeded=True, attempts=[])
+    service.record_question("simple question", succeeded=True, attempts=[])
+    rows = service.question_feedback_report(min_failures=2)["failed_questions"]
+    assert any(
+        r["question"] == "top countries?" and r["failures"] == 2 and r["last_attempts"]
+        for r in rows
+    )
+    assert all(r["question"] != "simple question" for r in rows)
+
+
+def test_question_report_empty_without_failures(service, engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM ontoda.question_feedback WHERE tenant = 'acme'"))
+    service.record_question("fine question", succeeded=True, attempts=[])
+    assert service.question_feedback_report(min_failures=1)["failed_questions"] == []

@@ -19,7 +19,7 @@ Mapping rules (SPEC §5):
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import sqlalchemy as sa
@@ -44,6 +44,17 @@ class OutputColumn:
 
     path: str
     type: str
+    internal: bool = False  # hidden column (e.g. the base key for N+1 traverses)
+
+
+@dataclass
+class TraversePlan:
+    """A 1:N / M:N traverse executed as a follow-up query (N+1)."""
+
+    link_name: str
+    cardinality: str
+    statement: sa.Select  # selects [group_key, *projected]; WHERE group_key IN :keys
+    output_names: list[str]
 
 
 @dataclass
@@ -54,6 +65,8 @@ class CompiledQuery:
     effective_limit: int
     offset: int
     flat: bool = False  # True for aggregation: results are flat key/value rows
+    traverse_plans: list[TraversePlan] = field(default_factory=list)
+    key_path: Optional[str] = None  # base instance key column path (N+1 matching)
 
 
 class _Builder:
@@ -64,6 +77,8 @@ class _Builder:
         self.where: list[Any] = []
         self.output: list[OutputColumn] = []
         self.select_columns: list[Any] = []
+        self.traverse_plans: list[TraversePlan] = []
+        self.key_path: Optional[str] = None
         self._table_uses: dict[str, int] = {}
 
     # -- tables ---------------------------------------------------------
@@ -272,12 +287,16 @@ class _Builder:
         if spec.function == "count" and spec.property_ is None:
             return fn(), "int"
         col, ptype = self.resolve_path_expr(spec.property_)
-        if spec.function in ("sum", "avg") and ptype not in _NUMERIC_TYPES:
+        if spec.distinct:
+            col = sa.distinct(col)
+        if spec.function in ("sum", "avg", "median") and ptype not in _NUMERIC_TYPES:
             raise QueryError(
                 "validation_error",
                 f"aggregate '{spec.function}' on {spec.property_!r} requires a "
                 f"numeric type, got '{ptype}'",
             )
+        if spec.function == "median":
+            return sa.func.percentile_cont(0.5).within_group(col), "decimal"
         if spec.function == "count":
             return fn(col), "int"
         if spec.function in ("sum", "avg"):
@@ -326,6 +345,15 @@ class _Builder:
             )
 
         columns = group + agg
+        output = [
+            OutputColumn(path, ptype) for _, path, ptype in group
+        ] + [OutputColumn(alias, atype) for _, alias, atype in agg]
+        effective_limit = min(query.limit, MAX_ROWS)
+        truncated = query.limit > MAX_ROWS
+
+        if query.top_n is not None:
+            return self._finish_top_n(query, group, agg, having, output, effective_limit, truncated)
+
         labeled = [expr.label(f"o{i}") for i, (expr, _, _) in enumerate(columns)]
         stmt: sa.Select = sa.select(*labeled).select_from(table)
         for target, condition in self.joins:
@@ -339,13 +367,76 @@ class _Builder:
         for order in order_by:
             stmt = stmt.order_by(order)
 
-        effective_limit = min(query.limit, MAX_ROWS)
-        truncated = query.limit > MAX_ROWS
         stmt = stmt.limit(effective_limit).offset(query.offset)
-        output = [
-            OutputColumn(path, ptype) for _, path, ptype in group
-        ] + [OutputColumn(alias, atype) for _, alias, atype in agg]
         return CompiledQuery(stmt, output, truncated, effective_limit, query.offset, flat=True)
+
+    def _finish_top_n(
+        self,
+        query: Query,
+        group: list[tuple[Any, str, str]],
+        agg: list[tuple[Any, str, str]],
+        having: list[Any],
+        output: list[OutputColumn],
+        effective_limit: int,
+        truncated: bool,
+    ) -> CompiledQuery:
+        """Top-N per group via ROW_NUMBER in the aggregated select.
+
+        Level 1: grouped SELECT with the window function (window functions
+        evaluate after GROUP BY, so they can reference the aggregates).
+        Level 2: filter ``__rn <= per_group`` and re-order.
+        """
+        name, ot, table = self.node(())
+        columns = group + agg
+        group_index = {path: i for i, (_, path, _) in enumerate(group)}
+        agg_index = {alias: i for i, (_, alias, _) in enumerate(agg)}
+
+        partition = [group[group_index[p]][0] for p in query.top_n.partition_by]
+        window_order: list[Any] = []
+        for spec in query.top_n.order_by:
+            if spec.property in agg_index:
+                expr = agg[agg_index[spec.property]][0]
+            elif spec.property in group_index:
+                expr = group[group_index[spec.property]][0]
+            else:  # unreachable: validated at DSL level
+                raise QueryError(
+                    "validation_error",
+                    f"top_n order_by {spec.property!r} must be a group key or aggregate alias",
+                )
+            window_order.append(expr.desc() if spec.direction == "desc" else expr.asc())
+
+        rank = sa.func.row_number().over(
+            partition_by=partition, order_by=window_order
+        ).label("__rn")
+        inner: sa.Select = sa.select(
+            *[expr.label(f"o{i}") for i, (expr, _, _) in enumerate(columns)], rank
+        ).select_from(table)
+        for target, condition in self.joins:
+            inner = inner.join(target, condition)
+        if self.where:
+            inner = inner.where(sa.and_(*self.where))
+        if group:
+            inner = inner.group_by(*(expr for expr, _, _ in group))
+        if having:
+            inner = inner.having(sa.and_(*having))
+        sub = inner.subquery()
+
+        outer: sa.Select = sa.select(
+            *(sub.c[f"o{i}"] for i in range(len(columns)))
+        ).select_from(sub)
+        outer = outer.where(sub.c["__rn"] <= query.top_n.per_group)
+        for spec in query.top_n.partition_by:
+            outer = outer.order_by(sub.c[f"o{group_index[spec]}"])
+        for spec in query.top_n.order_by:
+            if spec.property in agg_index:
+                index = len(group) + agg_index[spec.property]
+            else:
+                index = group_index[spec.property]
+            col = sub.c[f"o{index}"]
+            outer = outer.order_by(col.desc() if spec.direction == "desc" else col.asc())
+
+        outer = outer.limit(effective_limit).offset(query.offset)
+        return CompiledQuery(outer, output, truncated, effective_limit, query.offset, flat=True)
 
     # -- projection -----------------------------------------------------
 
@@ -370,18 +461,74 @@ class _Builder:
                 )
             link = ot.links[traverse.link]
             if link.cardinality in ("1:N", "M:N"):
-                raise QueryError(
-                    "validation_error",
-                    f"cannot traverse {traverse.link!r} inline: cardinality "
-                    f"{link.cardinality} would multiply rows and break LIMIT semantics; "
-                    "query the target type separately instead",
-                )
+                self._defer_traverse(name, ot, table, traverse, link)
+                continue
             t_name, t_ot, t_table = self.node((traverse.link,))
             t_props = list(traverse.project) if traverse.project is not None else self._default_props(t_ot)
             for prop in t_props:
                 col, ptype = self.projection_expr(prop, t_ot, t_table, t_name)
                 self.output.append(OutputColumn(f"{traverse.link}.{prop}", ptype))
                 self.select_columns.append(col)
+
+    def _defer_traverse(
+        self,
+        base_name: str,
+        base_ot: ObjectType,
+        base_table: sa.FromClause,
+        traverse: Any,
+        link: Any,
+    ) -> None:
+        """Plan a 1:N / M:N traverse as a follow-up query (N+1 execution).
+
+        The base query gets an internal key column; the executor runs one
+        follow-up query per deferred link (``WHERE <fk> IN (base keys)``)
+        and attaches the linked objects as a list under the link name.
+        """
+        target_ot = self.tbox.object_types[link.target]
+        target_table = self.table_for(target_ot.source)
+        target_key = self.col(target_table, target_ot.key or "id")
+
+        t_props = list(traverse.project) if traverse.project is not None else self._default_props(target_ot)
+        selected = []
+        names = []
+        for prop in t_props:
+            col, ptype = self.projection_expr(prop, target_ot, target_table, link.target)
+            selected.append(col)
+            names.append(prop)
+
+        keys_param = sa.bindparam("keys", expanding=True)
+        source = link.source
+        if source.via is not None:  # 1:N: the FK lives on the target's table
+            group_key = self.col(target_table, source.via)
+            stmt: sa.Select = sa.select(group_key, *selected).select_from(target_table)
+            stmt = stmt.where(group_key.in_(keys_param))
+        else:  # M:N through a join table
+            join_table = self.table_for(source.join_table)
+            group_key = self.col(join_table, source.left)
+            stmt = sa.select(group_key, *selected).select_from(target_table)
+            stmt = stmt.join(
+                join_table,
+                target_key == self.col(join_table, source.right),
+            )
+            stmt = stmt.where(group_key.in_(keys_param))
+
+        # ensure the base key is selected for matching: reuse it when already
+        # projected, otherwise synthesize an internal column
+        key_name = base_ot.key or "id"
+        if self.key_path is None:
+            self.key_path = key_name
+            if not any(c.path == key_name and not c.internal for c in self.output):
+                self.output.append(OutputColumn(key_name, "key", internal=True))
+                self.select_columns.append(self.key_col(base_ot, base_table))
+
+        self.traverse_plans.append(
+            TraversePlan(
+                link_name=traverse.link,
+                cardinality=link.cardinality,
+                statement=stmt,
+                output_names=names,
+            )
+        )
 
     # -- finish ---------------------------------------------------------
 
@@ -409,7 +556,15 @@ class _Builder:
         effective_limit = min(query.limit, MAX_ROWS)
         truncated = query.limit > MAX_ROWS
         stmt = stmt.limit(effective_limit).offset(query.offset)
-        return CompiledQuery(stmt, self.output, truncated, effective_limit, query.offset)
+        return CompiledQuery(
+            stmt,
+            self.output,
+            truncated,
+            effective_limit,
+            query.offset,
+            traverse_plans=self.traverse_plans,
+            key_path=self.key_path,
+        )
 
 
 def build_query(tbox: TBox, query: Query) -> CompiledQuery:

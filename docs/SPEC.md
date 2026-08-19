@@ -194,7 +194,10 @@ Simple cases degrade to syntax sugar (`source: <table>`, `source: <column>`, `so
 
 - `select`: Object Type name (required).
 - `where`: filters keyed by property path (`link.property` supported). A scalar means equality; a list means `IN`; `{"$eq"|"$ne"|"$gt"|"$lt"|"$gte"|"$lte"|"$in"|"$contains": v}` expresses operators.
-- `traverse`: inline linked objects, each `{link, project?, select?}` (1:1/N:1 only).
+- `traverse`: inline linked objects, each `{link, project?, select?}`. 1:1/N:1
+  links are inlined as a single nested object; 1:N/M:N links are executed as
+  a follow-up query (N+1) and returned as a list under the link name. The
+  LIMIT applies to base objects, and each item carries its full linked list.
 - `project`: properties to return. Default: key + all scalar properties.
 - `order_by`, `limit` (≤ guardrail), `offset`.
 
@@ -222,9 +225,16 @@ filters groups after).
 
 - `group_by`: dotted property paths (`link.property`); the path itself is
   the output key (e.g. `customer.country`).
-- `aggregate`: `{function: sum|avg|count|min|max, property?, alias?}`.
-  `sum`/`avg` require a numeric property; `count` may omit `property`
-  (`COUNT(*)`); aliases default to `{function}_{property}` (or `count`).
+- `aggregate`: `{function: sum|avg|count|min|max|median, property?, distinct?, alias?}`.
+  `sum`/`avg`/`median` require a numeric property (`median` compiles to
+  `percentile_cont(0.5) WITHIN GROUP (ORDER BY ...)`); `count` may omit
+  `property` (`COUNT(*)`); `distinct: true` emits `COUNT(DISTINCT property)`
+  (requires a property); aliases default to `{function}_{property}` with dots
+  flattened to underscores (or `count`).
+- `top_n`: `{partition_by: [group keys], order_by: [aliases|group keys],
+  per_group: n}` — keeps the top-n rows per partition group via
+  `ROW_NUMBER()` over the aggregated result. The overall `limit` still caps
+  the total rows returned (page with the cursor for more).
 - `having`: same operator syntax as `where`, keyed by aggregate aliases.
 - `order_by` may reference group keys or aggregate aliases.
 - Results are flat rows: `{"customer.country": "USA", "sum_total": 523.06}`

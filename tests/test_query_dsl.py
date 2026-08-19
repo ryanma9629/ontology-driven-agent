@@ -151,7 +151,7 @@ def test_non_count_function_requires_property() -> None:
 
 def test_bad_function_rejected() -> None:
     with pytest.raises(ValidationError):
-        Query(select="Order", aggregate=[{"function": "median", "property": "amount"}])
+        Query(select="Order", aggregate=[{"function": "variance", "property": "amount"}])
 
 
 def test_bad_aggregate_property_path() -> None:
@@ -206,3 +206,96 @@ def test_group_by_entries_must_be_paths() -> None:
 def test_order_by_can_be_dotted_path() -> None:
     q = Query(select="Order", order_by=[{"property": "customer.country"}])
     assert q.order_by[0].property == "customer.country"
+
+
+def test_aggregate_distinct_flag() -> None:
+    q = Query(
+        select="Order",
+        group_by=["status"],
+        aggregate=[{"function": "count", "property": "customer.name", "distinct": True}],
+    )
+    assert q.aggregate[0].distinct is True
+
+
+def test_aggregate_distinct_requires_property() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", aggregate=[{"function": "count", "distinct": True}])
+
+
+def test_default_alias_flattens_dotted_paths() -> None:
+    q = Query(
+        select="Order",
+        group_by=["status"],
+        aggregate=[{"function": "sum", "property": "customer.tier"}],
+    )
+    assert q.aggregate[0].effective_alias == "sum_customer_tier"
+
+
+def test_median_function_parses() -> None:
+    q = Query(select="Order", aggregate=[{"function": "median", "property": "amount"}])
+    assert q.aggregate[0].function == "median"
+
+
+def test_median_requires_property() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", aggregate=[{"function": "median"}])
+
+
+def test_top_n_parses() -> None:
+    q = Query(
+        select="Order",
+        group_by=["status", "customer.name"],
+        aggregate=[{"function": "count"}],
+        top_n={
+            "partition_by": ["status"],
+            "order_by": [{"property": "count", "direction": "desc"}],
+            "per_group": 5,
+        },
+    )
+    assert q.top_n.per_group == 5
+    assert q.top_n.partition_by == ["status"]
+
+
+def test_top_n_requires_aggregation() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", top_n={"partition_by": ["status"], "order_by": [{"property": "count"}], "per_group": 5})
+
+
+def test_top_n_partition_must_be_group_key() -> None:
+    with pytest.raises(ValidationError):
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "count"}],
+            top_n={"partition_by": ["customer.name"], "order_by": [{"property": "count"}], "per_group": 5},
+        )
+
+
+def test_top_n_order_must_be_group_key_or_alias() -> None:
+    with pytest.raises(ValidationError):
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "count"}],
+            top_n={"partition_by": ["status"], "order_by": [{"property": "nope"}], "per_group": 5},
+        )
+
+
+def test_top_n_per_group_positive() -> None:
+    with pytest.raises(ValidationError):
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "count"}],
+            top_n={"partition_by": ["status"], "order_by": [{"property": "count"}], "per_group": 0},
+        )
+
+
+def test_top_n_requires_order() -> None:
+    with pytest.raises(ValidationError):
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "count"}],
+            top_n={"partition_by": ["status"], "per_group": 5},
+        )

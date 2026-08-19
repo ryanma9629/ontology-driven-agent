@@ -8,6 +8,7 @@ winning terms to the T-Box ``aliases``, then reindexes.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Optional
 
@@ -28,10 +29,24 @@ CREATE TABLE IF NOT EXISTS ontoda.recall_feedback (
 _WORD_RE = re.compile(r"[a-z0-9_]+")
 
 
+_QUESTION_DDL = """
+CREATE TABLE IF NOT EXISTS ontoda.question_feedback (
+    id            BIGSERIAL PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    tenant        TEXT NOT NULL DEFAULT 'default',
+    snapshot_hash TEXT NOT NULL,
+    question      TEXT NOT NULL,
+    succeeded     BOOLEAN NOT NULL,
+    attempts      JSONB NOT NULL DEFAULT '[]'
+)
+"""
+
+
 def ensure_table(engine: sa.Engine) -> None:
     with engine.begin() as conn:
         conn.execute(sa.text("CREATE SCHEMA IF NOT EXISTS ontoda"))
         conn.execute(sa.text(_FEEDBACK_DDL))
+        conn.execute(sa.text(_QUESTION_DDL))
 
 
 def record(
@@ -89,3 +104,65 @@ def report(engine: sa.Engine, min_downvotes: int = 1) -> list[dict]:
             }
         )
     return result
+
+
+def record_question(
+    engine: sa.Engine,
+    *,
+    tenant: str,
+    snapshot_hash: str,
+    question: str,
+    succeeded: bool,
+    attempts: Optional[list] = None,
+) -> int:
+    """Record one agent question outcome (SPEC §13: failed-question feedback)."""
+    ensure_table(engine)
+    with engine.begin() as conn:
+        return conn.execute(
+            sa.text(
+                """
+                INSERT INTO ontoda.question_feedback
+                    (tenant, snapshot_hash, question, succeeded, attempts)
+                VALUES (:t, :h, :q, :s, CAST(:a AS jsonb))
+                RETURNING id
+                """
+            ),
+            {
+                "t": tenant,
+                "h": snapshot_hash,
+                "q": question,
+                "s": succeeded,
+                "a": json.dumps(attempts or []),
+            },
+        ).scalar_one()
+
+
+def question_report(engine: sa.Engine, min_failures: int = 2) -> list[dict]:
+    """Repeatedly-failed questions, with the latest attempt trace."""
+    ensure_table(engine)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa.text(
+                """
+                SELECT question,
+                       count(*) FILTER (WHERE NOT succeeded) AS failures,
+                       count(*) FILTER (WHERE succeeded)     AS successes,
+                       (array_agg(attempts ORDER BY id DESC)
+                            FILTER (WHERE NOT succeeded))[1] AS last_attempts
+                FROM ontoda.question_feedback
+                GROUP BY question
+                HAVING count(*) FILTER (WHERE NOT succeeded) >= :min
+                ORDER BY failures DESC
+                """
+            ),
+            {"min": min_failures},
+        ).all()
+    return [
+        {
+            "question": question,
+            "failures": failures,
+            "successes": successes,
+            "last_attempts": last_attempts,
+        }
+        for question, failures, successes, last_attempts in rows
+    ]
