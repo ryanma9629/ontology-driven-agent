@@ -76,8 +76,10 @@ class OrderBy(BaseModel):
     @field_validator("property")
     @classmethod
     def _property_name(cls, v: str) -> str:
-        if not _SINGLE_SNAKE_RE.match(v):
-            raise ValueError(f"order_by property {v!r} must be a single snake_case name")
+        if not _PATH_RE.match(v):
+            raise ValueError(
+                f"order_by property {v!r} must be a snake_case name or dotted path"
+            )
         return v
 
 
@@ -101,6 +103,41 @@ class TraverseSpec(BaseModel):
         return self
 
 
+AggregateFunction = Literal["sum", "avg", "count", "min", "max"]
+
+
+class AggregateSpec(BaseModel):
+    """One aggregate measure in an aggregation query (SPEC §6)."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    function: AggregateFunction
+    property_: Optional[str] = Field(
+        None, alias="property", description="property path; optional only for count"
+    )
+    alias: Optional[str] = None  # defaults to {function}_{property} or "count"
+
+    @model_validator(mode="after")
+    def _check(self) -> "AggregateSpec":
+        if self.property_ is None and self.function != "count":
+            raise ValueError(f"aggregate '{self.function}' requires a 'property'")
+        if self.property_ is not None and not _PATH_RE.match(self.property_):
+            raise ValueError(
+                f"aggregate property {self.property_!r} must be a dotted snake_case path"
+            )
+        if self.alias is not None and not _SINGLE_SNAKE_RE.match(self.alias):
+            raise ValueError(f"aggregate alias {self.alias!r} must be snake_case")
+        return self
+
+    @property
+    def effective_alias(self) -> str:
+        if self.alias:
+            return self.alias
+        if self.property_ is None:
+            return "count"
+        return f"{self.function}_{self.property_}"
+
+
 class Query(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -108,6 +145,9 @@ class Query(BaseModel):
     where: dict[str, Any] = Field(default_factory=dict)
     traverse: list[TraverseSpec] = Field(default_factory=list)
     project: Optional[list[str]] = None
+    group_by: list[str] = Field(default_factory=list)
+    aggregate: list[AggregateSpec] = Field(default_factory=list)
+    having: dict[str, Any] = Field(default_factory=dict)
     order_by: list[OrderBy] = Field(default_factory=list)
     limit: int = Field(100, ge=1)
     offset: int = Field(0, ge=0)
@@ -139,3 +179,39 @@ class Query(BaseModel):
                 )
             _validate_filter_value(path, cond)
         return v
+
+    @field_validator("group_by")
+    @classmethod
+    def _group_by(cls, v: list[str]) -> list[str]:
+        for path in v:
+            if not _PATH_RE.match(path):
+                raise ValueError(f"group_by entry {path!r} must be a dotted snake_case path")
+        return v
+
+    @field_validator("having")
+    @classmethod
+    def _having_syntax(cls, v: dict[str, Any]) -> dict[str, Any]:
+        for key, cond in v.items():
+            _validate_filter_value(key, cond)
+        return v
+
+    @model_validator(mode="after")
+    def _aggregate_mode(self) -> "Query":
+        aggregated = bool(self.group_by or self.aggregate)
+        if not aggregated:
+            if self.having:
+                raise ValueError("having requires group_by or aggregate")
+            return self
+        if self.project is not None:
+            raise ValueError("project is not allowed together with group_by/aggregate")
+        if self.traverse:
+            raise ValueError("traverse is not allowed together with group_by/aggregate")
+        aliases = [spec.effective_alias for spec in self.aggregate]
+        if len(set(aliases)) != len(aliases):
+            raise ValueError(f"aggregate aliases must be unique, got {aliases}")
+        for key in self.having:
+            if key not in aliases:
+                raise ValueError(
+                    f"having key {key!r} must be an aggregate alias: {sorted(aliases)}"
+                )
+        return self

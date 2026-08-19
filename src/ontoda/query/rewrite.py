@@ -53,6 +53,7 @@ class CompiledQuery:
     truncated: bool
     effective_limit: int
     offset: int
+    flat: bool = False  # True for aggregation: results are flat key/value rows
 
 
 class _Builder:
@@ -236,7 +237,8 @@ class _Builder:
                 )
         return sa.and_(*parts)
 
-    def filter_condition(self, path: str, cond: Any) -> Any:
+    def resolve_path_expr(self, path: str) -> tuple[Any, str]:
+        """Resolve a dotted path (link.property / key) to a column expression."""
         segments = path.split(".")
         chain: tuple[str, ...] = ()
         for seg in segments[:-1]:
@@ -247,18 +249,103 @@ class _Builder:
         if leaf in ot.links:
             raise QueryError(
                 "validation_error",
-                f"cannot filter on link {leaf!r} directly; filter on {path}.<property> instead",
+                f"cannot use link {leaf!r} directly; use {path}.<property> instead",
             )
         if leaf in ot.properties:
-            col, ptype = self.prop_expr(leaf, ot, table, name)
-        elif leaf == (ot.key or "id"):
-            # filtering by the instance key is always allowed
-            col, ptype = self.key_col(ot, table), "key"
-        else:
-            raise QueryError(
-                "unknown_concept", f"property {leaf!r} not found on object type {name!r}"
-            )
+            return self.prop_expr(leaf, ot, table, name)
+        if leaf == (ot.key or "id"):
+            # the instance key is always addressable
+            return self.key_col(ot, table), "key"
+        raise QueryError(
+            "unknown_concept", f"property {leaf!r} not found on object type {name!r}"
+        )
+
+    def filter_condition(self, path: str, cond: Any) -> Any:
+        col, ptype = self.resolve_path_expr(path)
         return self.value_condition(col, ptype, path, cond)
+
+    # -- aggregation ----------------------------------------------------
+
+    def _aggregate_expr(self, spec: Any) -> tuple[Any, str]:
+        """The SQL aggregate function expression and its output type."""
+        fn = getattr(sa.func, spec.function)
+        if spec.function == "count" and spec.property_ is None:
+            return fn(), "int"
+        col, ptype = self.resolve_path_expr(spec.property_)
+        if spec.function in ("sum", "avg") and ptype not in _NUMERIC_TYPES:
+            raise QueryError(
+                "validation_error",
+                f"aggregate '{spec.function}' on {spec.property_!r} requires a "
+                f"numeric type, got '{ptype}'",
+            )
+        if spec.function == "count":
+            return fn(col), "int"
+        if spec.function in ("sum", "avg"):
+            return fn(col), "decimal"
+        return fn(col), ptype  # min / max keep the property type
+
+    def finish_aggregate(self, query: Query) -> CompiledQuery:
+        name, ot, table = self.node(())
+        group: list[tuple[Any, str, str]] = [
+            (self.resolve_path_expr(path)[0], path, self.resolve_path_expr(path)[1])
+            for path in query.group_by
+        ]
+        aliases = [spec.effective_alias for spec in query.aggregate]
+        agg: list[tuple[Any, str, str]] = []
+        for spec in query.aggregate:
+            expr, atype = self._aggregate_expr(spec)
+            agg.append((expr, spec.effective_alias, atype))
+
+        order_by: list[Any] = []
+        for spec in query.order_by:
+            target = None
+            if spec.property in aliases:
+                target = agg[aliases.index(spec.property)][0]
+            else:
+                for expr, path, _ptype in group:
+                    if path == spec.property:
+                        target = expr
+                        break
+            if target is None:
+                raise QueryError(
+                    "validation_error",
+                    f"order_by {spec.property!r} must be a group key or aggregate "
+                    f"alias ({aliases + [p for _, p, _ in group]})",
+                )
+            order_by.append(target.desc() if spec.direction == "desc" else target.asc())
+
+        having: list[Any] = []
+        for key, cond in query.having.items():
+            expr, atype = next((e, t) for (e, a, t) in agg if a == key)
+            having.append(self.value_condition(expr, atype, key, cond))
+
+        if len(self.nodes) - 1 > MAX_DEPTH:
+            raise QueryError(
+                "query_too_expensive",
+                f"query uses {len(self.nodes) - 1} joins, exceeding the limit of {MAX_DEPTH}",
+            )
+
+        columns = group + agg
+        labeled = [expr.label(f"o{i}") for i, (expr, _, _) in enumerate(columns)]
+        stmt: sa.Select = sa.select(*labeled).select_from(table)
+        for target, condition in self.joins:
+            stmt = stmt.join(target, condition)
+        if self.where:
+            stmt = stmt.where(sa.and_(*self.where))
+        if group:
+            stmt = stmt.group_by(*(expr for expr, _, _ in group))
+        if having:
+            stmt = stmt.having(sa.and_(*having))
+        for order in order_by:
+            stmt = stmt.order_by(order)
+
+        effective_limit = min(query.limit, MAX_ROWS)
+        truncated = query.limit > MAX_ROWS
+        stmt = stmt.limit(effective_limit).offset(query.offset)
+        output = [
+            OutputColumn(path, ptype) for _, path, ptype in group
+        ] + [OutputColumn(alias, atype) for _, alias, atype in agg]
+        return CompiledQuery(stmt, output, truncated, effective_limit, query.offset, flat=True)
 
     # -- projection -----------------------------------------------------
 
@@ -336,6 +423,9 @@ def build_query(tbox: TBox, query: Query) -> CompiledQuery:
 
     for path, cond in query.where.items():
         builder.where.append(builder.filter_condition(path, cond))
+
+    if query.group_by or query.aggregate:
+        return builder.finish_aggregate(query)
 
     builder.add_projection(query)
 

@@ -74,6 +74,11 @@ class QueryExecutor:
         if truncated:
             rows = rows[: compiled.effective_limit]
 
-        items = [_shape(row, compiled.output_columns) for row in rows]
+        if compiled.flat:
+            # aggregation results are flat key/value rows (no nesting)
+            keys = [column.path for column in compiled.output_columns]
+            items = [dict(zip(keys, row)) for row in rows]
+        else:
+            items = [_shape(row, compiled.output_columns) for row in rows]
         next_cursor = str(offset + compiled.effective_limit) if truncated else None
         return ExecutedQuery(items, truncated, next_cursor)

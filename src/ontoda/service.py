@@ -6,7 +6,7 @@ is applied at the transport layer (``ontoda.api.envelope``).
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import sqlalchemy as sa
 
@@ -40,6 +40,15 @@ class OntodaService:
         self._recall = RecallIndex(engine, embedder or HashEmbedder())
         self._indexed = False
         self._action_tables_ready = False
+        self._listener: Optional[Callable[[str, dict], None]] = None
+
+    def set_listener(self, listener: Optional[Callable[[str, dict], None]]) -> None:
+        """Attach a step listener (used by the demo agent's verbose mode)."""
+        self._listener = listener
+
+    def _emit(self, kind: str, **payload: Any) -> None:
+        if self._listener is not None:
+            self._listener(kind, payload)
 
     @classmethod
     def from_config(
@@ -106,8 +115,7 @@ class OntodaService:
         with get_tracer().start_as_current_span("service:recall") as span:
             span.set_attribute("cards", len(result.cards))
             span.set_attribute("exact_matches", result.exact_matches)
-            return {
-            "cards": [
+            cards = [
                 {
                     "name": card.name,
                     "domain": card.domain,
@@ -121,9 +129,14 @@ class OntodaService:
                     "score": card.score,
                 }
                 for card in result.cards
-            ],
-            "exact_matches": result.exact_matches,
-        }
+            ]
+            self._emit(
+                "recall",
+                query=query,
+                cards=[{"name": c["name"], "score": c["score"]} for c in cards],
+                exact=result.exact_matches,
+            )
+            return {"cards": cards, "exact_matches": result.exact_matches}
 
     # -- expand ---------------------------------------------------------
 
@@ -131,6 +144,7 @@ class OntodaService:
         ot = self.tbox.object_types.get(concept)
         if ot is None:
             raise OntodaError("unknown_concept", f"unknown object type {concept!r}")
+        self._emit("expand", concept=concept)
         return {"concept": {**ot.model_dump(), "name": concept}}
 
     # -- query ----------------------------------------------------------
@@ -144,6 +158,15 @@ class OntodaService:
 
         get_metrics().inc(
             "ontoda_query_rows_total", value=len(result.items), tool="query_ontology"
+        )
+        from sqlalchemy.dialects import postgresql
+
+        self._emit(
+            "query",
+            dsl=query,
+            sql=str(compiled.statement.compile(dialect=postgresql.dialect())),
+            rows=len(result.items),
+            truncated=result.truncated,
         )
         with get_tracer().start_as_current_span("service:query") as span:
             span.set_attribute("rows", len(result.items))
@@ -262,6 +285,16 @@ class OntodaService:
             concept, action_name, sql, params, arg_hash, idempotency_key
         )
 
+        self._emit(
+            "action",
+            concept=concept,
+            action=action_name,
+            key=key,
+            result={
+                "rows": len(result.get("rows", [])),
+                "rowcount": result.get("rowcount"),
+            },
+        )
         if not action.idempotent and idempotency_key:
             actions.idempotency_put(self._engine, idempotency_key, result)
         return result

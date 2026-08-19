@@ -12,13 +12,14 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 import httpx
 
 from .errors import OntodaError
 from .query.dsl import Query
 from .service import OntodaService
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,12 @@ _QUERY_DSL_EXAMPLE = (
     '"project": ["total", "billing_country"], '
     '"order_by": [{"property": "total", "direction": "desc"}], "limit": 20}'
 )
+_QUERY_DSL_AGGREGATE_EXAMPLE = (
+    '{"select": "Invoice", "group_by": ["customer.country"], '
+    '"aggregate": [{"function": "sum", "property": "total"}], '
+    '"having": {"sum_total": {"$gt": 100}}, '
+    '"order_by": [{"property": "sum_total", "direction": "desc"}], "limit": 10}'
+)
 
 SYSTEM_PROMPT = (
     "You are an agent grounded in the Ontoda ontology service. The ontology "
@@ -42,11 +49,21 @@ SYSTEM_PROMPT = (
     "short query to discover the relevant object types (you get concept "
     "cards).\n"
     "2. Call expand to read a concept's full definition when you need its "
-    "properties or links.\n"
-    "3. Call query_ontology to fetch actual instances; write precise filters.\n"
-    "4. invoke_action only for permissioned operations (write actions may be "
+    "properties, links, or actions.\n"
+    "3. Call query_ontology to fetch actual instances; write precise filters. "
+    "The query DSL supports filtering, sorting, pagination, one-level "
+    "traverse, AND aggregation (group_by + sum/avg/count/min/max + having) — "
+    "use group_by/aggregate for analytical questions like totals or "
+    "rankings across rows.\n"
+    "4. For analytical questions not expressible in the DSL (e.g. custom "
+    "joins or window functions), check whether an object type has a read "
+    "action that computes the answer (expand the type to see its actions); "
+    "invoke_action with a read action when available.\n"
+    "5. invoke_action only for permissioned operations (write actions may be "
     "blocked by approval — report that to the user).\n"
-    "5. Answer in the user's language using the T-Box names you found; never "
+    "6. If no action, view, or DSL query can answer, say so honestly and "
+    "suggest adding a SQL view or read action — never fabricate numbers.\n"
+    "Answer in the user's language using the T-Box names you found; never "
     "invent concepts that are not in the ontology."
 )
 
@@ -83,15 +100,22 @@ TOOL_SPECS: list[dict] = [
         "type": "function",
         "function": {
             "name": "query_ontology",
-            "description": "Fetch A-Box instances with a structured JSON query. Follow the exact schema and snake_case field names.",
+            "description": (
+                "Fetch A-Box instances with a structured JSON query. "
+                "IMPORTANT: project only accepts flat property names of the select "
+                "type; for linked-object fields use traverse (e.g. "
+                "{\"link\": \"customer\", \"project\": [\"first_name\"]})."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         **_QUERY_DSL_SCHEMA,
                         "description": (
-                            "The query DSL object (see schema). Example: "
+                            "The query DSL object (see schema). Fetch example: "
                             + _QUERY_DSL_EXAMPLE
+                            + ". Aggregation example: "
+                            + _QUERY_DSL_AGGREGATE_EXAMPLE
                         ),
                     },
                     "cursor": {"type": "string", "description": "Pagination cursor."},
@@ -144,18 +168,31 @@ class ChatClient:
         api_key: str,
         model: str,
         client: Optional[httpx.Client] = None,
+        timeout: float = 300.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
-        self._client = client or httpx.Client(timeout=60.0)
+        self._client = client or httpx.Client(timeout=timeout)
 
     def complete(self, messages: list[dict], tools: Sequence[dict]) -> ChatResult:
-        response = self._client.post(
-            f"{self.base_url}/chat/completions",
-            json={"model": self.model, "messages": messages, "tools": list(tools), "tool_choice": "auto"},
-            headers={"Authorization": f"Bearer {self.api_key}"},
-        )
+        try:
+            response = self._client.post(
+                f"{self.base_url}/chat/completions",
+                json={"model": self.model, "messages": messages, "tools": list(tools), "tool_choice": "auto"},
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
+        except httpx.TimeoutException as exc:
+            raise OntodaError(
+                "timeout",
+                "chat API timed out",
+                hint="retry, or raise the timeout via ONTODA_CHAT_TIMEOUT",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise OntodaError(
+                "internal_error",
+                f"chat API request failed: {type(exc).__name__}",
+            ) from exc
         if response.status_code != 200:
             raise OntodaError(
                 "internal_error",
@@ -193,13 +230,84 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
         return {"ok": True, "data": data}
     except OntodaError as exc:
         return {"ok": False, "error": {"code": exc.code, "message": exc.message, "hint": exc.hint}}
+    except ValidationError as exc:
+        details = [
+            f"{'.'.join(str(p) for p in e['loc']) or '<root>'}: {e['msg']}"
+            for e in exc.errors()
+        ]
+        return {"ok": False, "error": {"code": "validation_error", "message": "; ".join(details)}}
     except Exception as exc:  # noqa: BLE001 — the model should see failures as data
         logger.exception("tool %s failed", name)
         return {"ok": False, "error": {"code": "internal_error", "message": str(exc)[:200]}}
 
 
+def _complete_turn(
+    service: OntodaService,
+    chat: ChatClient,
+    messages: list[dict],
+    max_turns: int,
+    trace: Optional[Callable[[str, dict], None]] = None,
+) -> str:
+    """Run the tool loop over *messages* until the model answers directly."""
+    for _ in range(max_turns):
+        try:
+            result = chat.complete(messages, TOOL_SPECS)
+        except OntodaError as exc:
+            # chat-level failures degrade to a message instead of crashing
+            return f"[chat error] {exc.message}"
+        if not result.tool_calls:
+            return result.content or ""
+        if trace is not None:
+            trace(
+                "llm_tool_calls",
+                {
+                    "calls": [
+                        {
+                            "id": tc["id"],
+                            "name": tc["function"]["name"],
+                            "arguments": tc["function"]["arguments"],
+                        }
+                        for tc in result.tool_calls
+                    ]
+                },
+            )
+        assistant = {"role": "assistant", "content": result.content}
+        if result.tool_calls:
+            assistant["tool_calls"] = [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {
+                        "name": tc["function"]["name"],
+                        "arguments": tc["function"]["arguments"],
+                    },
+                }
+                for tc in result.tool_calls
+            ]
+        messages.append(assistant)
+        for tc in result.tool_calls:
+            name = tc["function"]["name"]
+            try:
+                arguments = json.loads(tc["function"]["arguments"] or "{}")
+            except json.JSONDecodeError:
+                arguments = {}
+            outcome = _run_tool(service, name, arguments)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": json.dumps(outcome, ensure_ascii=False, default=str),
+                }
+            )
+    return "max turns reached without a final answer"
+
+
 class DemoAgent:
-    """A minimal pull-based agent loop over the five Ontoda tools."""
+    """A minimal pull-based agent loop over the five Ontoda tools.
+
+    Each ``run`` call starts a fresh session (no memory between calls).
+    Use ``Conversation`` for multi-turn dialogues.
+    """
 
     def __init__(
         self,
@@ -207,47 +315,109 @@ class DemoAgent:
         chat: ChatClient,
         max_turns: int = 8,
         system_prompt: str = SYSTEM_PROMPT,
+        trace: Optional[Callable[[str, dict], None]] = None,
     ) -> None:
         self._service = service
         self._chat = chat
         self._max_turns = max_turns
         self._system_prompt = system_prompt
+        self._trace = trace
+        if trace is not None:
+            service.set_listener(trace)
 
     def run(self, question: str) -> str:
         messages: list[dict] = [
             {"role": "system", "content": self._system_prompt},
             {"role": "user", "content": question},
         ]
-        for _ in range(self._max_turns):
-            result = self._chat.complete(messages, TOOL_SPECS)
-            if not result.tool_calls:
-                return result.content or ""
-            assistant = {"role": "assistant", "content": result.content}
-            if result.tool_calls:
-                assistant["tool_calls"] = [
-                    {
-                        "id": tc["id"],
-                        "type": "function",
-                        "function": {
-                            "name": tc["function"]["name"],
-                            "arguments": tc["function"]["arguments"],
-                        },
-                    }
-                    for tc in result.tool_calls
-                ]
-            messages.append(assistant)
-            for tc in result.tool_calls:
-                name = tc["function"]["name"]
-                try:
-                    arguments = json.loads(tc["function"]["arguments"] or "{}")
-                except json.JSONDecodeError:
-                    arguments = {}
-                outcome = _run_tool(self._service, name, arguments)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": json.dumps(outcome, ensure_ascii=False, default=str),
-                    }
+        return _complete_turn(
+            self._service, self._chat, messages, self._max_turns, self._trace
+        )
+
+
+class Conversation:
+    """A multi-turn pull-based dialogue over the Ontoda tools.
+
+    ``ask`` appends each question to the running history, so follow-ups
+    can reference earlier answers (e.g. "and who is that customer?").
+    """
+
+    def __init__(
+        self,
+        service: OntodaService,
+        chat: ChatClient,
+        max_turns: int = 8,
+        system_prompt: str = SYSTEM_PROMPT,
+        trace: Optional[Callable[[str, dict], None]] = None,
+    ) -> None:
+        self._service = service
+        self._chat = chat
+        self._max_turns = max_turns
+        self._messages: list[dict] = [{"role": "system", "content": system_prompt}]
+        self._trace = trace
+        if trace is not None:
+            service.set_listener(trace)
+
+    def ask(self, question: str) -> str:
+        self._messages.append({"role": "user", "content": question})
+        answer = _complete_turn(
+            self._service, self._chat, self._messages, self._max_turns, self._trace
+        )
+        self._messages.append({"role": "assistant", "content": answer})
+        return answer
+
+
+class TracePrinter:
+    """Human-readable trace of the agent's steps (verbose mode).
+
+    Prints to stderr so stdout stays clean for the answer.
+    """
+
+    def __init__(self, stream: Any = None) -> None:
+        import sys
+
+        self._stream = stream or sys.stderr
+        self._n = 0
+
+    def __call__(self, kind: str, payload: dict) -> None:
+        self._n += 1
+        n = self._n
+        if kind == "llm_tool_calls":
+            for call in payload.get("calls", []):
+                args = call.get("arguments", "") or ""
+                self._stream.write(
+                    f"\u2502 [{n}] \u2699\ufe0f 模型调用 {call['name']}({args})\n"
                 )
-        return "max turns reached without a final answer"
+        elif kind == "recall":
+            cards = payload.get("cards", [])
+            summary = ", ".join(
+                f"{c['name']}({c['score']:.2f})" for c in cards
+            )
+            self._stream.write(
+                f"\u2502 [{n}] 🎯 recall_ontology({payload.get('query')!r})\n"
+                f"\u2502     \u2514\u2500 召回 {len(cards)} 张卡: {summary}\n"
+            )
+        elif kind == "query":
+            self._stream.write(
+                f"\u2502 [{n}] 💾 query_ontology(DSL: {json.dumps(payload.get('dsl'), ensure_ascii=False)})\n"
+                f"\u2502     \u2514\u2500 SQL: {payload.get('sql')}\n"
+                f"\u2502     \u2514\u2500 返回 {payload.get('rows')} 行"
+                + (" (truncated)" if payload.get("truncated") else "")
+                + "\n"
+            )
+        elif kind == "expand":
+            self._stream.write(
+                f"\u2502 [{n}] 📖 expand({payload.get('concept')!r}) \u2192 定义\n"
+            )
+        elif kind == "action":
+            result = payload.get("result", {})
+            detail = (
+                f"rows={result.get('rows')}"
+                if result.get("rows") is not None
+                else f"rowcount={result.get('rowcount')}"
+            )
+            self._stream.write(
+                f"\u2502 [{n}] \u26a1 invoke_action({payload.get('concept')}.{payload.get('action')} "
+                f"key={payload.get('key')}) \u2192 {detail}\n"
+            )
+        self._stream.flush()

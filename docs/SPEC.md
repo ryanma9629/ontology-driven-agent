@@ -194,11 +194,41 @@ Simple cases degrade to syntax sugar (`source: <table>`, `source: <column>`, `so
 
 - `select`: Object Type name (required).
 - `where`: filters keyed by property path (`link.property` supported). A scalar means equality; a list means `IN`; `{"$eq"|"$ne"|"$gt"|"$lt"|"$gte"|"$lte"|"$in"|"$contains": v}` expresses operators.
-- `traverse`: inline linked objects, each `{link, project?, select?}`.
+- `traverse`: inline linked objects, each `{link, project?, select?}` (1:1/N:1 only).
 - `project`: properties to return. Default: key + all scalar properties.
 - `order_by`, `limit` (≤ guardrail), `offset`.
 
 Results are returned under T-Box names only — no physical column names leak.
+
+### Aggregation
+
+Analytical queries use `group_by` + `aggregate` (a `project`/`traverse` are
+forbidden in this mode; `where` filters rows before grouping, `having`
+filters groups after).
+
+```json
+{
+  "select": "Invoice",
+  "group_by": ["customer.country"],
+  "aggregate": [
+    { "function": "sum", "property": "total" },
+    { "function": "count" }
+  ],
+  "having": { "sum_total": { "$gt": 100 } },
+  "order_by": [{ "property": "sum_total", "direction": "desc" }],
+  "limit": 10
+}
+```
+
+- `group_by`: dotted property paths (`link.property`); the path itself is
+  the output key (e.g. `customer.country`).
+- `aggregate`: `{function: sum|avg|count|min|max, property?, alias?}`.
+  `sum`/`avg` require a numeric property; `count` may omit `property`
+  (`COUNT(*)`); aliases default to `{function}_{property}` (or `count`).
+- `having`: same operator syntax as `where`, keyed by aggregate aliases.
+- `order_by` may reference group keys or aggregate aliases.
+- Results are flat rows: `{"customer.country": "USA", "sum_total": 523.06}`
+  (no nesting), with the same pagination/truncation semantics.
 
 ## 7. Tool contract
 

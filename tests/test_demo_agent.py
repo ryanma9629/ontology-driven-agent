@@ -151,3 +151,85 @@ def test_chat_api_error_raises() -> None:
     with pytest.raises(OntodaError) as exc:
         _chat_client(handler).complete([{"role": "user", "content": "hi"}], TOOL_SPECS)
     assert exc.value.code == "internal_error"
+
+
+def test_chat_timeout_maps_to_ontoda_error(monkeypatch) -> None:
+    from ontoda.errors import OntodaError
+
+    chat = ChatClient("https://example.com/v1", "k", "m")
+
+    def boom(*args, **kwargs):
+        raise httpx.ReadTimeout("read timed out")
+
+    monkeypatch.setattr(chat._client, "post", boom)
+    with pytest.raises(OntodaError) as exc:
+        chat.complete([{"role": "user", "content": "hi"}], TOOL_SPECS)
+    assert exc.value.code == "timeout"
+
+
+def test_agent_survives_chat_timeout(service) -> None:
+    from ontoda.errors import OntodaError
+
+    class SlowChat:
+        def complete(self, messages, tools):
+            raise OntodaError("timeout", "chat API timed out")
+
+    answer = DemoAgent(service, SlowChat()).run("hi")
+    assert "chat" in answer.lower()  # a friendly message, not a crash
+
+
+def test_conversation_carries_history_between_turns(service) -> None:
+    from ontoda.demo import Conversation
+
+    request_bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        request_bodies.append(body)
+        if len(request_bodies) == 1:
+            return httpx.Response(
+                200, json=_content_response("The concept is Invoice.")
+            )
+        # the follow-up must see the prior user question and the answer
+        roles = [m["role"] for m in body["messages"]]
+        contents = [m.get("content") or "" for m in body["messages"]]
+        assert "what is a bill?" in contents
+        assert "The concept is Invoice." in contents
+        assert roles.count("user") == 2
+        return httpx.Response(200, json=_content_response("Its customer is Luís."))
+
+    conversation = Conversation(service, _chat_client(handler))
+    assert conversation.ask("what is a bill?") == "The concept is Invoice."
+    assert conversation.ask("who is its customer?") == "Its customer is Luís."
+
+
+def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
+    from ontoda.demo import Conversation
+
+    calls: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(body)
+        if len(calls) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_ontology", "arguments": {"query": {"select": "Invoice", "limit": 1}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("one invoice"))
+
+    conversation = Conversation(
+        service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload))
+    )
+    assert conversation.ask("how many invoices?") == "one invoice"
+
+    kinds = [k for k, _ in events]
+    assert "llm_tool_calls" in kinds
+    assert "query" in kinds
+    llm = dict(events)["llm_tool_calls"]
+    assert llm["calls"][0]["name"] == "query_ontology"
+    query_event = dict(events)["query"]
+    assert "SELECT" in query_event["sql"]

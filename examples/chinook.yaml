@@ -358,6 +358,12 @@ object_types:
         sql:
           write: true
           statement: "UPDATE invoice SET total = total * (1 - :percent / 100) WHERE invoice_id = :id"
+      top_countries_by_spend:
+        description: "Rank the top 5 countries by total invoice spend (read-only analytics)."
+        effect: sql
+        sql:
+          write: false
+          statement: "SELECT c.country, SUM(i.total) AS spend FROM invoice i JOIN customer c ON i.customer_id = c.customer_id GROUP BY c.country ORDER BY spend DESC LIMIT 5"
 
   InvoiceLine:
     description: "One purchased item on an invoice."

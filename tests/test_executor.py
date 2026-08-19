@@ -187,3 +187,57 @@ def test_one_to_many_self_link_executes(executor, tbox) -> None:
     )
     result = executor.execute(cq)
     assert len(result.items) >= 1
+
+
+def test_aggregate_top_countries_by_spend(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Invoice",
+            group_by=["customer.country"],
+            aggregate=[{"function": "sum", "property": "total"}],
+            order_by=[{"property": "sum_total", "direction": "desc"}],
+            limit=3,
+        ),
+    )
+    result = executor.execute(cq)
+    assert [float(i["sum_total"]) for i in result.items] == pytest.approx(
+        [523.06, 303.96, 195.10]
+    )
+    assert result.items[0]["customer.country"] == "USA"
+    assert result.truncated is True  # 24 countries exist; limit 3 → more groups
+    assert result.next_cursor is not None
+
+
+def test_aggregate_having_filters_groups(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Invoice",
+            group_by=["customer.country"],
+            aggregate=[{"function": "sum", "property": "total"}],
+            having={"sum_total": {"$gt": 200}},
+            order_by=[{"property": "sum_total", "direction": "desc"}],
+        ),
+    )
+    result = executor.execute(cq)
+    assert [float(i["sum_total"]) for i in result.items] == pytest.approx([523.06, 303.96])
+
+
+def test_aggregate_count_and_max(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Invoice",
+            group_by=["customer.country"],
+            aggregate=[{"function": "count"}, {"function": "max", "property": "total"}],
+            order_by=[{"property": "count", "direction": "desc"}],
+            limit=5,
+        ),
+    )
+    result = executor.execute(cq)
+    assert len(result.items) == 5
+    first = result.items[0]
+    assert "customer.country" in first and "count" in first and "max_total" in first
+    assert int(first["count"]) > 0
+    assert float(first["max_total"]) > 0

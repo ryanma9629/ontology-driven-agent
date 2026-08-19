@@ -118,3 +118,91 @@ def test_order_by_direction() -> None:
 def test_unknown_fields_rejected() -> None:
     with pytest.raises(ValidationError):
         Query(select="Order", selct="Order")  # typo
+
+
+# -- aggregation (group_by / aggregate / having) -------------------------
+
+
+def test_aggregate_query_parses() -> None:
+    q = Query(
+        select="Order",
+        group_by=["customer.country"],
+        aggregate=[
+            {"function": "sum", "property": "amount"},
+            {"function": "count"},
+            {"function": "min", "property": "amount", "alias": "cheapest"},
+        ],
+        having={"sum_amount": {"$gt": 100}},
+        order_by=[{"property": "sum_amount", "direction": "desc"}],
+        limit=5,
+    )
+    assert q.aggregate[0].alias is None  # default alias used
+    assert q.aggregate[2].alias == "cheapest"
+
+
+def test_count_without_property_allowed() -> None:
+    Query(select="Order", aggregate=[{"function": "count"}])
+
+
+def test_non_count_function_requires_property() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", aggregate=[{"function": "sum"}])
+
+
+def test_bad_function_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", aggregate=[{"function": "median", "property": "amount"}])
+
+
+def test_bad_aggregate_property_path() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", aggregate=[{"function": "sum", "property": "Total"}])
+
+
+def test_aggregate_mode_forbids_project() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", group_by=["status"], aggregate=[{"function": "count"}], project=["status"])
+
+
+def test_aggregate_mode_forbids_traverse() -> None:
+    with pytest.raises(ValidationError):
+        Query(
+            select="Order",
+            aggregate=[{"function": "count"}],
+            traverse=[{"link": "customer"}],
+        )
+
+
+def test_duplicate_aggregate_aliases_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Query(
+            select="Order",
+            aggregate=[
+                {"function": "sum", "property": "amount"},
+                {"function": "avg", "property": "amount", "alias": "sum_amount"},
+            ],
+        )
+
+
+def test_having_key_must_be_aggregate_alias() -> None:
+    with pytest.raises(ValidationError):
+        Query(
+            select="Order",
+            aggregate=[{"function": "count"}],
+            having={"nope": {"$gt": 1}},
+        )
+
+
+def test_having_without_aggregation_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", having={"status": "paid"})
+
+
+def test_group_by_entries_must_be_paths() -> None:
+    with pytest.raises(ValidationError):
+        Query(select="Order", group_by=["Status"])
+
+
+def test_order_by_can_be_dotted_path() -> None:
+    q = Query(select="Order", order_by=[{"property": "customer.country"}])
+    assert q.order_by[0].property == "customer.country"

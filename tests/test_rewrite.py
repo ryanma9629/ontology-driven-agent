@@ -319,3 +319,135 @@ def test_inline_query_source_rejected_with_view_hint(tbox) -> None:
         build_query(tbox, Query(select="Derived"))
     assert exc.value.code == "validation_error"
     assert "view" in exc.value.message
+
+
+# -- aggregation (group_by / aggregate / having) -------------------------
+
+
+def test_aggregate_group_by_sum_with_order(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=["customer.tier"],
+            aggregate=[{"function": "sum", "property": "amount"}],
+            order_by=[{"property": "sum_amount", "direction": "desc"}],
+        ),
+    )
+    s = sql(cq)
+    assert "GROUP BY jsonb_extract_path_text(customers.meta, 'tier')" in s
+    assert "sum(orders.total)" in s
+    assert "ORDER BY sum(orders.total) DESC" in s
+    assert [c.path for c in cq.output_columns] == ["customer.tier", "sum_amount"]
+    assert cq.flat is True
+
+
+def test_aggregate_count_star_without_group_by(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", aggregate=[{"function": "count"}]))
+    assert "count(*) AS o0" in sql(cq)
+    assert [c.path for c in cq.output_columns] == ["count"]
+
+
+def test_aggregate_having(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "count"}, {"function": "sum", "property": "amount"}],
+            having={"sum_amount": {"$gt": 100}},
+        ),
+    )
+    s = sql(cq)
+    assert "GROUP BY orders.status" in s
+    assert "HAVING sum(orders.total) >" in s
+
+
+def test_aggregate_where_filters_before_grouping(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            where={"status": "paid"},
+            group_by=["status"],
+            aggregate=[{"function": "count"}],
+        ),
+    )
+    s = sql(cq)
+    assert "WHERE orders.status =" in s
+    assert "GROUP BY orders.status" in s
+
+
+def test_aggregate_order_by_group_key(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=["customer.tier"],
+            aggregate=[{"function": "count"}],
+            order_by=[{"property": "customer.tier"}],
+        ),
+    )
+    assert "ORDER BY jsonb_extract_path_text(customers.meta, 'tier') ASC" in sql(cq)
+
+
+def test_aggregate_limit_and_cap(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(select="Order", group_by=["status"], aggregate=[{"function": "count"}], limit=5),
+    )
+    assert "LIMIT 5" in sql(cq)
+
+
+def test_aggregate_unknown_group_path(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", group_by=["nope"], aggregate=[{"function": "count"}]))
+    assert exc.value.code == "unknown_concept"
+
+
+def test_aggregate_unknown_order_target(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(
+            tbox,
+            Query(
+                select="Order",
+                group_by=["status"],
+                aggregate=[{"function": "count"}],
+                order_by=[{"property": "nope"}],
+            ),
+        )
+    assert exc.value.code == "validation_error"
+
+
+def test_aggregate_sum_requires_numeric_property(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(
+            tbox,
+            Query(
+                select="Order",
+                group_by=["status"],
+                aggregate=[{"function": "sum", "property": "status"}],
+            ),
+        )
+    assert exc.value.code == "validation_error"
+
+
+def test_aggregate_min_max_allow_any_type(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=["status"],
+            aggregate=[{"function": "min", "property": "status"}],
+        ),
+    )
+    assert "min(orders.status)" in sql(cq)
+
+
+def test_aggregate_group_by_link_itself_rejected(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(
+            tbox,
+            Query(select="Order", group_by=["customer"], aggregate=[{"function": "count"}]),
+        )
+    assert exc.value.code == "validation_error"

@@ -94,3 +94,33 @@ def test_invoke_missing_required_input(service) -> None:
     with pytest.raises(OntodaError) as exc:
         service.invoke_action("Track", "set_unit_price", key=1)
     assert exc.value.code == "validation_error"
+
+
+def test_service_query_emits_sql_and_rows(service) -> None:
+    events: list[tuple[str, dict]] = []
+    service.set_listener(lambda kind, payload: events.append((kind, payload)))
+    service.query({"select": "Invoice", "limit": 2})
+    kinds = [k for k, _ in events]
+    assert "query" in kinds
+    event = dict(events)["query"]
+    assert "SELECT" in event["sql"]
+    assert event["rows"] == 2
+
+
+def test_service_recall_emits_cards(service) -> None:
+    events: list[tuple[str, dict]] = []
+    service.set_listener(lambda kind, payload: events.append((kind, payload)))
+    service.recall("bill")
+    event = dict(events)["recall"]
+    assert event["cards"][0]["name"] == "Invoice"
+    assert "score" in event["cards"][0]
+
+
+def test_service_expand_and_action_emit(service) -> None:
+    events: list[tuple[str, dict]] = []
+    service.set_listener(lambda kind, payload: events.append((kind, payload)))
+    service.expand("Invoice")
+    service.invoke_action("Customer", "lookup_invoices", key=1)
+    kinds = [k for k, _ in events]
+    assert "expand" in kinds
+    assert "action" in kinds

@@ -311,23 +311,36 @@ def _run_demo(args: argparse.Namespace) -> int:
         "ONTODA_CHAT_BASE_URL",
         "https://llm-iq7g8idyxzuzaqg9.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
     )
-    chat_model = args.chat_model or os.environ.get("ONTODA_CHAT_MODEL", "qwen-max")
+    chat_model = args.chat_model or os.environ.get("ONTODA_CHAT_MODEL", "qwen3.7-plus")
     chat_key = args.chat_api_key or os.environ.get("ONTODA_CHAT_API_KEY") or os.environ.get(
         "ONTODA_EMBEDDING_API_KEY"
     )
     if not chat_key:
         print("\u2717 ONTODA_CHAT_API_KEY (or ONTODA_EMBEDDING_API_KEY) is not set", file=sys.stderr)
         return 1
+    chat_timeout = args.chat_timeout or float(os.environ.get("ONTODA_CHAT_TIMEOUT", "300"))
 
     service = _make_service(args)
-    agent = DemoAgent(service, ChatClient(chat_base, chat_key, chat_model))
+    trace = None
+    if args.verbose:
+        from .demo import TracePrinter
+
+        trace = TracePrinter()
+    agent = DemoAgent(
+        service, ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout), trace=trace
+    )
     print(f"\u2713 demo agent ready (model={chat_model}); tools: recall/expand/query/action/domains\n")
 
     if args.question:
         print(agent.run(args.question))
         return 0
 
-    print("Ask a question about the ontology ('quit' to exit):")
+    from .demo import Conversation
+
+    conversation = Conversation(
+        service, ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout), trace=trace
+    )
+    print("Ask a question about the ontology ('quit' to exit; follow-ups keep context):")
     while True:
         try:
             question = input("> ").strip()
@@ -337,7 +350,7 @@ def _run_demo(args: argparse.Namespace) -> int:
             continue
         if question.lower() in {"quit", "exit"}:
             break
-        print(agent.run(question))
+        print(conversation.ask(question))
         print()
     return 0
 
@@ -439,6 +452,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pdemo.add_argument("--chat-model", default=None, help="chat model (env ONTODA_CHAT_MODEL)")
     pdemo.add_argument("--chat-base-url", default=None, help="chat base URL (env ONTODA_CHAT_BASE_URL)")
     pdemo.add_argument("--chat-api-key", default=None, help="chat API key (env ONTODA_CHAT_API_KEY)")
+    pdemo.add_argument(
+        "--chat-timeout",
+        type=float,
+        default=None,
+        help="chat read timeout in seconds (env ONTODA_CHAT_TIMEOUT; default 300)",
+    )
+    pdemo.add_argument(
+        "--verbose",
+        action="store_true",
+        help="print the agent's step trace: recalled cards, generated SQL, row counts",
+    )
 
     args = parser.parse_args(argv)
 
