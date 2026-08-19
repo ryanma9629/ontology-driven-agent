@@ -12,5 +12,3 @@ wheels/
 # local secrets — never commit
 .env
 
-# chinook example data (excluded by request; tests need it locally)
-examples/chinook.yaml

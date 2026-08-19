@@ -1,0 +1,458 @@
+# A T-Box for the Chinook sample database (README: Test environment).
+# Covers every table (11, incl. the playlist_track join), every column
+# (all 43 scalars), all foreign keys, expression properties, aliases,
+# and a mix of read/write/idempotent/http actions.
+version: 1
+
+domains:
+  catalog: "The music catalog: artists, albums, tracks, genres, formats."
+  sales: "Customers, invoices, and line items."
+  support: "Employees and the customer support hierarchy."
+
+object_types:
+  # ---------------------------------------------------------------- catalog
+  Artist:
+    description: "A musician or band that releases albums."
+    domain: catalog
+    aliases: [band, musician, performer]
+    source: artist
+    key: artist_id
+    properties:
+      name:
+        type: string
+        description: "The artist's name."
+    links:
+      albums:
+        target: Album
+        cardinality: "1:N"
+        inverse: artist
+        description: "Albums released by this artist."
+        source: { via: artist_id }
+
+  Album:
+    description: "A collection of tracks released under a title."
+    domain: catalog
+    aliases: [record, release]
+    source: album
+    key: album_id
+    properties:
+      title:
+        type: string
+        description: "The album title."
+    links:
+      artist:
+        target: Artist
+        cardinality: "N:1"
+        inverse: albums
+        description: "The artist who released this album."
+        source: { via: artist_id }
+      tracks:
+        target: Track
+        cardinality: "1:N"
+        inverse: album
+        description: "Tracks on this album."
+        source: { via: album_id }
+
+  Track:
+    description: "A single piece of music."
+    domain: catalog
+    aliases: [song]
+    source: track
+    key: track_id
+    properties:
+      name:
+        type: string
+        description: "The track name."
+      composer:
+        type: string
+        description: "Who wrote the track."
+      milliseconds:
+        type: int
+        description: "Duration in milliseconds."
+      bytes:
+        type: int
+        description: "Size of the encoded file in bytes."
+      unit_price:
+        type: decimal
+        description: "Price per unit."
+      is_free:
+        type: boolean
+        description: "Whether the track is free (price zero)."
+        source: "unit_price = 0"
+    links:
+      album:
+        target: Album
+        cardinality: "N:1"
+        inverse: tracks
+        description: "The album this track appears on."
+        source: { via: album_id }
+      genre:
+        target: Genre
+        cardinality: "N:1"
+        inverse: tracks
+        description: "The genre of this track."
+        source: { via: genre_id }
+      media_type:
+        target: MediaType
+        cardinality: "N:1"
+        inverse: tracks
+        description: "The format this track is stored as."
+        source: { via: media_type_id }
+      invoice_lines:
+        target: InvoiceLine
+        cardinality: "1:N"
+        inverse: track
+        description: "Invoice lines selling this track."
+        source: { via: track_id }
+    actions:
+      rename:
+        description: "Rename this track."
+        idempotent: true
+        inputs:
+          name:
+            type: string
+            required: true
+            description: "The new track name."
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE track SET name = :name WHERE track_id = :id"
+      set_unit_price:
+        description: "Change the unit price of this track."
+        idempotent: true
+        inputs:
+          unit_price:
+            type: decimal
+            required: true
+            description: "The new unit price."
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE track SET unit_price = :unit_price WHERE track_id = :id"
+      bump_price:
+        description: "Increase the unit price of this track by a delta (non-idempotent)."
+        idempotent: false
+        inputs:
+          delta:
+            type: decimal
+            required: true
+            description: "How much to add."
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE track SET unit_price = unit_price + :delta WHERE track_id = :id"
+
+  Genre:
+    description: "A musical category such as rock or jazz."
+    domain: catalog
+    aliases: [style, category]
+    source: genre
+    key: genre_id
+    properties:
+      name:
+        type: string
+        description: "The genre name."
+    links:
+      tracks:
+        target: Track
+        cardinality: "1:N"
+        inverse: genre
+        description: "Tracks in this genre."
+        source: { via: genre_id }
+
+  MediaType:
+    description: "The format a track is stored as."
+    domain: catalog
+    aliases: [format]
+    source: media_type
+    key: media_type_id
+    properties:
+      name:
+        type: string
+        description: "The format name."
+    links:
+      tracks:
+        target: Track
+        cardinality: "1:N"
+        inverse: media_type
+        description: "Tracks stored in this format."
+        source: { via: media_type_id }
+
+  Playlist:
+    description: "A curated list of tracks."
+    domain: catalog
+    aliases: [mix, set]
+    source: playlist
+    key: playlist_id
+    properties:
+      name:
+        type: string
+        description: "The playlist name."
+    links:
+      tracks:
+        target: Track
+        cardinality: "M:N"
+        description: "Tracks in this playlist."
+        source: { join_table: playlist_track, left: playlist_id, right: track_id }
+    actions:
+      rename:
+        description: "Rename this playlist."
+        idempotent: true
+        inputs:
+          name:
+            type: string
+            required: true
+            description: "The new name."
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE playlist SET name = :name WHERE playlist_id = :id"
+      add_track:
+        description: "Add a track to this playlist (idempotent on conflict)."
+        idempotent: true
+        inputs:
+          track_id:
+            type: int
+            required: true
+            description: "The track to add."
+        effect: sql
+        sql:
+          write: true
+          statement: "INSERT INTO playlist_track (playlist_id, track_id) VALUES (:id, :track_id) ON CONFLICT DO NOTHING"
+      notify:
+        description: "Notify an external service about this playlist."
+        effect: http
+        http:
+          method: POST
+          url: "https://example.com/notify"
+
+  # ------------------------------------------------------------------ sales
+  Customer:
+    description: "A person or company that buys music."
+    domain: sales
+    aliases: [client, buyer]
+    source: customer
+    key: customer_id
+    properties:
+      first_name:
+        type: string
+        description: "Given name."
+      last_name:
+        type: string
+        description: "Family name."
+      full_name:
+        type: string
+        description: "The customer's full name."
+        source: "first_name || ' ' || last_name"
+      company:
+        type: string
+        description: "Employer, when a corporate customer."
+      address:
+        type: string
+        description: "Street address."
+      city:
+        type: string
+        description: "City."
+      state:
+        type: string
+        description: "State or province."
+      country:
+        type: string
+        description: "Country."
+      postal_code:
+        type: string
+        description: "Postal code."
+      phone:
+        type: string
+        description: "Phone number."
+      fax:
+        type: string
+        description: "Fax number."
+      email:
+        type: string
+        description: "Contact email."
+    links:
+      invoices:
+        target: Invoice
+        cardinality: "1:N"
+        inverse: customer
+        description: "Invoices issued to this customer."
+        source: { via: customer_id }
+      support_rep:
+        target: Employee
+        cardinality: "N:1"
+        inverse: customers
+        description: "The support employee assigned to this customer."
+        source: { via: support_rep_id }
+    actions:
+      lookup_invoices:
+        description: "List the invoices issued to this customer (read-only)."
+        effect: sql
+        sql:
+          write: false
+          statement: "SELECT invoice_id, invoice_date, total FROM invoice WHERE customer_id = :id ORDER BY invoice_date DESC"
+      update_email:
+        description: "Change this customer's contact email."
+        idempotent: true
+        inputs:
+          email:
+            type: string
+            required: true
+            description: "The new email address."
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE customer SET email = :email WHERE customer_id = :id"
+
+  Invoice:
+    description: "A bill for a customer's purchases."
+    domain: sales
+    aliases: [bill, statement]
+    source: invoice
+    key: invoice_id
+    properties:
+      invoice_date:
+        type: datetime
+        description: "When the invoice was issued."
+      billing_address:
+        type: string
+        description: "Street address on the bill."
+      billing_city:
+        type: string
+        description: "City on the billing address."
+      billing_state:
+        type: string
+        description: "State or province on the billing address."
+      billing_country:
+        type: string
+        description: "Country on the billing address."
+      billing_postal_code:
+        type: string
+        description: "Postal code on the billing address."
+      total:
+        type: decimal
+        description: "Total amount billed."
+    links:
+      customer:
+        target: Customer
+        cardinality: "N:1"
+        inverse: invoices
+        description: "The customer billed."
+        source: { via: customer_id }
+      lines:
+        target: InvoiceLine
+        cardinality: "1:N"
+        inverse: invoice
+        description: "Line items on this invoice."
+        source: { via: invoice_id }
+    actions:
+      apply_percent_discount:
+        description: "Reduce the invoice total by a percentage (non-idempotent)."
+        idempotent: false
+        inputs:
+          percent:
+            type: decimal
+            required: true
+            description: "Percentage to deduct, e.g. 10 for ten percent."
+        effect: sql
+        sql:
+          write: true
+          statement: "UPDATE invoice SET total = total * (1 - :percent / 100) WHERE invoice_id = :id"
+
+  InvoiceLine:
+    description: "One purchased item on an invoice."
+    domain: sales
+    aliases: [line_item, item]
+    source: invoice_line
+    key: invoice_line_id
+    properties:
+      unit_price:
+        type: decimal
+        description: "Price charged for this line."
+      quantity:
+        type: int
+        description: "How many units were sold."
+    links:
+      invoice:
+        target: Invoice
+        cardinality: "N:1"
+        inverse: lines
+        description: "The invoice this line belongs to."
+        source: { via: invoice_id }
+      track:
+        target: Track
+        cardinality: "N:1"
+        inverse: invoice_lines
+        description: "The track sold."
+        source: { via: track_id }
+
+  # --------------------------------------------------------------- support
+  Employee:
+    description: "A staff member, with a reporting hierarchy."
+    domain: support
+    aliases: [staff, representative]
+    source: employee
+    key: employee_id
+    properties:
+      first_name:
+        type: string
+        description: "Given name."
+      last_name:
+        type: string
+        description: "Family name."
+      full_name:
+        type: string
+        description: "The employee's full name."
+        source: "first_name || ' ' || last_name"
+      title:
+        type: string
+        description: "Job title."
+      birth_date:
+        type: date
+        description: "Date of birth."
+      hire_date:
+        type: date
+        description: "When the employee joined."
+      address:
+        type: string
+        description: "Street address."
+      city:
+        type: string
+        description: "City."
+      state:
+        type: string
+        description: "State or province."
+      country:
+        type: string
+        description: "Country."
+      postal_code:
+        type: string
+        description: "Postal code."
+      phone:
+        type: string
+        description: "Phone number."
+      fax:
+        type: string
+        description: "Fax number."
+      email:
+        type: string
+        description: "Work email."
+    links:
+      customers:
+        target: Customer
+        cardinality: "1:N"
+        inverse: support_rep
+        description: "Customers this employee supports."
+        source: { via: support_rep_id }
+      reports_to:
+        target: Employee
+        cardinality: "N:1"
+        inverse: direct_reports
+        description: "The manager this employee reports to."
+        source: { via: reports_to }
+      direct_reports:
+        target: Employee
+        cardinality: "1:N"
+        inverse: reports_to
+        description: "Employees who report to this employee."
+        source: { via: reports_to }
