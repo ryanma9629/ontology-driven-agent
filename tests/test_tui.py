@@ -246,3 +246,95 @@ def test_echo_escapes_markup_and_preserves_cjk() -> None:
 
     asyncio.run(run())
 
+
+
+class _ClarifyingConversation:
+    """Answers with a clarification question (last_outcome = clarify)."""
+
+    def __init__(self, trace_cb=None):
+        self.trace_cb = trace_cb
+        self.questions = []
+        self.last_outcome = "clarify"
+        self.last_checks = []
+        self.last_grounding = {}
+
+    def ask(self, question: str) -> str:
+        self.questions.append(question)
+        return "Do you mean the Invoice or the Customer?"
+
+
+class _GroundedConversation:
+    """Answers with a full grounding summary (concepts/query/refs/checks)."""
+
+    def __init__(self, trace_cb=None):
+        self.trace_cb = trace_cb
+        self.questions = []
+        self.last_outcome = "answer"
+        self.last_checks = []
+        self.last_grounding = {
+            "concepts": ["Album", "InvoiceLine"],
+            "rows": 10,
+            "truncated": True,
+            "refs": 4,
+            "checks": {"verified": 1, "contradicted": 0, "unverifiable": 2},
+        }
+
+    def ask(self, question: str) -> str:
+        self.questions.append(question)
+        return "# Answer\n\nDone."
+
+
+def test_clarification_rendered_as_prompt() -> None:
+    made = {}
+
+    def factory(trace_cb):
+        made["conv"] = _ClarifyingConversation(trace_cb)
+        return made["conv"]
+
+    async def run() -> None:
+        app = OntodaTUI(factory)
+        async with app.run_test() as pilot:
+            input_widget = app.query_one("#input")
+            input_widget.value = "what is the total?"
+            await pilot.press("enter")
+            for _ in range(200):
+                if made["conv"].questions:
+                    break
+                await asyncio.sleep(0.01)
+            echo = "".join(
+                str(w.render()) for w in app.query("#conversation Static")
+            )
+            assert "Invoice or the Customer" in echo
+            # a clarification is a prompt, not an answer: no Markdown mounted
+            assert not app.query(Markdown)
+
+    asyncio.run(run())
+
+
+def test_grounding_block_rendered() -> None:
+    made = {}
+
+    def factory(trace_cb):
+        made["conv"] = _GroundedConversation(trace_cb)
+        return made["conv"]
+
+    async def run() -> None:
+        app = OntodaTUI(factory)
+        async with app.run_test() as pilot:
+            input_widget = app.query_one("#input")
+            input_widget.value = "top albums?"
+            await pilot.press("enter")
+            for _ in range(200):
+                if made["conv"].questions:
+                    break
+                await asyncio.sleep(0.01)
+            echo = "".join(
+                str(w.render()) for w in app.query("#conversation Static")
+            )
+            assert "依据" in echo
+            assert "Album" in echo
+            assert "10 行" in echo
+            assert "引用 4 行" in echo
+            assert "已验证" in echo
+
+    asyncio.run(run())

@@ -369,3 +369,133 @@ def test_conversation_no_checks_without_query(service) -> None:
     conversation = Conversation(service, _chat_client(handler))
     assert conversation.ask("hi") == "I can answer that directly."
     assert conversation.last_checks == []
+
+
+def test_conversation_clarifies_and_continues(service) -> None:
+    """Ambiguous intent -> [clarify] turn -> user answer -> task continues."""
+    from ontoda.demo import Conversation
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_content_response(
+                    "[clarify] Do you mean the Invoice or the Customer?"
+                ),
+            )
+        if calls == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_ontology",
+                            "arguments": {
+                                "query": {
+                                    "select": "Invoice",
+                                    "limit": 1,
+                                    "project": ["total"],
+                                }
+                            },
+                        }
+                    ]
+                ),
+            )
+        return httpx.Response(
+            200, json=_content_response("Invoice 1 totals $1.98.")
+        )
+
+    conversation = Conversation(service, _chat_client(handler))
+    question = conversation.ask("what is the total?")
+    assert conversation.last_outcome == "clarify"
+    assert "Invoice" in question and "Customer" in question
+    assert not question.startswith("[clarify]")  # prefix stripped for the user
+
+    answer = conversation.ask("I meant Invoice")
+    assert conversation.last_outcome == "answer"
+    assert "1.98" in answer
+
+
+def test_clarify_capped_at_two(service) -> None:
+    """After two clarification rounds the [clarify] output is a plain answer."""
+    from ontoda.demo import Conversation
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200, json=_content_response(f"[clarify] question {calls}?")
+        )
+
+    conversation = Conversation(service, _chat_client(handler))
+    assert conversation.ask("q1") and conversation.last_outcome == "clarify"
+    assert conversation.ask("a1") and conversation.last_outcome == "clarify"
+    third = conversation.ask("a2")
+    assert conversation.last_outcome == "answer"
+    assert third == "question 3?"  # treated as the final answer
+
+
+def test_one_shot_detects_clarification(service) -> None:
+    from ontoda.demo import DemoAgent
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json=_content_response("[clarify] Which album do you mean?")
+        )
+
+    agent = DemoAgent(service, _chat_client(handler))
+    answer = agent.run("tell me about that album")
+    assert agent.last_outcome == "clarify"
+    assert answer == "Which album do you mean?"
+
+
+def test_conversation_builds_grounding(service) -> None:
+    """The user-facing grounding summary collects concepts/query/refs."""
+    from ontoda.demo import Conversation
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "recall_ontology", "arguments": {"query": "album"}}]
+                ),
+            )
+        if calls == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_ontology",
+                            "arguments": {
+                                "query": {
+                                    "select": "Album",
+                                    "limit": 2,
+                                    "project": ["title"],
+                                },
+                                "include_refs": True,
+                            },
+                        }
+                    ]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("There are 2 albums."))
+
+    conversation = Conversation(service, _chat_client(handler))
+    conversation.ask("how many albums?")
+    g = conversation.last_grounding
+    assert "Album" in g["concepts"]
+    assert g["rows"] == 2
+    assert g["refs"] == 2
+    assert g["truncated"] is True  # limit 2 of 347 rows

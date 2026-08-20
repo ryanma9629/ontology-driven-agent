@@ -29,6 +29,10 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
   query `fingerprint` + `schema_ver`, query-level for aggregations) and a
   post-hoc answer self-checker in the demo agent (numeric claims verified /
   contradicted / unverifiable against the rows the query returned) — §7
+- Interactive quality in the demo agent: `[clarify]` turns (the agent asks a
+  concise question instead of guessing when intent is ambiguous; the user's
+  answer continues the task; capped at two per conversation) and an automatic
+  user-facing grounding section (concepts → query → cited rows → self-check) — §3
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:

@@ -351,8 +351,13 @@ def _run_demo(args: argparse.Namespace) -> int:
             args.question, succeeded=agent.last_outcome == "answer",
             attempts=agent.last_attempts,
         )
-        print(answer)
-        _print_checks(agent.last_checks)
+        if agent.last_outcome == "clarify":
+            print(f"\u26a0 clarification needed: {answer}")
+            print("(start an interactive session to answer it)")
+        else:
+            print(answer)
+            _print_checks(agent.last_checks)
+            _print_grounding(agent.last_grounding)
         return 0
 
     from .demo import Conversation
@@ -388,8 +393,12 @@ def _run_demo(args: argparse.Namespace) -> int:
             question, succeeded=conversation.last_outcome == "answer",
             attempts=conversation.last_attempts,
         )
-        print(answer)
-        _print_checks(conversation.last_checks)
+        if conversation.last_outcome == "clarify":
+            print(f"\u2753 {answer}")
+        else:
+            print(answer)
+            _print_checks(conversation.last_checks)
+            _print_grounding(conversation.last_grounding)
         print()
     return 0
 
@@ -406,6 +415,25 @@ def _print_checks(checks: list) -> None:
         if by_status.get(s)
     )
     print(f"[self-check] {summary}")
+
+
+def _print_grounding(grounding: dict) -> None:
+    """A plain-text grounding summary for the one-shot / line REPL paths."""
+    concepts = grounding.get("concepts") or []
+    rows = grounding.get("rows")
+    if rows is None and not concepts:
+        return
+    parts = []
+    if concepts:
+        parts.append(f"concepts: {', '.join(concepts)}")
+    if rows is not None:
+        row_text = f"query: {rows} rows"
+        if grounding.get("truncated"):
+            row_text += " (truncated)"
+        parts.append(row_text)
+    if grounding.get("refs"):
+        parts.append(f"refs: {grounding['refs']}")
+    print(f"[grounding] {' | '.join(parts)}")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

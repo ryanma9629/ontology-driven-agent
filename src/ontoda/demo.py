@@ -81,6 +81,12 @@ SYSTEM_PROMPT = (
     "blocked by approval — report that to the user).\n"
     "6. If no action, view, or DSL query can answer, say so honestly and "
     "suggest adding a SQL view or read action — never fabricate numbers.\n"
+    "7. If the user's intent is ambiguous — recall finds no strong match, "
+    "plan_query has no candidates, or you cannot tell which concept or "
+    "instance they mean — do NOT guess. Output exactly one line starting "
+    "with [clarify] followed by a concise question, then stop. Your "
+    "clarification will come back as a normal user message; then continue "
+    "the task normally. Clarify at most twice per conversation.\n"
     "Answer in the user's language using the T-Box names you found; never "
     "invent concepts that are not in the ontology."
 )
@@ -378,7 +384,10 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
             data = service.expand(arguments["concept"])
         elif name == "query_ontology":
             data = service.query(
-                arguments["query"], arguments.get("cursor"), arguments.get("digest", True)
+                arguments["query"],
+                arguments.get("cursor"),
+                arguments.get("digest", True),
+                arguments.get("include_refs", False),
             )
         elif name == "invoke_action":
             data = service.invoke_action(
@@ -449,6 +458,49 @@ def _last_query_items(messages: list[dict]) -> list[dict]:
     return []
 
 
+def _last_grounding(messages: list[dict], checks: list[dict]) -> dict:
+    """A user-facing summary of how the answer was produced.
+
+    Walked backwards over the tool messages: the concepts recalled, the
+    last query's row count/truncation, the number of rows carrying
+    attribution refs, and the self-check verdicts.
+    """
+    grounding: dict = {
+        "concepts": [],
+        "rows": None,
+        "truncated": False,
+        "refs": 0,
+    }
+    for message in reversed(messages):
+        if message.get("role") != "tool":
+            continue
+        try:
+            payload = json.loads(message["content"])
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        data = payload.get("data") if payload.get("ok") else None
+        if not isinstance(data, dict):
+            continue
+        cards = data.get("cards")
+        if isinstance(cards, list) and cards:
+            grounding["concepts"] = [c.get("name") for c in cards][:6]
+        items = data.get("items")
+        if isinstance(items, list):
+            grounding["rows"] = len(items)
+            grounding["truncated"] = bool(data.get("truncated"))
+            grounding["refs"] = sum(
+                1 for it in items if isinstance(it, dict) and "ref" in it
+            )
+    if checks:
+        grounding["checks"] = {
+            status: sum(1 for c in checks if c.get("status") == status)
+            for status in ("verified", "contradicted", "unverifiable")
+        }
+    else:
+        grounding["checks"] = None
+    return grounding
+
+
 def _complete_turn(
     service: OntodaService,
     chat: ChatClient,
@@ -486,6 +538,11 @@ def _complete_turn(
                 outcome["kind"] = "chat_error"
             return f"[chat error] {exc.message}"
         if not result.tool_calls:
+            content = (result.content or "").strip()
+            if content.startswith("[clarify]"):
+                if outcome is not None:
+                    outcome["kind"] = "clarify"
+                return content[len("[clarify]"):].strip()
             if outcome is not None:
                 outcome["kind"] = "answer"
             return result.content or ""
@@ -580,6 +637,7 @@ class DemoAgent:
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
         self.last_checks: list[dict] = []
+        self.last_grounding: dict = {}
         if trace is not None:
             service.set_listener(trace)
 
@@ -597,6 +655,7 @@ class DemoAgent:
         self.last_outcome = outcome.get("kind", "unknown")
         self.last_attempts = attempts
         self.last_checks = self._self_check(answer, messages)
+        self.last_grounding = _last_grounding(messages, self.last_checks)
         return answer
 
     @staticmethod
@@ -630,6 +689,8 @@ class Conversation:
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
         self.last_checks: list[dict] = []
+        self.last_grounding: dict = {}
+        self._clarify_count: int = 0
         if trace is not None:
             service.set_listener(trace)
 
@@ -641,10 +702,18 @@ class Conversation:
             self._service, self._chat, self._messages, self._max_turns, self._trace,
             outcome=outcome, attempts=attempts,
         )
-        self.last_outcome = outcome.get("kind", "unknown")
+        kind = outcome.get("kind", "unknown")
+        if kind == "clarify":
+            self._clarify_count += 1
+            if self._clarify_count > 2:
+                kind = "answer"  # capped: [clarify] output becomes the answer
+            self._messages.append({"role": "assistant", "content": f"[clarify] {answer}"})
+        else:
+            self._messages.append({"role": "assistant", "content": answer})
+        self.last_outcome = kind
         self.last_attempts = attempts
         self.last_checks = DemoAgent._self_check(answer, self._messages)
-        self._messages.append({"role": "assistant", "content": answer})
+        self.last_grounding = _last_grounding(self._messages, self.last_checks)
         return answer
 
 

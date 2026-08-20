@@ -330,15 +330,64 @@ class OntodaTUI(App):
         self.call_from_thread(self._show_answer, question, answer)
 
     def _show_answer(self, question: str, answer: str) -> None:
-        self._conversation_widget.mount(Markdown(answer))
-        checks = getattr(self._conversation, "last_checks", None) or []
-        status_widget = _checks_line(checks)
-        if status_widget is not None:
-            self._conversation_widget.mount(status_widget)
+        is_clarify = getattr(self._conversation, "last_outcome", "") == "clarify"
+        if is_clarify:
+            self._conversation_widget.mount(
+                Static(f"[bold yellow]❓ {escape(answer)}[/bold yellow]", markup=True)
+            )
+        else:
+            self._conversation_widget.mount(Markdown(answer))
+            checks = getattr(self._conversation, "last_checks", None) or []
+            status_widget = _checks_line(checks)
+            if status_widget is not None:
+                self._conversation_widget.mount(status_widget)
+            grounding = getattr(self._conversation, "last_grounding", None) or {}
+            block = _grounding_block(grounding)
+            if block is not None:
+                self._conversation_widget.mount(block)
         self._conversation_widget.scroll_end(animate=False)
         self._status.update("Ready")
         self._input.disabled = False
         self._input.focus()
+
+
+def _grounding_block(grounding: dict):
+    """A small user-facing 'how this answer was produced' section."""
+    concepts = grounding.get("concepts") or []
+    rows = grounding.get("rows")
+    if rows is None and not concepts:
+        return None
+
+    segments: list[Any] = [("━━ 依据 ━━\n", "dim")]
+    if concepts:
+        segments.append(("概念: ", "dim"))
+        segments.append((" · ".join(concepts), ""))
+        segments.append("\n")
+    if rows is not None:
+        row_text = f"查询: {rows} 行"
+        if grounding.get("truncated"):
+            row_text += " (截断)"
+        segments.append((row_text, "green"))
+        if grounding.get("refs"):
+            segments.append((f" · 引用 {grounding['refs']} 行", "cyan"))
+        segments.append("\n")
+    checks = grounding.get("checks")
+    if checks:
+        pieces = []
+        if checks.get("verified"):
+            pieces.append((f"✓ {checks['verified']} 已验证", "green"))
+        if checks.get("contradicted"):
+            pieces.append((f"✗ {checks['contradicted']} 矛盾", "bold red"))
+        if checks.get("unverifiable"):
+            pieces.append((f"~ {checks['unverifiable']} 未验证", "dim"))
+        if pieces:
+            segments.append(("自检: ", "dim"))
+            for i, (text, style) in enumerate(pieces):
+                if i:
+                    segments.append((" · ", "dim"))
+                segments.append((text, style))
+            segments.append("\n")
+    return Static(Text.assemble(*segments))
 
 
 def _checks_line(checks: list[dict]):
