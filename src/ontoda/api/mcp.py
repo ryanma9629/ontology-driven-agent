@@ -78,4 +78,16 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
         """Return the opt-in domain index (domain names and descriptions)."""
         return service.domains()
 
+    @mcp.tool()
+    @guard
+    def relate(concept_a: str, concept_b: str) -> dict:
+        """Find the link paths between two T-Box concepts (with instance counts)."""
+        return service.relate(concept_a, concept_b)
+
+    @mcp.tool()
+    @guard
+    def property_values(concept: str, property: Optional[str] = None, limit: int = 50) -> dict:
+        """Distinct values of a property (or all scalar properties) with counts."""
+        return service.property_values(concept, property, limit)
+
     return mcp

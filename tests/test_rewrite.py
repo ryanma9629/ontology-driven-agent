@@ -316,10 +316,16 @@ def test_self_referential_chain_within_depth(tbox) -> None:
     assert "orgs_2" in s  # third orgs table is aliased
 
 
-def test_chain_beyond_depth_three_is_too_expensive(tbox) -> None:
+def test_chain_beyond_max_depth_is_too_expensive(tbox) -> None:
+    # max depth is 4; a 5-link chain is too expensive
     with pytest.raises(QueryError) as exc:
-        build_query(tbox, Query(select="Order", where={"org.owner.owner.owner.name": "x"}))
+        build_query(tbox, Query(select="Order", where={"org.owner.owner.owner.owner.name": "x"}))
     assert exc.value.code == "query_too_expensive"
+
+
+def test_four_link_chain_is_allowed(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"org.owner.owner.owner.name": "x"}))
+    assert "orgs_3" in sql(cq)  # 4th orgs table aliased
 
 
 def test_inline_query_source_rejected_with_view_hint(tbox) -> None:

@@ -56,8 +56,11 @@ SYSTEM_PROMPT = (
     "1. If the question needs domain concepts, call recall_ontology with a "
     "short query to discover the relevant object types (you get concept "
     "cards).\n"
-    "2. Call expand to read a concept's full definition when you need its "
-    "properties, links, or actions.\n"
+    "2. Call expand to read a concept's full definition (properties, links, "
+    "incoming links, actions, row count). If a question involves two concepts, "
+    "call relate(concept_a, concept_b) to discover the join chain between them. "
+    "Before filtering or grouping by a property, call property_values to see its "
+    "actual values and counts (never guess enum values).\n"
     "3. Call query_ontology to fetch actual instances; write precise filters. "
     "The query DSL supports filtering, sorting, pagination, one-level "
     "traverse, AND aggregation (group_by + sum/avg/count/min/max + having) — "
@@ -165,6 +168,47 @@ TOOL_SPECS: list[dict] = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "property_values",
+            "description": (
+                "Distinct values of a property (with counts), or of all scalar "
+                "properties when property is omitted. Use to discover the actual "
+                "values before writing where/group_by filters (e.g. the list of "
+                "genre names)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "concept": {"type": "string"},
+                    "property": {"type": "string", "description": "Optional property path (e.g. genre.name)."},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["concept"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "relate",
+            "description": (
+                "Find the link paths between two T-Box concepts (how to connect "
+                "concept_a to concept_b through object types). Returns paths with "
+                "per-hop instance counts. Use this to discover the join chain "
+                "before writing a query."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "concept_a": {"type": "string"},
+                    "concept_b": {"type": "string"},
+                },
+                "required": ["concept_a", "concept_b"],
+            },
+        },
+    },
 ]
 
 
@@ -244,6 +288,12 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
             )
         elif name == "ontology_domains":
             data = service.domains()
+        elif name == "relate":
+            data = service.relate(arguments["concept_a"], arguments["concept_b"])
+        elif name == "property_values":
+            data = service.property_values(
+                arguments["concept"], arguments.get("property"), arguments.get("limit", 50)
+            )
         else:
             return {"ok": False, "error": {"code": "unknown_concept", "message": f"unknown tool {name!r}"}}
         return {"ok": True, "data": data}

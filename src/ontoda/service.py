@@ -16,6 +16,7 @@ from .query.executor import QueryExecutor
 from .query.rewrite import build_query
 from .recall import HashEmbedder, RecallIndex, tbox_hash
 from .recall.embed import Embedder
+from .query.rewrite import _JSONPATH_RE, _SIMPLE_IDENT_RE
 from .tbox.loader import load_tbox
 from .tbox.model import TBox
 
@@ -138,6 +139,105 @@ class OntodaService:
             )
             return {"cards": cards, "exact_matches": result.exact_matches}
 
+    # -- property_values & expand --------------------------------------
+
+    def property_values(self, concept: str, property: Optional[str] = None, limit: int = 50) -> dict:
+        """Distinct values of a property (with counts), or of all scalar
+        properties when *property* is omitted (SPEC §7: ``property_values``).
+        """
+        ot = self.tbox.object_types.get(concept)
+        if ot is None:
+            raise OntodaError("unknown_concept", f"unknown object type {concept!r}")
+        if property is not None:
+            return {"values": self._values_for_path(concept, property, limit)}
+        result: dict[str, Any] = {}
+        for pname, prop in ot.properties.items():
+            if prop.type == "json":
+                continue  # json values are not groupable
+            source = prop.source or pname
+            if not (_SIMPLE_IDENT_RE.match(source) or _JSONPATH_RE.match(source)):
+                continue  # expression property — not enumerable
+            result[pname] = self._values_for_path(concept, pname, limit)
+        return {"properties": result}
+
+    def _values_for_path(self, concept: str, path: str, limit: int) -> list[dict]:
+        import re
+
+        from .query.rewrite import resolve_path
+
+        resolved = resolve_path(self.tbox, concept, path)
+        if resolved.ptype == "json":
+            raise OntodaError(
+                "validation_error",
+                f"cannot enumerate values of a json property {path!r}",
+            )
+        if resolved.source_form == "expression":
+            raise OntodaError(
+                "validation_error",
+                f"cannot enumerate values of an expression property {path!r}",
+            )
+        stmt: sa.Select = sa.select(
+            resolved.expr.label("value"), sa.func.count().label("count")
+        ).select_from(resolved.base_table)
+        for target, condition in resolved.joins:
+            stmt = stmt.join(target, condition)
+        stmt = stmt.group_by(resolved.expr).order_by(sa.func.count().desc()).limit(limit)
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+        return [{"value": row[0], "count": row[1]} for row in rows]
+
+    def _incoming_links(self, concept: str) -> list[dict]:
+        """Links elsewhere in the T-Box that point at *concept* (reverse edges)."""
+        incoming = []
+        for name, ot in self.tbox.object_types.items():
+            for link_name, link in ot.links.items():
+                if link.target == concept:
+                    incoming.append(
+                        {"link": link_name, "from": name, "cardinality": link.cardinality}
+                    )
+        return incoming
+
+    # -- relate (T-Box path search) ------------------------------------
+
+    def relate(self, concept_a: str, concept_b: str) -> dict:
+        from .relate import relate_paths, summarize
+
+        paths = relate_paths(self.tbox, concept_a, concept_b)
+        counts: dict[str, Any] = {}
+        for path in paths:
+            for hop in path:
+                if hop["to"] not in counts:
+                    counts[hop["to"]] = self._count_concept(hop["to"])
+        result_paths = []
+        for path in paths:
+            concepts, summary = summarize(path)
+            result_paths.append(
+                {
+                    "concepts": concepts,
+                    "hops": [
+                        {**hop, "count": counts[hop["to"]]} for hop in path
+                    ],
+                    "summary": summary,
+                }
+            )
+        self._emit("relate", a=concept_a, b=concept_b, paths=len(result_paths))
+        return {"paths": result_paths}
+
+    def _count_concept(self, name: str) -> Optional[int]:
+        """Row count of an object type's source table (None when uncountable)."""
+        import re
+
+        source = self.tbox.object_types[name].source
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?", source):
+            return None
+        try:
+            with self._engine.connect() as conn:
+                return conn.execute(
+                    sa.text(f"SELECT count(*) FROM {source}")
+                ).scalar_one()
+        except Exception:
+            return None
+
     # -- expand ---------------------------------------------------------
 
     def expand(self, concept: str) -> dict:
@@ -145,7 +245,14 @@ class OntodaService:
         if ot is None:
             raise OntodaError("unknown_concept", f"unknown object type {concept!r}")
         self._emit("expand", concept=concept)
-        return {"concept": {**ot.model_dump(), "name": concept}}
+        return {
+            "concept": {
+                **ot.model_dump(),
+                "name": concept,
+                "incoming_links": self._incoming_links(concept),
+                "row_count": self._count_concept(concept),
+            }
+        }
 
     # -- query ----------------------------------------------------------
 

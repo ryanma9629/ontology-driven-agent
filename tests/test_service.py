@@ -124,3 +124,71 @@ def test_service_expand_and_action_emit(service) -> None:
     kinds = [k for k, _ in events]
     assert "expand" in kinds
     assert "action" in kinds
+
+
+def test_service_relate_customer_to_genre(service) -> None:
+    result = service.relate("Customer", "Genre")
+    assert result["paths"]
+    shortest = result["paths"][0]
+    assert shortest["concepts"] == ["Customer", "Invoice", "InvoiceLine", "Track", "Genre"]
+    # per-hop instance counts are present (Invoice has 412 rows in chinook)
+    counts = [hop["count"] for hop in shortest["hops"]]
+    assert counts[0] == 412  # hop Customer->Invoice targets Invoice
+    assert all(c is not None for c in counts)
+
+
+def test_service_relate_unknown(service) -> None:
+    from ontoda.errors import OntodaError
+
+    with pytest.raises(OntodaError) as exc:
+        service.relate("Nope", "Customer")
+    assert exc.value.code == "unknown_concept"
+
+
+def test_property_values_single_path(service) -> None:
+    result = service.property_values("Customer", "country")
+    values = result["values"]
+    assert values[0]["value"] == "USA" and values[0]["count"] == 13
+    assert all("count" in v for v in values)
+
+
+def test_property_values_cross_link_path(service) -> None:
+    result = service.property_values("Track", "genre.name")
+    values = result["values"]
+    assert values[0]["value"] == "Rock"
+    assert values[0]["count"] > 1000  # most tracks are Rock
+    assert len(values) == 25
+
+
+def test_property_values_all_scalar_properties(service) -> None:
+    result = service.property_values("Genre")
+    assert "name" in result["properties"]
+    assert len(result["properties"]["name"]) == 25
+
+
+def test_property_values_capped(service) -> None:
+    result = service.property_values("Track", "name")
+    assert len(result["values"]) <= 50
+
+
+def test_property_values_expression_rejected(service) -> None:
+    from ontoda.errors import OntodaError
+
+    with pytest.raises(OntodaError) as exc:
+        service.property_values("Track", "is_free")
+    assert exc.value.code == "validation_error"
+
+
+def test_property_values_unknown(service) -> None:
+    from ontoda.errors import OntodaError
+
+    with pytest.raises(OntodaError):
+        service.property_values("Nope", "name")
+
+
+def test_expand_includes_incoming_links_and_row_count(service) -> None:
+    concept = service.expand("Track")["concept"]
+    incoming = concept["incoming_links"]
+    assert {"link": "tracks", "from": "Album", "cardinality": "1:N"} in incoming
+    assert {"link": "track", "from": "InvoiceLine", "cardinality": "N:1"} in incoming
+    assert concept["row_count"] == 3503

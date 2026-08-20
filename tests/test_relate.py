@@ -1,0 +1,93 @@
+"""Tests for T-Box path search (relate): find link chains between concepts."""
+
+from __future__ import annotations
+
+import pytest
+
+from ontoda.errors import OntodaError
+from ontoda.relate import relate_paths
+from ontoda.tbox.loader import load_tbox, parse_tbox
+
+
+@pytest.fixture(scope="module")
+def tbox():
+    return load_tbox("examples/chinook.yaml")
+
+
+def test_relate_customer_to_genre(tbox) -> None:
+    paths = relate_paths(tbox, "Customer", "Genre")
+    assert paths
+    shortest = paths[0]
+    concepts = [shortest[0]["from"]] + [hop["to"] for hop in shortest]
+    assert concepts == ["Customer", "Invoice", "InvoiceLine", "Track", "Genre"]
+    assert all(hop["cardinality"] for hop in shortest)
+
+
+def test_relate_bidirectional(tbox) -> None:
+    # reverse direction works: Genre -> Customer via the same chain
+    paths = relate_paths(tbox, "Genre", "Customer")
+    assert paths
+    concepts = [paths[0][0]["from"]] + [hop["to"] for hop in paths[0]]
+    assert concepts[0] == "Genre" and concepts[-1] == "Customer"
+
+
+def test_relate_respects_depth_limit(tbox) -> None:
+    # Customer->Genre needs 4 hops; a depth of 2 finds nothing
+    assert relate_paths(tbox, "Customer", "Genre", max_depth=2) == []
+
+
+def test_relate_unknown_concept(tbox) -> None:
+    with pytest.raises(OntodaError) as exc:
+        relate_paths(tbox, "Nope", "Customer")
+    assert exc.value.code == "unknown_concept"
+
+
+def test_relate_same_concept_empty(tbox) -> None:
+    assert relate_paths(tbox, "Customer", "Customer") == []
+
+
+def test_relate_caps_path_count() -> None:
+    mini = parse_tbox(
+        {
+            "object_types": {
+                "A": {
+                    "description": "a",
+                    "source": "a",
+                    "links": {
+                        "to_b": {"target": "B", "cardinality": "1:N", "source": {"via": "b_id"}, "description": ""},
+                        "to_c": {"target": "C", "cardinality": "1:N", "source": {"via": "c_id"}, "description": ""},
+                    },
+                },
+                "B": {
+                    "description": "b",
+                    "source": "b",
+                    "links": {
+                        "to_d": {"target": "D", "cardinality": "N:1", "source": {"via": "d_id"}, "description": ""},
+                    },
+                },
+                "C": {
+                    "description": "c",
+                    "source": "c",
+                    "links": {
+                        "to_d": {"target": "D", "cardinality": "N:1", "source": {"via": "d_id"}, "description": ""},
+                    },
+                },
+                "D": {"description": "d", "source": "d"},
+            }
+        }
+    )
+    # two shortest paths (A->B->D, A->C->D), capped at 1
+    paths = relate_paths(mini, "A", "D", max_paths=1)
+    assert len(paths) == 1
+
+
+def test_relate_no_path() -> None:
+    mini = parse_tbox(
+        {
+            "object_types": {
+                "X": {"description": "x", "source": "x"},
+                "Y": {"description": "y", "source": "y"},
+            }
+        }
+    )
+    assert relate_paths(mini, "X", "Y") == []

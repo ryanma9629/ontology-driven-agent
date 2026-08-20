@@ -62,6 +62,8 @@ def test_five_tool_specs_registered() -> None:
         "query_ontology",
         "invoke_action",
         "ontology_domains",
+        "relate",
+        "property_values",
     }
 
 

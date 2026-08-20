@@ -32,7 +32,7 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _JSONPATH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*)$")
 
-MAX_DEPTH = 3
+MAX_DEPTH = 4
 MAX_ROWS = 100
 
 _NUMERIC_TYPES = {"int", "float", "decimal"}
@@ -55,6 +55,17 @@ class TraversePlan:
     cardinality: str
     statement: sa.Select  # selects [group_key, *projected]; WHERE group_key IN :keys
     output_names: list[str]
+
+
+@dataclass
+class ResolvedPath:
+    """A dotted path resolved to SQL, without building a full query."""
+
+    base_table: sa.FromClause
+    joins: list[tuple[sa.FromClause, Any]]
+    expr: Any
+    ptype: str
+    source_form: str  # column | jsonpath | expression | key
 
 
 @dataclass
@@ -592,3 +603,53 @@ def build_query(tbox: TBox, query: Query) -> CompiledQuery:
         )
 
     return builder.finish(query)
+
+
+def resolve_path(tbox: TBox, select: str, path: str) -> ResolvedPath:
+    """Resolve a dotted path to SQL for ad-hoc lookups (e.g. property_values).
+
+    Returns the base table, joins, column expression, property type, and the
+    source form ("column" | "jsonpath" | "expression" | "key").
+    """
+    base_ot = tbox.object_types.get(select)
+    if base_ot is None:
+        raise QueryError("unknown_concept", f"unknown object type {select!r}")
+    builder = _Builder(tbox)
+    builder.nodes[()] = (select, base_ot, builder.table_for(base_ot.source))
+
+    segments = path.split(".")
+    chain: tuple[str, ...] = ()
+    for seg in segments[:-1]:
+        chain = chain + (seg,)
+        builder.node(chain)
+    name, ot, table = builder.node(chain)
+    leaf = segments[-1]
+    if leaf in ot.links:
+        raise QueryError(
+            "validation_error",
+            f"cannot use link {leaf!r} directly; use {path}.<property> instead",
+        )
+    if leaf in ot.properties:
+        prop = ot.properties[leaf]
+        source = prop.source or leaf
+        if _SIMPLE_IDENT_RE.match(source):
+            form = "column"
+        elif _JSONPATH_RE.match(source):
+            form = "jsonpath"
+        else:
+            form = "expression"
+        expr, ptype = builder.prop_expr(leaf, ot, table, name)
+    elif leaf == (ot.key or "id"):
+        expr, ptype = builder.key_col(ot, table), "key"
+        form = "key"
+    else:
+        raise QueryError(
+            "unknown_concept", f"property {leaf!r} not found on object type {name!r}"
+        )
+    return ResolvedPath(
+        base_table=builder.nodes[()][2],
+        joins=builder.joins,
+        expr=expr,
+        ptype=ptype,
+        source_form=form,
+    )

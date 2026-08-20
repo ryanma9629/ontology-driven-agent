@@ -156,3 +156,15 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
     assert body["ok"] is False
     assert body["error"]["code"] == "db_error"
     assert "1/0" not in response.text
+
+
+def test_relate_endpoint(client) -> None:
+    body = _post(client, "/tools/relate", {"concept_a": "Customer", "concept_b": "Genre"}).json()
+    assert body["ok"] is True
+    assert body["data"]["paths"][0]["concepts"] == ["Customer", "Invoice", "InvoiceLine", "Track", "Genre"]
+
+
+def test_property_values_endpoint(client) -> None:
+    body = _post(client, "/tools/property_values", {"concept": "Customer", "property": "country"}).json()
+    assert body["ok"] is True
+    assert body["data"]["values"][0]["value"] == "USA"

@@ -53,6 +53,17 @@ class FeedbackRequest(BaseModel):
     liked: bool
 
 
+class RelateRequest(BaseModel):
+    concept_a: str
+    concept_b: str
+
+
+class PropertyValuesRequest(BaseModel):
+    concept: str
+    property: Optional[str] = None
+    limit: int = 50
+
+
 def _api_key(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
@@ -160,5 +171,15 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def recall_feedback(request: Request, req: FeedbackRequest) -> dict:
         return service_for(request).recall_feedback(req.query, req.concept, req.liked)
+
+    @app.post("/tools/relate")
+    @guard
+    def relate(request: Request, req: RelateRequest) -> dict:
+        return service_for(request).relate(req.concept_a, req.concept_b)
+
+    @app.post("/tools/property_values")
+    @guard
+    def property_values(request: Request, req: PropertyValuesRequest) -> dict:
+        return service_for(request).property_values(req.concept, req.property, req.limit)
 
     return app

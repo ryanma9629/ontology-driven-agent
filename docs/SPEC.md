@@ -242,7 +242,8 @@ filters groups after).
 
 ## 7. Tool contract
 
-Five tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+Seven tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+`expand` also returns `incoming_links` (reverse edges) and `row_count`.
 
 | Tool | Purpose | Returns |
 |---|---|---|
@@ -251,6 +252,8 @@ Five tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 | `query_ontology` | Deterministic A-Box fetch | `{items, truncated, next_cursor?}` |
 | `invoke_action` | Permissioned execution | result or approval request |
 | `ontology_domains` | Opt-in domain index | `{domains: [{name, description}]}` |
+| `relate` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary}]}` |
+| `property_values` | Distinct values of a property (with counts), or all scalar properties when omitted | `{values: [{value, count}]}` or `{properties: {…}}` |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 
