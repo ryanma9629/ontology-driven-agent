@@ -100,3 +100,43 @@ def test_api_error_raises_ontoda_error() -> None:
         embedder.embed(["x"])
     assert exc.value.code == "internal_error"
     assert "401" in exc.value.message
+
+
+def test_embedder_requires_model_and_url(monkeypatch) -> None:
+    """No hardcoded base_url/model defaults: missing config raises."""
+    from ontoda.recall.factory import embedder_from_env
+
+    monkeypatch.setattr("ontoda.recall.factory.load_dotenv", lambda: None)
+    monkeypatch.delenv("ONTODA_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("ONTODA_EMBEDDING_BASE_URL", raising=False)
+    monkeypatch.delenv("ONTODA_EMBEDDING_API_KEY", raising=False)
+    with pytest.raises(ValueError) as exc:
+        embedder_from_env()
+    assert "ONTODA_EMBEDDING_MODEL" in str(exc.value)
+    assert "ONTODA_EMBEDDING_BASE_URL" in str(exc.value)
+
+
+def test_embedder_from_config_values(monkeypatch) -> None:
+    from ontoda.config import OntodaConfig
+    from ontoda.recall.factory import embedder_from_env
+
+    monkeypatch.setattr("ontoda.recall.factory.load_dotenv", lambda: None)
+    monkeypatch.delenv("ONTODA_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("ONTODA_EMBEDDING_BASE_URL", raising=False)
+    monkeypatch.setenv("ONTODA_EMBEDDING_API_KEY", "k-test")
+    config = OntodaConfig()
+    config.embedding.model = "m-test"
+    config.embedding.base_url = "https://example.com/v1"
+    embedder = embedder_from_env(config=config)
+    assert embedder.model == "m-test"
+    assert embedder.base_url == "https://example.com/v1"
+
+
+def test_hash_embedder_needs_no_credentials(monkeypatch) -> None:
+    from ontoda.recall.factory import embedder_from_env
+
+    monkeypatch.delenv("ONTODA_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("ONTODA_EMBEDDING_BASE_URL", raising=False)
+    monkeypatch.delenv("ONTODA_EMBEDDING_API_KEY", raising=False)
+    embedder = embedder_from_env(provider="hash")
+    assert embedder.__class__.__name__ == "HashEmbedder"

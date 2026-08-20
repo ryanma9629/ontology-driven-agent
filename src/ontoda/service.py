@@ -83,6 +83,7 @@ class OntodaService:
         statement_timeout_ms: Optional[int] = None,
         tenant: str = "default",
         http_secrets: Optional[dict] = None,
+        config: Optional[OntodaConfig] = None,
     ) -> "OntodaService":
         """Build a service from a T-Box file and a SQLAlchemy DSN.
 
@@ -93,7 +94,7 @@ class OntodaService:
         from .recall.factory import embedder_from_env
 
         if statement_timeout_ms is None:
-            statement_timeout_ms = DEFAULT_CONFIG.engine.statement_timeout_ms
+            statement_timeout_ms = (config or DEFAULT_CONFIG).engine.statement_timeout_ms
         tbox = load_tbox(tbox_path)
         engine = sa.create_engine(
             dsn,
@@ -103,9 +104,14 @@ class OntodaService:
             tbox,
             engine,
             allow_write_actions=allow_write_actions,
-            embedder=embedder if embedder is not None else embedder_from_env(),
+            embedder=(
+                embedder
+                if embedder is not None
+                else embedder_from_env(config=config)
+            ),
             tenant=tenant,
             http_secrets=http_secrets,
+            config=config,
         )
 
     # -- recall ---------------------------------------------------------

@@ -8,6 +8,8 @@ from ontoda.config import load_config
 def test_defaults_without_file_or_env(monkeypatch) -> None:
     monkeypatch.delenv("ONTODA_CONFIG", raising=False)
     monkeypatch.delenv("ONTODA_RECALL_THRESHOLD", raising=False)
+    monkeypatch.delenv("ONTODA_TBOX", raising=False)
+    monkeypatch.delenv("ONTODA_DSN", raising=False)
     config = load_config(path="/nonexistent.yaml")
     assert config.recall.threshold == 0.4
     assert config.recall.token_budget == 2000

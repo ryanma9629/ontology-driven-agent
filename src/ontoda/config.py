@@ -20,7 +20,7 @@ from typing import Optional, Type
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter
 
-_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "agent", "tui")
+_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "agent", "tui", "embedding", "chat")
 
 
 class EngineConfig(BaseModel):
@@ -70,6 +70,23 @@ class TuiConfig(BaseModel):
     trace_max_lines: int = 2000
 
 
+class EmbeddingConfig(BaseModel):
+    """OpenAI-compatible embedder. No code defaults: model/base_url must be
+    configured (env ONTODA_EMBEDDING_* or this file), or use provider=hash."""
+
+    provider: str = "openai"
+    model: Optional[str] = None
+    base_url: Optional[str] = None
+
+
+class ChatConfig(BaseModel):
+    """Demo chat model. No code defaults: model/base_url must be configured
+    (env ONTODA_CHAT_* or this file)."""
+
+    model: Optional[str] = None
+    base_url: Optional[str] = None
+
+
 class OntodaConfig(BaseModel):
     tbox: Optional[str] = None
     dsn: Optional[str] = None
@@ -81,6 +98,8 @@ class OntodaConfig(BaseModel):
     service: ServiceConfig = Field(default_factory=ServiceConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)
+    embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
+    chat: ChatConfig = Field(default_factory=ChatConfig)
 
 
 DEFAULT_CONFIG = OntodaConfig()

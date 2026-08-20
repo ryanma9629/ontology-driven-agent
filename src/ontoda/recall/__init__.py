@@ -2,7 +2,7 @@
 
 from .embed import Embedder, HashEmbedder
 from .errors import RecallError
-from .factory import DEFAULT_BASE_URL, DEFAULT_MODEL, embedder_from_env
+from .factory import embedder_from_env
 from .http_embedder import OpenAIEmbedder
 from .index import (
     ConceptCard,
@@ -13,8 +13,6 @@ from .index import (
 
 __all__ = [
     "ConceptCard",
-    "DEFAULT_BASE_URL",
-    "DEFAULT_MODEL",
     "Embedder",
     "HashEmbedder",
     "OpenAIEmbedder",

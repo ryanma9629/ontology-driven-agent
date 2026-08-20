@@ -120,6 +120,7 @@ def _make_service(args: argparse.Namespace):
         model=args.embedding_model,
         base_url=args.embedding_base_url,
         api_key=args.embedding_api_key,
+        config=config,
     )
     return OntodaService.from_config(
         tbox,
@@ -362,14 +363,32 @@ def _run_demo(args: argparse.Namespace) -> int:
     from .demo import ChatClient, DemoAgent
 
     load_dotenv()
-    chat_base = args.chat_base_url or os.environ.get(
-        "ONTODA_CHAT_BASE_URL",
-        "https://llm-iq7g8idyxzuzaqg9.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    config = _load_config(args)
+    chat_base = (
+        args.chat_base_url
+        or os.environ.get("ONTODA_CHAT_BASE_URL")
+        or config.chat.base_url
     )
-    chat_model = args.chat_model or os.environ.get("ONTODA_CHAT_MODEL", "qwen3.7-plus")
+    chat_model = (
+        args.chat_model
+        or os.environ.get("ONTODA_CHAT_MODEL")
+        or config.chat.model
+    )
     chat_key = args.chat_api_key or os.environ.get("ONTODA_CHAT_API_KEY") or os.environ.get(
         "ONTODA_EMBEDDING_API_KEY"
     )
+    if not chat_base:
+        print(
+            "\u2717 ONTODA_CHAT_BASE_URL (or config chat.base_url) is not set",
+            file=sys.stderr,
+        )
+        return 1
+    if not chat_model:
+        print(
+            "\u2717 ONTODA_CHAT_MODEL (or config chat.model) is not set",
+            file=sys.stderr,
+        )
+        return 1
     if not chat_key:
         print("\u2717 ONTODA_CHAT_API_KEY (or ONTODA_EMBEDDING_API_KEY) is not set", file=sys.stderr)
         return 1

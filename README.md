@@ -88,15 +88,16 @@ clarifications/chat timeout), `tui` (trace line cap).
 
 ## Embedding configuration
 
-The recall embedder is pluggable (SPEC §11). Default: an OpenAI-compatible
-HTTP embedder (`qwen3.7-text-embedding` on Aliyun MaaS). Configure via env
-or a gitignored `.env` (see [`.env.example`](.env.example)):
+The recall embedder is pluggable (SPEC §11): `openai` (OpenAI-compatible
+HTTP) or `hash` (deterministic, no endpoint). There are **no code defaults
+for the vendor endpoint or model name** — they must come from the config
+file, env vars, or a gitignored `.env` (see [`.env.example`](.env.example)):
 
 | Variable | Default |
 |---|---|
 | `ONTODA_EMBEDDING_PROVIDER` | `openai` (or `hash` for the deterministic local embedder) |
-| `ONTODA_EMBEDDING_MODEL` | `qwen3.7-text-embedding` |
-| `ONTODA_EMBEDDING_BASE_URL` | Aliyun MaaS compatible-mode `/v1` |
+| `ONTODA_EMBEDDING_MODEL` | — (required for `openai`) |
+| `ONTODA_EMBEDDING_BASE_URL` | — (required for `openai`) |
 | `ONTODA_EMBEDDING_API_KEY` | — (required; never commit) |
 
 The vector dimension is probed automatically; switching embedders drops

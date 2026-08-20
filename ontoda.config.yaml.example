@@ -41,5 +41,17 @@ agent:
   max_clarifications: 2
   chat_timeout: 300
 
+# OpenAI-compatible embedding endpoint — NO code defaults, must be set here
+# or via ONTODA_EMBEDDING_* (provider: hash needs neither model nor url).
+embedding:
+  provider: openai
+  # model: qwen3.7-text-embedding
+  # base_url: https://your-embedding-endpoint/v1
+
+# Demo chat model — NO code defaults, must be set here or via ONTODA_CHAT_*.
+chat:
+  # model: qwen3.7-plus
+  # base_url: https://your-chat-endpoint/v1
+
 tui:
   trace_max_lines: 2000
