@@ -297,10 +297,10 @@ def _run_feedback(args: argparse.Namespace) -> int:
         )
         failed = feedback.question_report(engine, min_downvotes=args.min_downvotes)
         if failed:
-            print("反复失败的问题（建议为它们添加读动作或 SQL 视图）:")
+            print("Repeatedly-failed questions (suggest adding a read action or SQL view):")
             for item in failed:
                 print(
-                    f"  {item['failures']}x 失败  {item['question']!r}"
+                    f"  {item['failures']}x failed   {item['question']!r}"
                 )
                 for attempt in (item.get("last_attempts") or [])[:3]:
                     print(f"      - {attempt.get('tool')}({attempt.get('arguments')})")

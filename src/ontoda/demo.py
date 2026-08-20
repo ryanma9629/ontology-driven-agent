@@ -550,10 +550,10 @@ class TracePrinter:
         if kind == "llm_tool_calls":
             for call in payload.get("calls", []):
                 args = call.get("arguments", "") or ""
-                self._line(f"\u2502 [{n}] \u2699\ufe0f \u6a21\u578b\u8c03\u7528 {call['name']}({args})")
+                self._line(f"\u2502 [{n}] \u2699\ufe0f tool call {call['name']}({args})")
         elif kind == "chat_request":
             self._line(
-                f"\u2502 [{n}] \u2192 LLM: {payload.get('message_count')} \u6761\u6d88\u606f"
+                f"\u2502 [{n}] \u2192 LLM: {payload.get('message_count')} messages"
                 f" (~{payload.get('estimated_tokens')} tokens)"
             )
             if self.level >= 3:
@@ -563,7 +563,7 @@ class TracePrinter:
             summary = ", ".join(f"{c['name']}({c['score']:.2f})" for c in cards)
             self._line(
                 f"\u2502 [{n}] \U0001F3AF recall_ontology({payload.get('query')!r})\n"
-                f"\u2502     \u2514\u2500 \u53ec\u56de {len(cards)} \u5f20\u5361: {summary}"
+                f"\u2502     \u2514\u2500 recalled {len(cards)} cards: {summary}"
             )
             if self.level >= 2 and cards:
                 for c in cards:
@@ -578,24 +578,24 @@ class TracePrinter:
             if self.level >= 3:
                 self._line(f"\u2502     \u2514\u2500 literal SQL: {payload.get('sql_literal')}")
             self._line(
-                f"\u2502     \u2514\u2500 \u8fd4\u56de {payload.get('rows')} \u884c"
+                f"\u2502     \u2514\u2500 returned {payload.get('rows')} rows"
                 + (" (truncated)" if payload.get("truncated") else "")
             )
             if self.level >= 2:
                 for item in (payload.get("items") or [])[:5]:
                     self._line(f"\u2502         {json.dumps(item, ensure_ascii=False, default=str)}")
         elif kind == "expand":
-            self._line(f"\u2502 [{n}] \U0001F4D6 expand({payload.get('concept')!r}) \u2192 \u5b9a\u4e49")
+            self._line(f"\u2502 [{n}] \U0001F4D6 expand({payload.get('concept')!r}) \u2192 definition")
         elif kind == "relate":
             self._line(
                 f"\u2502 [{n}] \U0001F517 relate({payload.get('a')!r}, {payload.get('b')!r}) "
-                f"\u2192 {payload.get('paths')} \u6761\u8def\u5f84"
+                f"\u2192 {payload.get('paths')} paths"
             )
         elif kind == "property_values":
             prop = payload.get("property") or "(all)"
             self._line(
                 f"\u2502 [{n}] \U0001F4CB property_values({payload.get('concept')!r}, {prop!r}) "
-                f"\u2192 {payload.get('values_count', payload.get('value_count', 0))} \u4e2a\u503c"
+                f"\u2192 {payload.get('values_count', payload.get('value_count', 0))} values"
             )
             if self.level >= 2:
                 for v in (payload.get("values") or [])[:10]:
@@ -603,7 +603,7 @@ class TracePrinter:
         elif kind == "sample":
             self._line(
                 f"\u2502 [{n}] \U0001F50D sample({payload.get('concept')!r}) "
-                f"\u2192 {payload.get('rows')} \u884c"
+                f"\u2192 {payload.get('rows')} rows"
             )
             if self.level >= 2:
                 for item in (payload.get("items") or [])[:3]:
