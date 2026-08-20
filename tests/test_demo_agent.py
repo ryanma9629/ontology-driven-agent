@@ -66,6 +66,7 @@ def test_five_tool_specs_registered() -> None:
         "property_values",
         "sample",
         "plan_query",
+        "verify",
     }
 
 

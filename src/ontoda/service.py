@@ -287,6 +287,69 @@ class OntodaService:
             return None
         return {"dsl": parsed.model_dump(exclude_none=True), "rationale": "", "confidence": 0.0}
 
+    # -- verify (claim verification) -----------------------------------
+
+    def verify(self, query: dict, claims: list[dict]) -> dict:
+        """Re-run *query* and check each asserted claim against the result
+        (SPEC §7: ``verify``). Claims are ``{path, op, value, tolerance?,
+        where?}``; the semantics layer executes the query independently so
+        the agent cannot verify against its own reading.
+        """
+        from .verify import Claim, compare
+
+        parsed_claims = [Claim.model_validate(claim) for claim in claims]
+        items = self.query(query, digest=False)["items"]
+
+        results: list[dict] = []
+        for claim in parsed_claims:
+            target = self._match_item(items, claim.where)
+            if target is None:
+                results.append(
+                    {
+                        "path": claim.path,
+                        "verdict": "unverifiable",
+                        "claimed": claim.value,
+                        "actual": None,
+                        "reason": "no unambiguous matching row",
+                    }
+                )
+                continue
+            if claim.path not in target:
+                results.append(
+                    {
+                        "path": claim.path,
+                        "verdict": "unverifiable",
+                        "claimed": claim.value,
+                        "actual": None,
+                        "reason": f"path {claim.path!r} not in result",
+                    }
+                )
+                continue
+            actual = target[claim.path]
+            verdict, diff = compare(actual, claim.op, claim.value, claim.tolerance)
+            entry = {
+                "path": claim.path,
+                "verdict": verdict,
+                "claimed": claim.value,
+                "actual": actual,
+                "reason": f"{claim.op} {claim.value!r}",
+            }
+            if diff is not None:
+                entry["diff"] = diff
+            results.append(entry)
+
+        all_true = all(r["verdict"] == "true" for r in results)
+        self._emit("verify", claims=len(results), all_true=all_true)
+        return {"claims": results, "all_true": all_true}
+
+    def _match_item(self, items: list[dict], where: Optional[dict]) -> Optional[dict]:
+        if where is None:
+            return items[0] if len(items) == 1 else None
+        matches = [
+            item for item in items if all(item.get(k) == v for k, v in where.items())
+        ]
+        return matches[0] if len(matches) == 1 else None
+
     # -- sample --------------------------------------------------------
 
     def sample(self, concept: str, limit: int = 5) -> dict:

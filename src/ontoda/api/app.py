@@ -75,6 +75,11 @@ class PlanQueryRequest(BaseModel):
     hints: dict = Field(default_factory=dict)
 
 
+class VerifyRequest(BaseModel):
+    query: dict
+    claims: list
+
+
 def _api_key(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
@@ -202,5 +207,10 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def plan_query(request: Request, req: PlanQueryRequest) -> dict:
         return service_for(request).plan_query(req.intent, req.hints)
+
+    @app.post("/tools/verify")
+    @guard
+    def verify(request: Request, req: VerifyRequest) -> dict:
+        return service_for(request).verify(req.query, req.claims)
 
     return app

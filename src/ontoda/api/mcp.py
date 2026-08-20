@@ -102,4 +102,10 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
         """Compile an intent (+ optional anchors) into validated candidate DSLs."""
         return service.plan_query(intent, hints)
 
+    @mcp.tool()
+    @guard
+    def verify(query: dict, claims: list) -> dict:
+        """Re-run a query and check asserted claims against the result."""
+        return service.verify(query, claims)
+
     return mcp

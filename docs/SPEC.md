@@ -242,7 +242,7 @@ filters groups after).
 
 ## 7. Tool contract
 
-Nine tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+Ten tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 `expand` also returns `incoming_links` (reverse edges) and `row_count`.
 
 | Tool | Purpose | Returns |
@@ -256,6 +256,7 @@ Nine tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 | `property_values` | Distinct values of a property (with counts), or all scalar properties when omitted | `{values: [{value, count}]}` or `{properties: {…}}` |
 | `sample` | A few real instances (default projection) for a low-token peek at data shape | `{items: [...]}` |
 | `plan_query` | Compile an intent (+ optional anchors) into 1-3 validated candidate DSLs | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
+| `verify` | Re-run a query and check asserted claims against the result | `{claims: [{verdict, claimed, actual, diff?}], all_true}` |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 

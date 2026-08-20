@@ -63,7 +63,8 @@ SYSTEM_PROMPT = (
     "actual values and counts (never guess enum values). For analytical or "
     "multi-concept questions, prefer plan_query(intent, hints) to compile "
     "validated candidate queries, review them, then run with query_ontology "
-    "rather than hand-writing DSL.\n"
+    "rather than hand-writing DSL. Before reporting a key number in your final "
+    "answer, call verify(query, claims) to confirm it against the data.\n"
     "3. Call query_ontology to fetch actual instances; write precise filters. "
     "The query DSL supports filtering, sorting, pagination, one-level "
     "traverse, AND aggregation (group_by + sum/avg/count/min/max + having) — "
@@ -241,6 +242,25 @@ TOOL_SPECS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "verify",
+            "description": (
+                "Re-run a query and check asserted claims against the result, "
+                "so a reported number can be checked against the data. claims = "
+                '[{path, op (=, !=, >, <, >=, <=, ~=), value, tolerance?, where?}].'
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "object"},
+                    "claims": {"type": "array", "items": {"type": "object"}},
+                },
+                "required": ["query", "claims"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "relate",
             "description": (
                 "Find the link paths between two T-Box concepts (how to connect "
@@ -349,6 +369,8 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
             data = service.sample(arguments["concept"], arguments.get("limit", 5))
         elif name == "plan_query":
             data = service.plan_query(arguments["intent"], arguments.get("hints"))
+        elif name == "verify":
+            data = service.verify(arguments["query"], arguments["claims"])
         else:
             return {"ok": False, "error": {"code": "unknown_concept", "message": f"unknown tool {name!r}"}}
         return {"ok": True, "data": data}
