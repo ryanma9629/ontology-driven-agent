@@ -108,4 +108,12 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
         """Re-run a query and check asserted claims against the result."""
         return service.verify(query, claims)
 
+    @mcp.tool()
+    @guard
+    def plan_task(goal: str) -> dict:
+        """Return a deterministic tool-step skeleton for a natural-language goal."""
+        from ..plan import plan_task as _plan_task
+
+        return _plan_task(goal)
+
     return mcp

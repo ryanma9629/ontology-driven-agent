@@ -67,6 +67,7 @@ def test_five_tool_specs_registered() -> None:
         "sample",
         "plan_query",
         "verify",
+        "plan_task",
     }
 
 

@@ -80,6 +80,10 @@ class VerifyRequest(BaseModel):
     claims: list
 
 
+class PlanTaskRequest(BaseModel):
+    goal: str
+
+
 def _api_key(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
@@ -212,5 +216,12 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def verify(request: Request, req: VerifyRequest) -> dict:
         return service_for(request).verify(req.query, req.claims)
+
+    @app.post("/tools/plan_task")
+    @guard
+    def plan_task(request: Request, req: PlanTaskRequest) -> dict:
+        from ..plan import plan_task as _plan_task
+
+        return _plan_task(req.goal)
 
     return app

@@ -64,7 +64,9 @@ SYSTEM_PROMPT = (
     "multi-concept questions, prefer plan_query(intent, hints) to compile "
     "validated candidate queries, review them, then run with query_ontology "
     "rather than hand-writing DSL. Before reporting a key number in your final "
-    "answer, call verify(query, claims) to confirm it against the data.\n"
+    "answer, call verify(query, claims) to confirm it against the data. For "
+    "multi-step or analytical goals, start with plan_task(goal) to get a "
+    "proven step skeleton, then fill and follow it.\n"
     "3. Call query_ontology to fetch actual instances; write precise filters. "
     "The query DSL supports filtering, sorting, pagination, one-level "
     "traverse, AND aggregation (group_by + sum/avg/count/min/max + having) — "
@@ -263,6 +265,23 @@ TOOL_SPECS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "plan_task",
+            "description": (
+                "Return a deterministic tool-step skeleton (recall -> relate -> "
+                "property_values -> plan_query -> query -> verify, etc.) for a "
+                "complex goal. Review the skeleton, fill the null arguments, then "
+                "execute the steps. Only produces a plan; it does not run anything."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"goal": {"type": "string"}},
+                "required": ["goal"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "relate",
             "description": (
                 "Find the link paths between two T-Box concepts (how to connect "
@@ -373,6 +392,10 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
             data = service.plan_query(arguments["intent"], arguments.get("hints"))
         elif name == "verify":
             data = service.verify(arguments["query"], arguments["claims"])
+        elif name == "plan_task":
+            from .plan import plan_task as _plan_task
+
+            data = _plan_task(arguments["goal"])
         else:
             return {"ok": False, "error": {"code": "unknown_concept", "message": f"unknown tool {name!r}"}}
         return {"ok": True, "data": data}

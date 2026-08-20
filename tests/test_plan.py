@@ -72,3 +72,54 @@ def test_plan_query_all_candidates_are_valid_dsl(service) -> None:
 
     for c in result["candidates"]:
         Query.model_validate(c["dsl"])  # must not raise
+
+
+def _tool_names(steps):
+    return [s["tool"] for s in steps]
+
+
+def test_plan_task_analysis_goal() -> None:
+    from ontoda.plan import plan_task
+
+    result = plan_task("compare USA and Canada customers' music preferences")
+    assert result["goal_type"] == "analysis"
+    names = _tool_names(result["steps"])
+    # the tried-and-true analysis chain, in order
+    assert "recall_ontology" in names
+    assert "relate" in names
+    assert "property_values" in names
+    assert "plan_query" in names
+    assert "query_ontology" in names
+    assert "verify" in names
+    assert names.index("plan_query") < names.index("query_ontology")
+
+
+def test_plan_task_assertion_goal() -> None:
+    from ontoda.plan import plan_task
+
+    result = plan_task("is the total spend of USA 523.06?")
+    assert result["goal_type"] == "assertion"
+    names = _tool_names(result["steps"])
+    assert "query_ontology" in names and "verify" in names
+
+
+def test_plan_task_lookup_goal() -> None:
+    from ontoda.plan import plan_task
+
+    result = plan_task("list all customers in Brazil")
+    assert result["goal_type"] == "lookup"
+
+
+def test_plan_task_unknown_falls_back() -> None:
+    from ontoda.plan import plan_task
+
+    result = plan_task("qwertyuiop asdfghjkl")
+    assert result["goal_type"] == "unknown"
+
+
+def test_plan_task_steps_have_required_fields() -> None:
+    from ontoda.plan import plan_task
+
+    result = plan_task("compare A vs B")
+    for step in result["steps"]:
+        assert {"step", "tool", "args", "description", "on_failure"} <= set(step)
