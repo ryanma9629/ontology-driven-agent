@@ -25,6 +25,10 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Recall feedback loop (`POST /feedback/recall`, `ontoda feedback report` — thumbs-down → alias suggestions) — §13
 - Reference pull-based demo agent (`ontoda demo`, OpenAI-compatible chat) with a
   Textual full-screen TUI for interactive TTY sessions — §3, F1-B
+- Answer-level attribution (`query_ontology.include_refs`: per-row `row_key` +
+  query `fingerprint` + `schema_ver`, query-level for aggregations) and a
+  post-hoc answer self-checker in the demo agent (numeric claims verified /
+  contradicted / unverifiable against the rows the query returned) — §7
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:

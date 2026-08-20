@@ -27,7 +27,7 @@ docker compose up
 | `property_values` | distinct values of a property (with counts) |
 | `sample` | a few real instances (data shape peek) |
 | `plan_query` | compile an intent into validated candidate DSLs |
-| `query_ontology` | fetch data (filters, aggregation, top-N, traverse; optional digest) |
+| `query_ontology` | fetch data (filters, aggregation, top-N, traverse; optional digest, optional row-level attribution refs) |
 | `verify` | re-run a query and check asserted claims |
 | `invoke_action` | run a permissioned operation (approval-gated writes) |
 | `ontology_domains` | domain index |

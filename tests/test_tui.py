@@ -101,6 +101,52 @@ def test_submit_question_mounts_answer() -> None:
     asyncio.run(run())
 
 
+class _SelfCheckingConversation:
+    """Answers with a fixed self-check summary (no real queries)."""
+
+    def __init__(self, trace_cb=None):
+        self.trace_cb = trace_cb
+        self.questions = []
+        self.last_checks = [
+            {"value": 27, "hint": "sold", "status": "verified", "evidence": "total_sold"},
+            {"value": 25, "hint": "sold", "status": "contradicted", "evidence": "total_sold"},
+            {"value": 1991, "hint": "released", "status": "unverifiable", "evidence": None},
+        ]
+
+    def ask(self, question: str) -> str:
+        self.questions.append(question)
+        return "# Answer\n\nDone."
+
+
+def test_answer_self_check_line_rendered() -> None:
+    made = {}
+
+    def factory(trace_cb):
+        made["conv"] = _SelfCheckingConversation(trace_cb)
+        return made["conv"]
+
+    async def run() -> None:
+        app = OntodaTUI(factory)
+        async with app.run_test() as pilot:
+            input_widget = app.query_one("#input")
+            input_widget.value = "how many?"
+            await pilot.press("enter")
+            for _ in range(200):
+                if made["conv"].questions:
+                    break
+                await asyncio.sleep(0.01)
+            echo = "".join(
+                str(w.render()) for w in app.query("#conversation Static")
+            )
+            assert "self-check" in echo
+            assert "1 verified" in echo
+            assert "1 contradicted" in echo
+            assert "1 unverifiable" in echo
+            assert "may be wrong" in echo
+
+    asyncio.run(run())
+
+
 def test_kitty_protocol_disabled_on_iterm2() -> None:
     env = {"TERM_PROGRAM": "iTerm.app"}
     _configure_kitty_protocol(env)

@@ -331,7 +331,37 @@ class OntodaTUI(App):
 
     def _show_answer(self, question: str, answer: str) -> None:
         self._conversation_widget.mount(Markdown(answer))
+        checks = getattr(self._conversation, "last_checks", None) or []
+        status_widget = _checks_line(checks)
+        if status_widget is not None:
+            self._conversation_widget.mount(status_widget)
         self._conversation_widget.scroll_end(animate=False)
         self._status.update("Ready")
         self._input.disabled = False
         self._input.focus()
+
+
+def _checks_line(checks: list[dict]):
+    """A colored one-line summary of the answer self-check results."""
+    if not checks:
+        return None
+    by_status: dict[str, list[dict]] = {}
+    for check in checks:
+        by_status.setdefault(check["status"], []).append(check)
+
+    segments: list[Any] = [("self-check: ", "dim")]
+    for i, status in enumerate(("verified", "contradicted", "unverifiable")):
+        group = by_status.get(status)
+        if not group:
+            continue
+        if len(segments) > 1:
+            segments.append((" · ", "dim"))
+        style = {"verified": "green", "contradicted": "bold red", "unverifiable": "dim"}[status]
+        segments.append((f"{'✓' if status == 'verified' else '✗' if status == 'contradicted' else '~'} {len(group)} {status}", style))
+    result = Text.assemble(*segments)
+    for check in by_status.get("contradicted", []):
+        result.append(
+            f"\n  ✗ {check['value']} ≠ {check['evidence']} — claim may be wrong",
+            "bold red",
+        )
+    return Static(result)

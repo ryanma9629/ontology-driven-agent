@@ -318,3 +318,54 @@ def test_conversation_reports_outcome_and_attempts(service) -> None:
     assert answer == "wound down"
     assert conversation.last_outcome == "wound_down"
     assert any(a["tool"] == "expand" for a in conversation.last_attempts)
+
+
+def test_conversation_self_checks_answer(service) -> None:
+    """Answer-level grounding: numeric claims are verified against rows."""
+    from ontoda.demo import Conversation
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_ontology",
+                            "arguments": {
+                                "query": {
+                                    "select": "Invoice",
+                                    "limit": 1,
+                                    "project": ["total"],
+                                }
+                            },
+                        }
+                    ]
+                ),
+            )
+        return httpx.Response(
+            200, json=_content_response("The invoice total was $1.98.")
+        )
+
+    conversation = Conversation(service, _chat_client(handler))
+    answer = conversation.ask("what is the invoice total?")
+    assert "1.98" in answer
+    assert conversation.last_checks
+    assert any(c["status"] == "verified" for c in conversation.last_checks)
+
+
+def test_conversation_no_checks_without_query(service) -> None:
+    from ontoda.demo import Conversation
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json=_content_response("I can answer that directly.")
+        )
+
+    conversation = Conversation(service, _chat_client(handler))
+    assert conversation.ask("hi") == "I can answer that directly."
+    assert conversation.last_checks == []

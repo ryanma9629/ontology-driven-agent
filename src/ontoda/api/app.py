@@ -37,6 +37,7 @@ class QueryRequest(BaseModel):
     query: dict
     cursor: Optional[str] = None
     digest: bool = True
+    include_refs: bool = False
 
 
 class InvokeActionRequest(BaseModel):
@@ -173,7 +174,9 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/query_ontology")
     @guard
     def query_ontology(request: Request, req: QueryRequest) -> dict:
-        return service_for(request).query(req.query, cursor=req.cursor, digest=req.digest)
+        return service_for(request).query(
+            req.query, cursor=req.cursor, digest=req.digest, include_refs=req.include_refs
+        )
 
     @app.post("/tools/invoke_action")
     @guard

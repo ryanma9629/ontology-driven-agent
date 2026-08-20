@@ -71,7 +71,8 @@ SYSTEM_PROMPT = (
     "The query DSL supports filtering, sorting, pagination, one-level "
     "traverse, AND aggregation (group_by + sum/avg/count/min/max + having) — "
     "use group_by/aggregate for analytical questions like totals or "
-    "rankings across rows.\n"
+    "rankings across rows. Always pass include_refs: true so every row you "
+    "cite carries an attribution ref (row key + query fingerprint).\n"
     "4. For analytical questions not expressible in the DSL (e.g. custom "
     "joins or window functions), check whether an object type has a read "
     "action that computes the answer (expand the type to see its actions); "
@@ -148,6 +149,15 @@ TOOL_SPECS: list[dict] = [
                     "digest": {
                         "type": "boolean",
                         "description": "Include a summary (shape, preview, value distributions). Default true.",
+                    },
+                    "include_refs": {
+                        "type": "boolean",
+                        "description": (
+                            "Attach answer-level attribution refs: each row gets "
+                            "{row_key, fingerprint, schema_ver}; aggregation results "
+                            "get a query-level ref. Use true when the answer will "
+                            "cite exact rows. Default false."
+                        ),
                     },
                 },
                 "required": ["query"],
@@ -419,6 +429,26 @@ WIND_DOWN_PROMPT = (
 )
 
 
+def _last_query_items(messages: list[dict]) -> list[dict]:
+    """The items of the most recent successful query_ontology result.
+
+    Walked backwards over the tool messages so the self-checker grounds the
+    answer against the last data the model actually saw.
+    """
+    for message in reversed(messages):
+        if message.get("role") != "tool":
+            continue
+        try:
+            payload = json.loads(message["content"])
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        data = payload.get("data") if payload.get("ok") else None
+        items = (data or {}).get("items")
+        if isinstance(items, list):
+            return items
+    return []
+
+
 def _complete_turn(
     service: OntodaService,
     chat: ChatClient,
@@ -549,6 +579,7 @@ class DemoAgent:
         self._trace = trace
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
+        self.last_checks: list[dict] = []
         if trace is not None:
             service.set_listener(trace)
 
@@ -565,7 +596,15 @@ class DemoAgent:
         )
         self.last_outcome = outcome.get("kind", "unknown")
         self.last_attempts = attempts
+        self.last_checks = self._self_check(answer, messages)
         return answer
+
+    @staticmethod
+    def _self_check(answer: str, messages: list[dict]) -> list[dict]:
+        from .self_check import check_answer
+
+        items = _last_query_items(messages)
+        return check_answer(answer, items) if items else []
 
 
 class Conversation:
@@ -590,6 +629,7 @@ class Conversation:
         self._trace = trace
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
+        self.last_checks: list[dict] = []
         if trace is not None:
             service.set_listener(trace)
 
@@ -603,6 +643,7 @@ class Conversation:
         )
         self.last_outcome = outcome.get("kind", "unknown")
         self.last_attempts = attempts
+        self.last_checks = DemoAgent._self_check(answer, self._messages)
         self._messages.append({"role": "assistant", "content": answer})
         return answer
 

@@ -54,9 +54,17 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
 
     @mcp.tool()
     @guard
-    def query_ontology(query: dict, cursor: Optional[str] = None, digest: bool = True) -> dict:
-        """Fetch A-Box instances with a structured JSON query (optional digest)."""
-        return service.query(query, cursor=cursor, digest=digest)
+    def query_ontology(
+        query: dict,
+        cursor: Optional[str] = None,
+        digest: bool = True,
+        include_refs: bool = False,
+    ) -> dict:
+        """Fetch A-Box instances with a structured JSON query (optional digest
+        and answer-level attribution refs)."""
+        return service.query(
+            query, cursor=cursor, digest=digest, include_refs=include_refs
+        )
 
     @mcp.tool()
     @guard

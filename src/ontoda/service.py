@@ -6,6 +6,8 @@ is applied at the transport layer (``ontoda.api.envelope``).
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Callable, Optional
 
 import sqlalchemy as sa
@@ -500,11 +502,17 @@ class OntodaService:
 
     # -- query ----------------------------------------------------------
 
-    def query(self, query: dict, cursor: Optional[str] = None, digest: bool = True) -> dict:
+    def query(
+        self,
+        query: dict,
+        cursor: Optional[str] = None,
+        digest: bool = True,
+        include_refs: bool = False,
+    ) -> dict:
         from .digest import build_digest
 
         parsed = Query.model_validate(query)
-        compiled = build_query(self.tbox, parsed)
+        compiled = build_query(self.tbox, parsed, include_refs=include_refs)
         result = self._executor.execute(compiled, cursor=cursor)
         from .metrics import get_metrics
         from .tracing import get_tracer
@@ -538,6 +546,20 @@ class OntodaService:
                 "truncated": result.truncated,
                 "next_cursor": result.next_cursor,
             }
+            if include_refs:
+                # answer-level attribution: query fingerprint + schema version,
+                # with per-row instance keys for row-level results
+                ref = {
+                    "fingerprint": _query_fingerprint(query),
+                    "schema_ver": tbox_hash(self.tbox),
+                }
+                if result.keys is not None:
+                    response["items"] = [
+                        {**item, "ref": {**ref, "row_key": key}}
+                        for item, key in zip(result.items, result.keys)
+                    ]
+                else:
+                    response["ref"] = ref
             if digest:
                 response["digest"] = build_digest(result.items, result.truncated)
             return response
@@ -819,3 +841,16 @@ def _summary_line(summary: dict) -> str:
     if summary["rows"] != "0":
         return f"rows={summary['rows']}"
     return f"rowcount={summary['rowcount']}"
+
+
+def _query_fingerprint(query: dict) -> str:
+    """Deterministic fingerprint of a query DSL (answer-grounding refs).
+
+    Canonical JSON (sorted keys, compact separators) hashed with SHA-256,
+    truncated for readability. Independent of ``include_refs`` so the same
+    query carries the same fingerprint with or without refs.
+    """
+    canonical = json.dumps(
+        query, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]

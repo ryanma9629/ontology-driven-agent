@@ -298,3 +298,74 @@ def test_verify_multiple_claims(service) -> None:
     )
     assert result["all_true"] is True
     assert len(result["claims"]) == 2
+
+
+# -- answer-level attribution (include_refs) -------------------------------
+
+
+def test_query_include_refs_row_level(service) -> None:
+    """Row-level refs carry row_key, query fingerprint, and schema version."""
+    result = service.query(
+        {"select": "Track", "limit": 2, "project": ["name", "unit_price"]},
+        include_refs=True,
+    )
+    assert "ref" not in result  # row-level refs live on the items
+    assert len(result["items"]) == 2
+    refs = [item["ref"] for item in result["items"]]
+    for ref in refs:
+        assert ref["row_key"] is not None
+        assert ref["fingerprint"]
+        assert ref["schema_ver"]
+    # key is not projected, so row_key must come from an internal column,
+    # which must not leak into the visible row
+    assert all(isinstance(r["row_key"], int) for r in refs)
+    assert refs[0]["row_key"] != refs[1]["row_key"]
+    assert "track_id" not in result["items"][0]
+
+
+def test_query_include_refs_reuses_projected_key(service) -> None:
+    """When the key is projected, row_key reuses it (no internal column)."""
+    result = service.query(
+        {"select": "Track", "limit": 2, "project": ["track_id", "name"]},
+        include_refs=True,
+    )
+    assert result["items"][0]["track_id"] == result["items"][0]["ref"]["row_key"]
+
+
+def test_query_include_refs_off_by_default(service) -> None:
+    result = service.query({"select": "Track", "limit": 2})
+    assert "ref" not in result
+    assert "ref" not in result["items"][0]
+
+
+def test_query_include_refs_aggregate_query_level(service) -> None:
+    """Aggregation results degrade to a query-level ref (no row keys)."""
+    result = service.query(
+        {
+            "select": "InvoiceLine",
+            "group_by": ["track.album.title"],
+            "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+            "limit": 2,
+        },
+        include_refs=True,
+    )
+    assert "ref" in result
+    assert result["ref"]["fingerprint"]
+    assert result["ref"]["schema_ver"]
+    assert "row_key" not in result["ref"]
+    assert "ref" not in result["items"][0]
+
+
+def test_query_include_refs_fingerprint_stable_and_distinct(service) -> None:
+    dsl = {"select": "Track", "limit": 2}
+    a = service.query(dsl, include_refs=True)
+    b = service.query(dict(dsl), include_refs=True)
+    assert (
+        a["items"][0]["ref"]["fingerprint"]
+        == b["items"][0]["ref"]["fingerprint"]
+    )
+    c = service.query({"select": "Track", "limit": 3}, include_refs=True)
+    assert (
+        c["items"][0]["ref"]["fingerprint"]
+        != a["items"][0]["ref"]["fingerprint"]
+    )

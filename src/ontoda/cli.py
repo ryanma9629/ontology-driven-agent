@@ -352,6 +352,7 @@ def _run_demo(args: argparse.Namespace) -> int:
             attempts=agent.last_attempts,
         )
         print(answer)
+        _print_checks(agent.last_checks)
         return 0
 
     from .demo import Conversation
@@ -388,8 +389,23 @@ def _run_demo(args: argparse.Namespace) -> int:
             attempts=conversation.last_attempts,
         )
         print(answer)
+        _print_checks(conversation.last_checks)
         print()
     return 0
+
+
+def _print_checks(checks: list) -> None:
+    """A plain-text self-check summary for the one-shot / line REPL paths."""
+    if not checks:
+        return
+    by_status: dict[str, int] = {}
+    for check in checks:
+        by_status[check["status"]] = by_status.get(check["status"], 0) + 1
+    summary = ", ".join(
+        f"{by_status.get(s, 0)} {s}" for s in ("verified", "contradicted", "unverifiable")
+        if by_status.get(s)
+    )
+    print(f"[self-check] {summary}")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

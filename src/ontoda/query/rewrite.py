@@ -78,6 +78,7 @@ class CompiledQuery:
     flat: bool = False  # True for aggregation: results are flat key/value rows
     traverse_plans: list[TraversePlan] = field(default_factory=list)
     key_path: Optional[str] = None  # base instance key column path (N+1 matching)
+    include_refs: bool = False  # row-level attribution refs requested (answer grounding)
 
 
 class _Builder:
@@ -314,7 +315,7 @@ class _Builder:
             return fn(col), "decimal"
         return fn(col), ptype  # min / max keep the property type
 
-    def finish_aggregate(self, query: Query) -> CompiledQuery:
+    def finish_aggregate(self, query: Query, include_refs: bool = False) -> CompiledQuery:
         name, ot, table = self.node(())
         group: list[tuple[Any, str, str]] = [
             (self.resolve_path_expr(path)[0], path, self.resolve_path_expr(path)[1])
@@ -363,7 +364,9 @@ class _Builder:
         truncated = query.limit > MAX_ROWS
 
         if query.top_n is not None:
-            return self._finish_top_n(query, group, agg, having, output, effective_limit, truncated)
+            return self._finish_top_n(
+                query, group, agg, having, output, effective_limit, truncated, include_refs
+            )
 
         labeled = [expr.label(f"o{i}") for i, (expr, _, _) in enumerate(columns)]
         stmt: sa.Select = sa.select(*labeled).select_from(table)
@@ -379,7 +382,10 @@ class _Builder:
             stmt = stmt.order_by(order)
 
         stmt = stmt.limit(effective_limit).offset(query.offset)
-        return CompiledQuery(stmt, output, truncated, effective_limit, query.offset, flat=True)
+        return CompiledQuery(
+            stmt, output, truncated, effective_limit, query.offset, flat=True,
+            include_refs=include_refs,
+        )
 
     def _finish_top_n(
         self,
@@ -390,6 +396,7 @@ class _Builder:
         output: list[OutputColumn],
         effective_limit: int,
         truncated: bool,
+        include_refs: bool = False,
     ) -> CompiledQuery:
         """Top-N per group via ROW_NUMBER in the aggregated select.
 
@@ -447,7 +454,10 @@ class _Builder:
             outer = outer.order_by(col.desc() if spec.direction == "desc" else col.asc())
 
         outer = outer.limit(effective_limit).offset(query.offset)
-        return CompiledQuery(outer, output, truncated, effective_limit, query.offset, flat=True)
+        return CompiledQuery(
+            outer, output, truncated, effective_limit, query.offset, flat=True,
+            include_refs=include_refs,
+        )
 
     # -- projection -----------------------------------------------------
 
@@ -525,12 +535,7 @@ class _Builder:
 
         # ensure the base key is selected for matching: reuse it when already
         # projected, otherwise synthesize an internal column
-        key_name = base_ot.key or "id"
-        if self.key_path is None:
-            self.key_path = key_name
-            if not any(c.path == key_name and not c.internal for c in self.output):
-                self.output.append(OutputColumn(key_name, "key", internal=True))
-                self.select_columns.append(self.key_col(base_ot, base_table))
+        self.ensure_key_column(base_ot, base_table)
 
         self.traverse_plans.append(
             TraversePlan(
@@ -541,9 +546,24 @@ class _Builder:
             )
         )
 
+    def ensure_key_column(self, ot: ObjectType, table: sa.FromClause) -> None:
+        """Select the base instance key, as an internal column when needed.
+
+        Used by N+1 traverses (row matching) and by row-level attribution
+        refs (answer grounding). Reuses a user-projected key column when
+        present; otherwise appends an internal key column that the executor
+        strips from visible results.
+        """
+        key_name = ot.key or "id"
+        if self.key_path is None:
+            self.key_path = key_name
+            if not any(c.path == key_name and not c.internal for c in self.output):
+                self.output.append(OutputColumn(key_name, "key", internal=True))
+                self.select_columns.append(self.key_col(ot, table))
+
     # -- finish ---------------------------------------------------------
 
-    def finish(self, query: Query) -> CompiledQuery:
+    def finish(self, query: Query, include_refs: bool = False) -> CompiledQuery:
         name, ot, table = self.node(())
         order_by: list[Any] = []
         for spec in query.order_by:
@@ -575,10 +595,11 @@ class _Builder:
             query.offset,
             traverse_plans=self.traverse_plans,
             key_path=self.key_path,
+            include_refs=include_refs,
         )
 
 
-def build_query(tbox: TBox, query: Query) -> CompiledQuery:
+def build_query(tbox: TBox, query: Query, include_refs: bool = False) -> CompiledQuery:
     """Compile a DSL query into a CompiledQuery (SQL + output column map)."""
     base_ot = tbox.object_types.get(query.select)
     if base_ot is None:
@@ -591,7 +612,7 @@ def build_query(tbox: TBox, query: Query) -> CompiledQuery:
         builder.where.append(builder.filter_condition(path, cond))
 
     if query.group_by or query.aggregate:
-        return builder.finish_aggregate(query)
+        return builder.finish_aggregate(query, include_refs=include_refs)
 
     builder.add_projection(query)
 
@@ -602,7 +623,11 @@ def build_query(tbox: TBox, query: Query) -> CompiledQuery:
             f"query uses {joins} joins, exceeding the limit of {MAX_DEPTH}",
         )
 
-    return builder.finish(query)
+    if include_refs:
+        # row-level attribution needs the instance key even when not projected
+        builder.ensure_key_column(base_ot, builder.nodes[()][2])
+
+    return builder.finish(query, include_refs=include_refs)
 
 
 def resolve_path(tbox: TBox, select: str, path: str) -> ResolvedPath:

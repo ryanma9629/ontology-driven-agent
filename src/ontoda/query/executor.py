@@ -31,6 +31,7 @@ class ExecutedQuery:
     items: list[dict[str, Any]]
     truncated: bool
     next_cursor: Optional[str]
+    keys: Optional[list[Any]] = None  # per-item instance keys (row-level refs)
 
 
 def _shape(row: Any, columns: list[OutputColumn]) -> dict[str, Any]:
@@ -91,8 +92,17 @@ class QueryExecutor:
             if compiled.traverse_plans and rows:
                 items = self._attach_traverses(conn, compiled, items, rows)
 
+            keys = None
+            if not compiled.flat and compiled.key_path is not None:
+                key_index = next(
+                    i
+                    for i, c in enumerate(compiled.output_columns)
+                    if c.path == compiled.key_path
+                )
+                keys = [row[key_index] for row in rows]
+
         next_cursor = str(offset + compiled.effective_limit) if truncated else None
-        return ExecutedQuery(items, truncated, next_cursor)
+        return ExecutedQuery(items, truncated, next_cursor, keys)
 
     def _attach_traverses(
         self,

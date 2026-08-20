@@ -17,6 +17,7 @@
 | 本体建模 | T-Box YAML 定义（Object/Property/Link/Action）、校验器 | ✅ |
 | 数据映射 | 投影式虚拟映射（对象→表/视图/查询、属性→列/表达式、链接→FK/连接表/条件） | ✅ |
 | 查询 | JSON 查询 DSL：过滤、投影、遍历、聚合、top-N、排序、分页 | ✅ |
+| 可信归因 | 答案级归因（行级引用 + 查询指纹 + schema 版本）、回答自检（✓/✗/~） | ✅ |
 | 语义召回 | 混合召回：精确匹配（名称+别名）优先 + pgvector 余弦相似 | ✅ |
 | Agent 工具 | 11 个工具契约（发现/规划/查询/验证/动作） | ✅ |
 | 动作安全 | 写动作审批流、审计、幂等键、权限策略 | ✅ |
@@ -89,7 +90,7 @@ Chinook 示例 T-Box：10 个对象类型、46 个属性、19 条链接、10 个
 | 4 | `property_values` | 属性值域（带计数） | SQL `GROUP BY` 值域查询 |
 | 5 | `sample` | 实例数据形状窥探 | `LIMIT n` 抽样 |
 | 6 | `plan_query` | 意图 → 校验过的候选 DSL | 关键词/词法分类 + 候选生成，全部须过 `Query.model_validate` |
-| 7 | `query_ontology` | 执行查询（可带 digest） | §3.3 全链路 |
+| 7 | `query_ontology` | 执行查询（可带 digest、行级归因引用） | §3.3 全链路；`include_refs` 时每行附 `{row_key, fingerprint, schema_ver}` |
 | 8 | `verify` | 断言验证（= / ≠ / > / < / ≥ / ≤ / ≈） | 独立重跑查询再比对（Decimal 精度、容差） |
 | 9 | `plan_task` | 目标 → 任务计划（分析/断言/查询/未知） | 词边界正则分类 + 步骤骨架 |
 | 10 | `invoke_action` | 执行有权限的动作 | §3.6 |
