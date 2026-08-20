@@ -29,7 +29,7 @@ docker compose up
 | `plan_query` | compile an intent into validated candidate DSLs |
 | `query_ontology` | fetch data (filters, aggregation, top-N, traverse; optional digest, optional row-level attribution refs) |
 | `verify` | re-run a query and check asserted claims |
-| `invoke_action` | run a permissioned operation (approval-gated writes) |
+| `invoke_action` | run a permissioned operation (approval-gated writes; `dry_run` previews SQL effects or the HTTP request) |
 | `ontology_domains` | domain index |
 
 ## Status
@@ -43,6 +43,7 @@ docker compose up
 - `ontoda mcp` — MCP server (stdio / streamable-http) with the same five tools
 - `ontoda drift-check` — mapping vs `information_schema` (schema drift, ADR-0005)
 - `ontoda approvals` — write-action approval workflow (ADR-0006)
+- HTTP actions execute (auth/headers/body, approval-gated) and the `invoke_action` tool's `dry_run` flag previews SQL effects via a rolled-back transaction and HTTP requests without sending them
 - `ontoda index` / `ontoda snapshots` — snapshot lifecycle (SPEC §11)
 - `ontoda eval-recall` — golden-set recall evaluation, precision@k/recall@k with CI gates (SPEC §13)
 - `ontoda demo` — reference pull-based agent over any OpenAI-compatible chat endpoint (default: Aliyun MaaS, `ONTODA_CHAT_MODEL`); interactive TTY sessions get a Textual full-screen TUI, non-TTY falls back to a line REPL; the agent asks `[clarify]` questions instead of guessing when intent is ambiguous, executes independent tool calls in a round concurrently, and answers carry a user-facing grounding section (concepts → query → cited rows → self-check)

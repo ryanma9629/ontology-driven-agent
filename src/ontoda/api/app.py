@@ -46,6 +46,7 @@ class InvokeActionRequest(BaseModel):
     key: Any
     args: dict = Field(default_factory=dict)
     idempotency_key: Optional[str] = None
+    dry_run: bool = False
     approval_id: Optional[int] = None
 
 
@@ -188,6 +189,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             req.args,
             req.idempotency_key,
             req.approval_id,
+            dry_run=req.dry_run,
         )
 
     @app.post("/feedback/recall")

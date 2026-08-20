@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import string
 import threading
 from typing import Any, Callable, Optional
 
+import httpx
 import sqlalchemy as sa
 
 from .errors import OntodaError
@@ -34,6 +37,8 @@ class OntodaService:
         allow_write_actions: bool = False,
         embedder: Optional[Embedder] = None,
         tenant: str = "default",
+        http_client: Optional[httpx.Client] = None,
+        http_secrets: Optional[dict] = None,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
@@ -46,6 +51,8 @@ class OntodaService:
         self._action_tables_ready = False
         self._listener: Optional[Callable[[str, dict], None]] = None
         self._init_lock = threading.Lock()  # parallel tool calls share init paths
+        self._http_client = http_client  # injectable (tests); None = own client
+        self._http_secrets: dict = http_secrets or {}
 
     def set_listener(self, listener: Optional[Callable[[str, dict], None]]) -> None:
         """Attach a step listener (used by the demo agent's verbose mode)."""
@@ -64,6 +71,7 @@ class OntodaService:
         embedder: Optional[Embedder] = None,
         statement_timeout_ms: int = 5000,
         tenant: str = "default",
+        http_secrets: Optional[dict] = None,
     ) -> "OntodaService":
         """Build a service from a T-Box file and a SQLAlchemy DSN.
 
@@ -84,6 +92,7 @@ class OntodaService:
             allow_write_actions=allow_write_actions,
             embedder=embedder if embedder is not None else embedder_from_env(),
             tenant=tenant,
+            http_secrets=http_secrets,
         )
 
     # -- recall ---------------------------------------------------------
@@ -587,6 +596,7 @@ class OntodaService:
         args: Optional[dict] = None,
         idempotency_key: Optional[str] = None,
         approval_id: Optional[int] = None,
+        dry_run: bool = False,
     ) -> dict:
         from . import actions
 
@@ -600,13 +610,6 @@ class OntodaService:
                 f"action {action_name!r} not found on object type {concept!r}",
             )
         args = args or {}
-        if action.effect == "http":
-            raise OntodaError(
-                "validation_error",
-                f"http action {action_name!r} is not implemented in v1",
-                hint="only sql actions execute; http actions are interface-only",
-            )
-        sql = action.sql
         for pname, pdef in action.inputs.items():
             if pdef.required and pname not in args:
                 raise OntodaError(
@@ -615,11 +618,18 @@ class OntodaService:
                 )
         params: dict = {"id": key, **args}
         arg_hash = actions.args_hash(args)
+        is_http = action.effect == "http"
+        is_write = (action.http.write if is_http else action.sql.write)
+
+        if dry_run:
+            return self._dry_run_action(
+                concept, action_name, action, params, arg_hash, args
+            )
 
         self._ensure_action_tables()
 
         # -- approval gate (ADR-0006: write actions denied by default)
-        if sql.write and not self.allow_write_actions:
+        if is_write and not self.allow_write_actions:
             if approval_id is None:
                 pending = actions.find_pending_approval(
                     self._engine,
@@ -674,9 +684,15 @@ class OntodaService:
             if existing is not None:
                 return existing
 
-        result = self._execute_action(
-            concept, action_name, sql, params, arg_hash, idempotency_key
-        )
+        if is_http:
+            result = self._execute_http_action(
+                concept, action_name, action.http, key, args, arg_hash,
+                idempotency_key,
+            )
+        else:
+            result = self._execute_action(
+                concept, action_name, action.sql, params, arg_hash, idempotency_key
+            )
 
         self._emit(
             "action",
@@ -768,6 +784,159 @@ class OntodaService:
         )
         return result
 
+    # -- dry-run preview -------------------------------------------------
+
+    def _dry_run_action(
+        self,
+        concept: str,
+        action_name: str,
+        action,
+        params: dict,
+        arg_hash: str,
+        args: dict,
+    ) -> dict:
+        """Preview an action without side effects.
+
+        SQL writes run inside a transaction that is rolled back (exact row
+        count / preview rows, zero side effects; sequence side effects
+        cannot be rolled back). Reads execute directly (no side effects).
+        HTTP actions return the request that would be sent, without
+        sending it. Dry runs never create approvals or audit rows.
+        """
+        if action.effect == "http":
+            http = action.http
+            headers = dict(http.headers or {})
+            if http.auth is not None:
+                headers[http.auth.header] = "<redacted>"
+            return {
+                "dry_run": True,
+                "would_change": http.write,
+                "request": {
+                    "method": http.method.upper(),
+                    "url": http.url,
+                    "headers": headers,
+                    "body": _render_body(http.body_template, args),
+                },
+            }
+        sql = action.sql
+        if not sql.write:
+            return {
+                "dry_run": True,
+                "would_change": False,
+                "note": "read action: preview equals execution (no side effects)",
+            }
+        statement = sql.statement or sql.procedure
+        preview_rows: list = []
+        summary = {"rows": "0", "rowcount": "0"}
+        with self._engine.connect() as conn:
+            trans = conn.begin()
+            try:
+                executed = conn.execute(sa.text(statement), params)
+                if executed.returns_rows:
+                    rows = [dict(zip(executed.keys(), row)) for row in executed.fetchall()]
+                    preview_rows = rows[:5]
+                    summary["rows"] = str(len(rows))
+                else:
+                    summary["rowcount"] = str(executed.rowcount)
+            finally:
+                trans.rollback()
+        return {
+            "dry_run": True,
+            "would_change": True,
+            "rowcount": int(summary["rowcount"]),
+            "preview_rows": preview_rows,
+            "summary": summary,
+        }
+
+    # -- http actions ----------------------------------------------------
+
+    def _execute_http_action(
+        self,
+        concept: str,
+        action_name: str,
+        http,
+        key: Any,
+        args: dict,
+        arg_hash: str,
+        idempotency_key: Optional[str],
+    ) -> dict:
+        from . import actions
+
+        url = http.url
+        method = http.method.upper()
+        headers = dict(http.headers or {})
+        if http.auth is not None:
+            headers[http.auth.header] = self._http_secret(http.auth)
+        body = _render_body(http.body_template, args)
+
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.Client(timeout=http.timeout)
+        try:
+            try:
+                response = client.request(method, url, json=body, headers=headers)
+            except httpx.HTTPError as exc:
+                actions.audit_best_effort(
+                    self._engine,
+                    tenant=self._tenant,
+                    concept=concept,
+                    action=action_name,
+                    instance_key=key,
+                    args_hash=arg_hash,
+                    idempotency_key=idempotency_key,
+                    status="error",
+                    detail=f"{method} {url} -> {type(exc).__name__}",
+                )
+                raise OntodaError(
+                    "http_error",
+                    f"http action {action_name!r} failed: {type(exc).__name__}",
+                    hint="check the action url, the endpoint, and the network",
+                ) from exc
+        finally:
+            if owns_client:
+                client.close()
+
+        detail = f"{method} {url} -> {response.status_code}"
+        actions.audit_best_effort(
+            self._engine,
+            tenant=self._tenant,
+            concept=concept,
+            action=action_name,
+            instance_key=key,
+            args_hash=arg_hash,
+            idempotency_key=idempotency_key,
+            status="ok" if response.status_code < 400 else "error",
+            detail=detail,
+        )
+        if response.status_code >= 400:
+            raise OntodaError(
+                "http_error",
+                f"http action {action_name!r} returned {response.status_code}",
+                hint=f"endpoint responded {response.status_code} for {method} {url}",
+            )
+        try:
+            data = response.json()
+        except ValueError:
+            data = response.text
+        return {
+            "status": response.status_code,
+            "body": data,
+            "idempotency_key": idempotency_key,
+        }
+
+    def _http_secret(self, auth) -> str:
+        """The auth header value: tenant-configured secret, env fallback."""
+        configured = self._http_secrets.get(auth.header)
+        if configured:
+            return configured
+        env = os.environ.get("ONTODA_HTTP_TOKEN")
+        if env:
+            return env
+        raise OntodaError(
+            "validation_error",
+            f"no secret configured for http header {auth.header!r}",
+            hint="set it in tenants.yaml http_secrets or ONTODA_HTTP_TOKEN",
+        )
+
     def list_approvals(self, status: Optional[str] = None) -> list[dict]:
         from . import actions
 
@@ -847,6 +1016,19 @@ def _summary_line(summary: dict) -> str:
     if summary["rows"] != "0":
         return f"rows={summary['rows']}"
     return f"rowcount={summary['rowcount']}"
+
+
+def _render_body(template: Optional[str], args: dict) -> Any:
+    """Render an HTTP request body from a ``$placeholder`` template.
+
+    Missing placeholders are left as-is (``safe_substitute``); without a
+    template the action's ``args`` are sent as the JSON body.
+    """
+    if template is None:
+        return args
+    return string.Template(template).safe_substitute(
+        {k: str(v) for k, v in args.items()}
+    )
 
 
 def _query_fingerprint(query: dict) -> str:

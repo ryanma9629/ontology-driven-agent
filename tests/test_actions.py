@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 import sqlalchemy as sa
 
@@ -134,3 +135,96 @@ def test_non_idempotent_action_deduped_by_key(engine) -> None:
                 sa.text("DELETE FROM ontoda.action_idempotency WHERE idempotency_key = :k"),
                 {"k": key},
             )
+
+
+# -- dry-run preview -------------------------------------------------------
+
+
+def test_sql_update_dry_run_does_not_change_data(engine) -> None:
+    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    with engine.connect() as conn:
+        before = conn.execute(
+            sa.text("SELECT unit_price FROM track WHERE track_id = 1")
+        ).scalar_one()
+    result = service.invoke_action(
+        "Track", "set_unit_price", key=1, args={"unit_price": 1.29}, dry_run=True
+    )
+    assert result["dry_run"] is True
+    assert result["rowcount"] == 1
+    assert result["would_change"] is True
+    with engine.connect() as conn:
+        after = conn.execute(
+            sa.text("SELECT unit_price FROM track WHERE track_id = 1")
+        ).scalar_one()
+    assert before == after  # rolled back
+
+
+def test_sql_insert_dry_run_rolls_back(engine) -> None:
+    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    with engine.connect() as conn:
+        before = conn.execute(
+            sa.text("SELECT count(*) FROM playlist_track WHERE playlist_id = 1")
+        ).scalar_one()
+    result = service.invoke_action(
+        "Playlist", "add_track", key=1, args={"track_id": 100}, dry_run=True
+    )
+    assert result["dry_run"] is True
+    assert result["rowcount"] == 1
+    with engine.connect() as conn:
+        after = conn.execute(
+            sa.text("SELECT count(*) FROM playlist_track WHERE playlist_id = 1")
+        ).scalar_one()
+    assert before == after
+
+
+def test_http_dry_run_does_not_send_request(engine) -> None:
+    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    result = service.invoke_action("Playlist", "notify", key=1, dry_run=True)
+    assert result["dry_run"] is True
+    assert result["request"]["method"] == "POST"
+    assert "example.com" in result["request"]["url"]
+
+
+# -- http action execution -------------------------------------------------
+
+
+def _http_service(engine, handler, allow_write_actions=True):
+    import httpx
+
+    service = OntodaService(
+        load_tbox("examples/chinook.yaml"),
+        engine,
+        allow_write_actions=allow_write_actions,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    return service
+
+
+def test_http_action_executes_with_mock_client(engine) -> None:
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    service = _http_service(engine, handler)
+    result = service.invoke_action("Playlist", "notify", key=1)
+    assert result["status"] == 200
+    assert result["body"] == {"ok": True}
+    assert calls[0].method == "POST"
+    assert calls[0].url.host == "example.com"
+
+
+def test_http_write_action_requests_approval(engine) -> None:
+    service = _http_service(engine, lambda req: httpx.Response(200), allow_write_actions=False)
+    with pytest.raises(OntodaError) as exc:
+        service.invoke_action("Playlist", "notify", key=1)
+    assert exc.value.code == "action_needs_approval"
+
+
+def test_http_action_error_on_non_2xx(engine) -> None:
+    service = _http_service(engine, lambda req: httpx.Response(500, text="boom"))
+    with pytest.raises(OntodaError) as exc:
+        service.invoke_action("Playlist", "notify", key=1)
+    assert exc.value.code == "http_error"
+    assert "500" in exc.value.message

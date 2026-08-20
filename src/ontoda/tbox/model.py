@@ -140,6 +140,10 @@ class HttpEffect(BaseModel):
     method: str = "POST"
     url: str
     auth: Optional[HttpAuth] = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    body_template: Optional[str] = None  # $placeholder JSON; default: args as body
+    timeout: float = 15.0
+    write: bool = True  # write effects go through the approval gate (ADR-0006)
 
 
 class ActionDef(BaseModel):

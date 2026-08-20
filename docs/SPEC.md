@@ -37,11 +37,18 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
   in one message round run concurrently (bounded at 4 workers), with results
   attached in the original call order; service init paths and metrics are
   lock-guarded for thread safety — §3
+- HTTP action execution (replacing the v1 interface-only status): effects call
+  the configured URL with injected auth/headers and a `$placeholder` body,
+  gated by the same approval/audit/idempotency pipeline as SQL writes — §10, §14
+- Action dry-run preview: `invoke_action(dry_run=true)` runs SQL effects inside
+  a rolled-back transaction (exact rowcount/preview rows, zero side effects)
+  and returns the request an HTTP effect would send, without sending it — §10
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:
 
 - **`internal_error` error code added** — the §8 list gains one code for unexpected failures; `db_error` is reserved for database-originated errors and is always sanitized.
+- **`http_error` error code added** — HTTP action failures (transport errors, non-2xx responses) use this code; it is never sanitized.
 - **Inline `traverse` only for 1:1/N:1 links**; 1:N/M:N traversal is executed
   as a follow-up (N+1) query and returned as a list under the link name.
 - **Filtering by the instance key is always allowed** even when the key is not a declared property.
@@ -356,7 +363,7 @@ One service hosts many tenants; each tenant is isolated by `tenant_id → (ontod
 - Inheritance / subtyping
 - RDF / OWL / SPARQL / DL reasoning / LPG graph database (see [`0003-no-rdf-graphdb-inference.md`](./adr/0003-no-rdf-graphdb-inference.md))
 - Semantic retrieval over A-Box instance data (see [`0002-tbox-recall-abox-query.md`](./adr/0002-tbox-recall-abox-query.md))
-- HTTP action execution (interface only; SQL actions first)
+- HTTP action execution (implemented in v1: SQL effects first, then HTTP)
 - Modeling UI and LLM-assisted modeling
 - Dashboards (logs + traces + CLI first)
 

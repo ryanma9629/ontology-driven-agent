@@ -184,6 +184,12 @@ TOOL_SPECS: list[dict] = [
                     "key": {"description": "The instance's key value."},
                     "args": {"type": "object"},
                     "idempotency_key": {"type": "string"},
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "Preview the effect without applying it: SQL "
+                        "effects run inside a rolled-back transaction, HTTP effects "
+                        "return the request that would be sent. Default false.",
+                    },
                 },
                 "required": ["concept", "action", "key"],
             },

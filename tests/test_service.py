@@ -84,10 +84,11 @@ def test_invoke_unknown_action(service) -> None:
     assert exc.value.code == "unknown_concept"
 
 
-def test_invoke_http_not_implemented(service) -> None:
+def test_invoke_http_write_requests_approval(service) -> None:
+    """HTTP actions execute (not interface-only); writes are gated."""
     with pytest.raises(OntodaError) as exc:
         service.invoke_action("Playlist", "notify", key=1)
-    assert exc.value.code == "validation_error"
+    assert exc.value.code == "action_needs_approval"
 
 
 def test_invoke_missing_required_input(service) -> None:

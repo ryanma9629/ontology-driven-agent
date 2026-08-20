@@ -74,10 +74,14 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
         key: Any,
         args: Optional[dict] = None,
         idempotency_key: Optional[str] = None,
+        dry_run: bool = False,
     ) -> dict:
-        """Run a permissioned action on an instance (write actions gated)."""
+        """Run a permissioned action on an instance (write actions gated).
+        dry_run previews SQL effects (rolled back) or the HTTP request,
+        without executing or approving."""
         return service.invoke_action(
-            concept, action, key, args, idempotency_key=idempotency_key
+            concept, action, key, args,
+            idempotency_key=idempotency_key, dry_run=dry_run,
         )
 
     @mcp.tool()

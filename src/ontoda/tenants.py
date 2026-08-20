@@ -9,7 +9,7 @@ trusts the local process).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 import yaml
@@ -24,6 +24,7 @@ class TenantConfig:
     dsn: str
     api_key: str
     allow_write_actions: bool = False
+    http_secrets: dict = field(default_factory=dict)
 
 
 def load_tenants(path: str) -> dict[str, TenantConfig]:
@@ -46,6 +47,7 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
             dsn=cfg["dsn"],
             api_key=cfg["api_key"],
             allow_write_actions=bool(cfg.get("allow_write_actions", False)),
+            http_secrets=dict(cfg.get("http_secrets") or {}),
         )
     return tenants
 
@@ -74,6 +76,7 @@ class TenantRegistry:
                     c.dsn,
                     allow_write_actions=c.allow_write_actions,
                     tenant=c.tenant_id,
+                    http_secrets=c.http_secrets,
                 ),
             )
         return registry

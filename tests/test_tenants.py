@@ -107,3 +107,60 @@ def test_tenant_audit_rows_carry_tenant_id(engine) -> None:
             sa.text("SELECT DISTINCT tenant FROM ontoda.action_audit WHERE concept = 'Customer'")
         ).scalars().all()
     assert "bob" in tenants
+
+
+def test_load_tenants_parses_http_secrets(tmp_path) -> None:
+    from ontoda.tenants import load_tenants
+
+    path = tmp_path / "tenants.yaml"
+    path.write_text(
+        "tenants:\n"
+        "  acme:\n"
+        "    tbox: x.yaml\n"
+        "    dsn: postgresql://u@h/d\n"
+        "    api_key: secret\n"
+        "    http_secrets:\n"
+        "      Authorization: Bearer abc123\n"
+    )
+    tenants = load_tenants(str(path))
+    assert tenants["acme"].http_secrets == {"Authorization": "Bearer abc123"}
+    assert tenants["acme"].api_key == "secret"
+
+
+def test_http_auth_secret_comes_from_tenant(tmp_path, engine) -> None:
+    import httpx
+
+    yaml_file = tmp_path / "auth_tbox.yaml"
+    yaml_file.write_text(
+        "version: 1\n"
+        "object_types:\n"
+        "  X:\n"
+        "    description: x\n"
+        "    source: track\n"
+        "    key: track_id\n"
+        "    actions:\n"
+        "      ping:\n"
+        "        description: ping\n"
+        "        effect: http\n"
+        "        http:\n"
+        "          method: GET\n"
+        "          url: https://example.com/ping\n"
+        "          auth: { header: Authorization, from: tenant }\n"
+    )
+    from ontoda.tbox.loader import load_tbox
+
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers.get("Authorization")
+        return httpx.Response(200, json={"ok": True})
+
+    service = OntodaService(
+        load_tbox(str(yaml_file)),
+        engine,
+        allow_write_actions=True,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_secrets={"Authorization": "Bearer tenant-token"},
+    )
+    assert service.invoke_action("X", "ping", key=1)["status"] == 200
+    assert seen["auth"] == "Bearer tenant-token"
