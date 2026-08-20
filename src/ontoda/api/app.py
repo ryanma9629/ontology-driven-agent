@@ -64,6 +64,11 @@ class PropertyValuesRequest(BaseModel):
     limit: int = 50
 
 
+class SampleRequest(BaseModel):
+    concept: str
+    limit: int = 5
+
+
 def _api_key(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
@@ -181,5 +186,10 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def property_values(request: Request, req: PropertyValuesRequest) -> dict:
         return service_for(request).property_values(req.concept, req.property, req.limit)
+
+    @app.post("/tools/sample")
+    @guard
+    def sample(request: Request, req: SampleRequest) -> dict:
+        return service_for(request).sample(req.concept, req.limit)
 
     return app

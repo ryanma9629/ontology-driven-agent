@@ -33,7 +33,7 @@ ontoda index  [--tbox] [--dsn]                 # build the recall index for a sn
 ontoda snapshots list|gc [--dsn] [--older-than-days]
 ontoda eval-recall --tbox --dsn --golden golden.yaml [--k 3] [--min-recall 0.8]
 ontoda feedback report [--dsn] [--min-downvotes]
-ontoda demo [--tbox] [--dsn] [--question "..."] [--chat-model ...]   # reference agent
+ontoda demo [--tbox] [--dsn] [--question "..."] [--chat-model ...] [-v|-vv|-vvv]   # reference agent
 ```
 
 ## Embedding configuration

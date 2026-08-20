@@ -90,4 +90,10 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
         """Distinct values of a property (or all scalar properties) with counts."""
         return service.property_values(concept, property, limit)
 
+    @mcp.tool()
+    @guard
+    def sample(concept: str, limit: int = 5) -> dict:
+        """Return a few real instances of a concept (data shape and example values)."""
+        return service.sample(concept, limit)
+
     return mcp

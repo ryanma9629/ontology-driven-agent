@@ -192,3 +192,28 @@ def test_expand_includes_incoming_links_and_row_count(service) -> None:
     assert {"link": "tracks", "from": "Album", "cardinality": "1:N"} in incoming
     assert {"link": "track", "from": "InvoiceLine", "cardinality": "N:1"} in incoming
     assert concept["row_count"] == 3503
+
+
+def test_sample_returns_few_instances(service) -> None:
+    result = service.sample("Customer", 3)
+    assert len(result["items"]) == 3
+    assert "customer_id" in result["items"][0]
+    assert "first_name" in result["items"][0]
+
+
+def test_sample_default_limit(service) -> None:
+    result = service.sample("Customer")
+    assert len(result["items"]) == 5
+
+
+def test_sample_capped(service) -> None:
+    result = service.sample("Customer", 1000)
+    assert len(result["items"]) <= 20
+
+
+def test_sample_unknown(service) -> None:
+    from ontoda.errors import OntodaError
+
+    with pytest.raises(OntodaError) as exc:
+        service.sample("Nope")
+    assert exc.value.code == "unknown_concept"

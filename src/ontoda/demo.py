@@ -192,6 +192,24 @@ TOOL_SPECS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "sample",
+            "description": (
+                "Return a few real instances of a concept (default projection) "
+                "to see the data shape and example values before writing a query."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "concept": {"type": "string"},
+                    "limit": {"type": "integer", "description": "Number of rows (default 5, max 20)."},
+                },
+                "required": ["concept"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "relate",
             "description": (
                 "Find the link paths between two T-Box concepts (how to connect "
@@ -294,6 +312,8 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
             data = service.property_values(
                 arguments["concept"], arguments.get("property"), arguments.get("limit", 50)
             )
+        elif name == "sample":
+            data = service.sample(arguments["concept"], arguments.get("limit", 5))
         else:
             return {"ok": False, "error": {"code": "unknown_concept", "message": f"unknown tool {name!r}"}}
         return {"ok": True, "data": data}
@@ -334,6 +354,18 @@ def _complete_turn(
     the tool-call trace, for feedback recording.
     """
     for turn in range(max_turns):
+        if trace is not None:
+            trace(
+                "chat_request",
+                {
+                    "message_count": len(messages),
+                    "estimated_tokens": len(
+                        json.dumps(messages, ensure_ascii=False, default=str)
+                    )
+                    // 4,
+                    "messages": json.dumps(messages, ensure_ascii=False, default=str),
+                },
+            )
         try:
             result = chat.complete(messages, TOOL_SPECS)
         except OntodaError as exc:
@@ -494,16 +526,23 @@ class Conversation:
 
 
 class TracePrinter:
-    """Human-readable trace of the agent's steps (verbose mode).
+    """Human-readable step trace (verbose mode), with detail levels.
 
+    level 1: one line per step (tool calls, recalled cards, SQL, row counts).
+    level 2: + full tool results and per-turn LLM message summaries.
+    level 3: + raw LLM messages and SQL with literal values.
     Prints to stderr so stdout stays clean for the answer.
     """
 
-    def __init__(self, stream: Any = None) -> None:
+    def __init__(self, level: int = 1, stream: Any = None) -> None:
         import sys
 
+        self.level = max(0, level)
         self._stream = stream or sys.stderr
         self._n = 0
+
+    def _line(self, text: str) -> None:
+        self._stream.write(text + "\n")
 
     def __call__(self, kind: str, payload: dict) -> None:
         self._n += 1
@@ -511,30 +550,64 @@ class TracePrinter:
         if kind == "llm_tool_calls":
             for call in payload.get("calls", []):
                 args = call.get("arguments", "") or ""
-                self._stream.write(
-                    f"\u2502 [{n}] \u2699\ufe0f 模型调用 {call['name']}({args})\n"
-                )
+                self._line(f"\u2502 [{n}] \u2699\ufe0f \u6a21\u578b\u8c03\u7528 {call['name']}({args})")
+        elif kind == "chat_request":
+            self._line(
+                f"\u2502 [{n}] \u2192 LLM: {payload.get('message_count')} \u6761\u6d88\u606f"
+                f" (~{payload.get('estimated_tokens')} tokens)"
+            )
+            if self.level >= 3:
+                self._line(f"\u2502     \u2514\u2500 messages: {payload.get('messages')}")
         elif kind == "recall":
             cards = payload.get("cards", [])
-            summary = ", ".join(
-                f"{c['name']}({c['score']:.2f})" for c in cards
+            summary = ", ".join(f"{c['name']}({c['score']:.2f})" for c in cards)
+            self._line(
+                f"\u2502 [{n}] \U0001F3AF recall_ontology({payload.get('query')!r})\n"
+                f"\u2502     \u2514\u2500 \u53ec\u56de {len(cards)} \u5f20\u5361: {summary}"
             )
-            self._stream.write(
-                f"\u2502 [{n}] 🎯 recall_ontology({payload.get('query')!r})\n"
-                f"\u2502     \u2514\u2500 召回 {len(cards)} 张卡: {summary}\n"
-            )
+            if self.level >= 2 and cards:
+                for c in cards:
+                    self._line(
+                        f"\u2502         - {c['name']}: {c.get('description', '')}"
+                    )
         elif kind == "query":
-            self._stream.write(
-                f"\u2502 [{n}] 💾 query_ontology(DSL: {json.dumps(payload.get('dsl'), ensure_ascii=False)})\n"
-                f"\u2502     \u2514\u2500 SQL: {payload.get('sql')}\n"
-                f"\u2502     \u2514\u2500 返回 {payload.get('rows')} 行"
+            self._line(
+                f"\u2502 [{n}] \U0001F4BE query_ontology(DSL: {json.dumps(payload.get('dsl'), ensure_ascii=False)})"
+            )
+            self._line(f"\u2502     \u2514\u2500 SQL: {payload.get('sql')}")
+            if self.level >= 3:
+                self._line(f"\u2502     \u2514\u2500 literal SQL: {payload.get('sql_literal')}")
+            self._line(
+                f"\u2502     \u2514\u2500 \u8fd4\u56de {payload.get('rows')} \u884c"
                 + (" (truncated)" if payload.get("truncated") else "")
-                + "\n"
             )
+            if self.level >= 2:
+                for item in (payload.get("items") or [])[:5]:
+                    self._line(f"\u2502         {json.dumps(item, ensure_ascii=False, default=str)}")
         elif kind == "expand":
-            self._stream.write(
-                f"\u2502 [{n}] 📖 expand({payload.get('concept')!r}) \u2192 定义\n"
+            self._line(f"\u2502 [{n}] \U0001F4D6 expand({payload.get('concept')!r}) \u2192 \u5b9a\u4e49")
+        elif kind == "relate":
+            self._line(
+                f"\u2502 [{n}] \U0001F517 relate({payload.get('a')!r}, {payload.get('b')!r}) "
+                f"\u2192 {payload.get('paths')} \u6761\u8def\u5f84"
             )
+        elif kind == "property_values":
+            prop = payload.get("property") or "(all)"
+            self._line(
+                f"\u2502 [{n}] \U0001F4CB property_values({payload.get('concept')!r}, {prop!r}) "
+                f"\u2192 {payload.get('values_count', payload.get('value_count', 0))} \u4e2a\u503c"
+            )
+            if self.level >= 2:
+                for v in (payload.get("values") or [])[:10]:
+                    self._line(f"\u2502         {v.get('value')} = {v.get('count')}")
+        elif kind == "sample":
+            self._line(
+                f"\u2502 [{n}] \U0001F50D sample({payload.get('concept')!r}) "
+                f"\u2192 {payload.get('rows')} \u884c"
+            )
+            if self.level >= 2:
+                for item in (payload.get("items") or [])[:3]:
+                    self._line(f"\u2502         {json.dumps(item, ensure_ascii=False, default=str)}")
         elif kind == "action":
             result = payload.get("result", {})
             detail = (
@@ -542,8 +615,8 @@ class TracePrinter:
                 if result.get("rows") is not None
                 else f"rowcount={result.get('rowcount')}"
             )
-            self._stream.write(
+            self._line(
                 f"\u2502 [{n}] \u26a1 invoke_action({payload.get('concept')}.{payload.get('action')} "
-                f"key={payload.get('key')}) \u2192 {detail}\n"
+                f"key={payload.get('key')}) \u2192 {detail}"
             )
         self._stream.flush()

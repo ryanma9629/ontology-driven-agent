@@ -168,3 +168,9 @@ def test_property_values_endpoint(client) -> None:
     body = _post(client, "/tools/property_values", {"concept": "Customer", "property": "country"}).json()
     assert body["ok"] is True
     assert body["data"]["values"][0]["value"] == "USA"
+
+
+def test_sample_endpoint(client) -> None:
+    body = _post(client, "/tools/sample", {"concept": "Customer", "limit": 2}).json()
+    assert body["ok"] is True
+    assert len(body["data"]["items"]) == 2

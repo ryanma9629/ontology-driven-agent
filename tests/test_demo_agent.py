@@ -64,6 +64,7 @@ def test_five_tool_specs_registered() -> None:
         "ontology_domains",
         "relate",
         "property_values",
+        "sample",
     }
 
 

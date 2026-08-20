@@ -40,6 +40,7 @@ def test_five_tools_registered(mcp) -> None:
         "ontology_domains",
         "relate",
         "property_values",
+        "sample",
     }
 
 
@@ -91,3 +92,9 @@ def test_property_values_tool(mcp) -> None:
     result = _call(mcp, "property_values", concept="Customer", property="country")
     assert result["ok"] is True
     assert result["data"]["values"][0]["value"] == "USA"
+
+
+def test_sample_tool(mcp) -> None:
+    result = _call(mcp, "sample", concept="Customer", limit=2)
+    assert result["ok"] is True
+    assert len(result["data"]["items"]) == 2

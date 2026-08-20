@@ -132,12 +132,28 @@ class OntodaService:
                 for card in result.cards
             ]
             self._emit(
-                "recall",
-                query=query,
-                cards=[{"name": c["name"], "score": c["score"]} for c in cards],
-                exact=result.exact_matches,
+                "recall", query=query, cards=cards, exact=result.exact_matches
             )
             return {"cards": cards, "exact_matches": result.exact_matches}
+
+    # -- sample --------------------------------------------------------
+
+    def sample(self, concept: str, limit: int = 5) -> dict:
+        """A few real instances of a concept (default projection), for a
+        low-token peek at the data shape and values (SPEC §7: ``sample``).
+        """
+        from .query.dsl import Query
+        from .query.rewrite import build_query
+
+        if concept not in self.tbox.object_types:
+            raise OntodaError("unknown_concept", f"unknown object type {concept!r}")
+        limit = max(1, min(limit, 20))
+        compiled = build_query(self.tbox, Query(select=concept, limit=limit))
+        result = self._executor.execute(compiled)
+        self._emit(
+            "sample", concept=concept, rows=len(result.items), items=result.items
+        )
+        return {"items": result.items}
 
     # -- property_values & expand --------------------------------------
 
@@ -149,7 +165,15 @@ class OntodaService:
         if ot is None:
             raise OntodaError("unknown_concept", f"unknown object type {concept!r}")
         if property is not None:
-            return {"values": self._values_for_path(concept, property, limit)}
+            values = self._values_for_path(concept, property, limit)
+            self._emit(
+                "property_values",
+                concept=concept,
+                property=property,
+                values_count=len(values),
+                values=values,
+            )
+            return {"values": values}
         result: dict[str, Any] = {}
         for pname, prop in ot.properties.items():
             if prop.type == "json":
@@ -158,6 +182,12 @@ class OntodaService:
             if not (_SIMPLE_IDENT_RE.match(source) or _JSONPATH_RE.match(source)):
                 continue  # expression property — not enumerable
             result[pname] = self._values_for_path(concept, pname, limit)
+        self._emit(
+            "property_values",
+            concept=concept,
+            property=None,
+            values_count=len(result),
+        )
         return {"properties": result}
 
     def _values_for_path(self, concept: str, path: str, limit: int) -> list[dict]:
@@ -268,12 +298,21 @@ class OntodaService:
         )
         from sqlalchemy.dialects import postgresql
 
+        sql_literal = None
+        if self._listener is not None:
+            sql_literal = str(
+                compiled.statement.compile(
+                    dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+                )
+            )
         self._emit(
             "query",
             dsl=query,
             sql=str(compiled.statement.compile(dialect=postgresql.dialect())),
+            sql_literal=sql_literal,
             rows=len(result.items),
             truncated=result.truncated,
+            items=result.items,
         )
         with get_tracer().start_as_current_span("service:query") as span:
             span.set_attribute("rows", len(result.items))

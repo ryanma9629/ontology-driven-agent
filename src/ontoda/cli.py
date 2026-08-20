@@ -336,7 +336,7 @@ def _run_demo(args: argparse.Namespace) -> int:
     if args.verbose:
         from .demo import TracePrinter
 
-        trace = TracePrinter()
+        trace = TracePrinter(level=args.verbose)
     agent = DemoAgent(
         service,
         ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
@@ -486,9 +486,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="chat read timeout in seconds (env ONTODA_CHAT_TIMEOUT; default 300)",
     )
     pdemo.add_argument(
+        "-v",
         "--verbose",
-        action="store_true",
-        help="print the agent's step trace: recalled cards, generated SQL, row counts",
+        action="count",
+        default=0,
+        help="step trace verbosity: -v summary, -vv + full tool results, -vvv + raw LLM/SQL",
     )
     pdemo.add_argument(
         "--max-turns",
