@@ -33,6 +33,10 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
   concise question instead of guessing when intent is ambiguous; the user's
   answer continues the task; capped at two per conversation) and an automatic
   user-facing grounding section (concepts → query → cited rows → self-check) — §3
+- Parallel tool execution in the demo agent: multiple independent tool calls
+  in one message round run concurrently (bounded at 4 workers), with results
+  attached in the original call order; service init paths and metrics are
+  lock-guarded for thread safety — §3
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:

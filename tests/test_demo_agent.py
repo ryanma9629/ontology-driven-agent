@@ -499,3 +499,123 @@ def test_conversation_builds_grounding(service) -> None:
     assert g["rows"] == 2
     assert g["refs"] == 2
     assert g["truncated"] is True  # limit 2 of 347 rows
+
+
+def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
+    """Two independent tool calls in one turn run in parallel, not serially.
+
+    The patched query waits until BOTH calls have entered before returning;
+    a serial executor would deadlock the first call and this test would
+    time out instead of passing.
+    """
+    import threading
+
+    from ontoda.demo import Conversation
+
+    lock = threading.Lock()
+    entered = 0
+    release = threading.Event()
+    real_query = service.query
+
+    def slow_query(*args, **kwargs):
+        nonlocal entered
+        with lock:
+            entered += 1
+            if entered == 2:
+                release.set()
+        if not release.wait(timeout=10):
+            raise RuntimeError("not parallel: the second call never arrived")
+        return real_query(*args, **kwargs)
+
+    monkeypatch.setattr(service, "query", slow_query)
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_ontology",
+                            "arguments": {
+                                "query": {"select": "Album", "limit": 1, "project": ["title"]}
+                            },
+                        },
+                        {
+                            "name": "query_ontology",
+                            "arguments": {
+                                "query": {"select": "Artist", "limit": 1, "project": ["name"]}
+                            },
+                        },
+                    ]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("done"))
+
+    result: dict = {}
+
+    def run() -> None:
+        conversation = Conversation(service, _chat_client(handler))
+        result["answer"] = conversation.ask("two queries?")
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert release.wait(timeout=10), "tool calls did not run in parallel"
+    thread.join(timeout=15)
+    assert result.get("answer") == "done"
+
+
+def test_parallel_tool_results_in_call_order(service) -> None:
+    """Results are attached to their own ids, in the original call order."""
+    from ontoda.demo import Conversation
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_a",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "recall_ontology",
+                                            "arguments": json.dumps({"query": "album"}),
+                                        },
+                                    },
+                                    {
+                                        "id": "call_b",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "query_ontology",
+                                            "arguments": json.dumps(
+                                                {"query": {"select": "Album", "limit": 1, "project": ["title"]}}
+                                            ),
+                                        },
+                                    },
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json=_content_response("ok"))
+
+    conversation = Conversation(service, _chat_client(handler))
+    conversation.ask("albums?")
+    tool_msgs = [m for m in conversation._messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ["call_a", "call_b"]
+    assert "exact_matches" in tool_msgs[0]["content"]  # recall result first
+    assert '"items"' in tool_msgs[1]["content"]  # query result second

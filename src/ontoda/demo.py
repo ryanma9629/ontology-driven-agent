@@ -9,6 +9,7 @@ pulls ontology content into its context via ``recall_ontology`` /
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 from dataclasses import dataclass, field
@@ -437,6 +438,10 @@ WIND_DOWN_PROMPT = (
     "explicitly instead of guessing."
 )
 
+# Cap on concurrently executed tool calls in one round (parallel calls in
+# one message round are independent by construction, but stay bounded).
+_MAX_PARALLEL_TOOLS = 4
+
 
 def _last_query_items(messages: list[dict]) -> list[dict]:
     """The items of the most recent successful query_ontology result.
@@ -574,13 +579,42 @@ def _complete_turn(
                 for tc in result.tool_calls
             ]
         messages.append(assistant)
+        # Parse the round's tool calls, then execute them — in parallel when
+        # the model emitted several independent calls (it decided they are
+        # independent by sending them in one round), serial otherwise.
+        parsed = []
         for tc in result.tool_calls:
             name = tc["function"]["name"]
             try:
                 arguments = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 arguments = {}
-            tool_outcome = _run_tool(service, name, arguments)
+            parsed.append((tc["id"], name, arguments))
+
+        if len(parsed) == 1:
+            outcomes = [
+                (call_id, name, args, _run_tool(service, name, args))
+                for call_id, name, args in parsed
+            ]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(len(parsed), _MAX_PARALLEL_TOOLS)
+            ) as pool:
+                future_map = {
+                    pool.submit(_run_tool, service, name, args): (call_id, name, args)
+                    for call_id, name, args in parsed
+                }
+                outcomes = []
+                for future in concurrent.futures.as_completed(future_map):
+                    call_id, name, args = future_map[future]
+                    outcomes.append((call_id, name, args, future.result()))
+
+        # Results join the history in the original tool_call order, each
+        # attached to its own id.
+        order = {call_id: i for i, (call_id, _, _) in enumerate(parsed)}
+        outcomes.sort(key=lambda item: order[item[0]])
+
+        for call_id, name, arguments, tool_outcome in outcomes:
             if attempts is not None:
                 attempts.append(
                     {
@@ -593,7 +627,7 @@ def _complete_turn(
             messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tc["id"],
+                    "tool_call_id": call_id,
                     "content": json.dumps(tool_outcome, ensure_ascii=False, default=str),
                 }
             )

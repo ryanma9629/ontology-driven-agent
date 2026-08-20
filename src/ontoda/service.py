@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from typing import Any, Callable, Optional
 
 import sqlalchemy as sa
@@ -44,6 +45,7 @@ class OntodaService:
         self._indexed = False
         self._action_tables_ready = False
         self._listener: Optional[Callable[[str, dict], None]] = None
+        self._init_lock = threading.Lock()  # parallel tool calls share init paths
 
     def set_listener(self, listener: Optional[Callable[[str, dict], None]]) -> None:
         """Attach a step listener (used by the demo agent's verbose mode)."""
@@ -88,8 +90,10 @@ class OntodaService:
 
     def _ensure_indexed(self) -> None:
         if not self._indexed:
-            self._recall.index_tbox(self.tbox, self.snapshot_hash)
-            self._indexed = True
+            with self._init_lock:
+                if not self._indexed:
+                    self._recall.index_tbox(self.tbox, self.snapshot_hash)
+                    self._indexed = True
 
     def recall(
         self,
@@ -567,11 +571,13 @@ class OntodaService:
     # -- actions --------------------------------------------------------
 
     def _ensure_action_tables(self) -> None:
-        from . import actions
-
         if not self._action_tables_ready:
-            actions.ensure_tables(self._engine)
-            self._action_tables_ready = True
+            with self._init_lock:
+                if not self._action_tables_ready:
+                    from . import actions
+
+                    actions.ensure_tables(self._engine)
+                    self._action_tables_ready = True
 
     def invoke_action(
         self,

@@ -72,3 +72,23 @@ def test_request_logging_is_structured_json(client, caplog) -> None:
     assert payload["path"] == "/tools/expand"
     assert payload["status"] == 200
     assert "latency_ms" in payload
+
+
+def test_metrics_inc_thread_safe() -> None:
+    """Concurrent inc() calls must not lose counts (parallel tool calls)."""
+    import threading
+
+    from ontoda.metrics import Metrics
+
+    metrics = Metrics()
+    threads = [
+        threading.Thread(
+            target=lambda: [metrics.inc("x", 1.0, tool="t") for _ in range(100)]
+        )
+        for _ in range(10)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert 'x{tool="t"} 1000' in metrics.render()

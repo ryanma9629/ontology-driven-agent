@@ -6,6 +6,7 @@ Counters and summaries, rendered in Prometheus text format by
 
 from __future__ import annotations
 
+import threading
 from typing import Optional
 
 _default_metrics: Optional["Metrics"] = None
@@ -15,24 +16,30 @@ class Metrics:
     def __init__(self) -> None:
         self._counters: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
         self._summaries: dict[tuple[str, tuple[tuple[str, str], ...]], tuple[float, float]] = {}
+        self._lock = threading.Lock()  # parallel tool calls mutate counters
 
     def _labels(self, labels: dict) -> tuple[tuple[str, str], ...]:
         return tuple(sorted(labels.items()))
 
     def inc(self, name: str, value: float = 1.0, **labels) -> None:
         key = (name, self._labels(labels))
-        self._counters[key] = self._counters.get(key, 0.0) + value
+        with self._lock:
+            self._counters[key] = self._counters.get(key, 0.0) + value
 
     def observe(self, name: str, value: float, **labels) -> None:
         key = (name, self._labels(labels))
-        total, count = self._summaries.get(key, (0.0, 0.0))
-        self._summaries[key] = (total + value, count + 1)
+        with self._lock:
+            total, count = self._summaries.get(key, (0.0, 0.0))
+            self._summaries[key] = (total + value, count + 1)
 
     def render(self) -> str:
+        with self._lock:
+            counter_items = list(self._counters.items())
+            summary_items = list(self._summaries.items())
         lines: list[str] = []
-        for (name, labels), value in sorted(self._counters.items()):
+        for (name, labels), value in sorted(counter_items):
             lines.append(f"{name}{_fmt(labels)} {value:g}")
-        for (name, labels), (total, count) in sorted(self._summaries.items()):
+        for (name, labels), (total, count) in sorted(summary_items):
             lines.append(f"{name}_sum{_fmt(labels)} {total:g}")
             lines.append(f"{name}_count{_fmt(labels)} {count:g}")
         return "\n".join(lines) + ("\n" if lines else "")
