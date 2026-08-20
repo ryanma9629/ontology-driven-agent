@@ -11,8 +11,37 @@ so the TUI can hand the trace sink to the conversation at mount time.
 
 from __future__ import annotations
 
+import os
+from collections.abc import MutableMapping
+
 from typing import Any, Callable, Optional
 
+
+def _configure_kitty_protocol(
+    environ: MutableMapping[str, str] | None = None,
+) -> None:
+    """Disable the kitty keyboard protocol on iTerm2.
+
+    iTerm2 mis-encodes IME-committed CJK when the "associated text" flag is on
+    (iTerm2 #12177): the CSI-u sequence it sends is malformed, so Textual fails
+    to parse it and re-issues the raw codepoint digits as literal text (e.g.
+    "你好" shows up as digits and spaces). Falling back to the legacy UTF-8
+    input path keeps the IME working. An explicit ``TEXTUAL_DISABLE_KITTY_KEY``
+    (set to anything) is always respected.
+    """
+    env = os.environ if environ is None else environ
+    if (
+        env.get("TERM_PROGRAM") == "iTerm.app"
+        and "TEXTUAL_DISABLE_KITTY_KEY" not in env
+    ):
+        env["TEXTUAL_DISABLE_KITTY_KEY"] = "1"
+
+
+# Must run before the first ``textual`` import below: Textual reads
+# ``TEXTUAL_DISABLE_KITTY_KEY`` once, at ``textual.constants`` import time.
+_configure_kitty_protocol()
+
+from rich.markup import escape
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Footer, Header, Input, Markdown, RichLog, Static
@@ -62,7 +91,7 @@ class OntodaTUI(App):
         yield Header(show_clock=True)
         with Horizontal():
             yield VerticalScroll(id="conversation")
-            yield RichLog(id="trace", markup=True, wrap=True)
+            yield RichLog(id="trace", markup=False, wrap=True)
         yield Static("", id="status")
         yield Input(placeholder="Ask about the ontology (Ctrl+C to quit)", id="input")
         yield Footer()
@@ -89,7 +118,7 @@ class OntodaTUI(App):
         event.input.value = ""
         self._input.disabled = True
         self._status.update("thinking…")
-        self._conversation_widget.mount(Static(f"[b]You:[/b] {question}", markup=True))
+        self._conversation_widget.mount(Static(f"[b]You:[/b] {escape(question)}", markup=True))
         self._conversation_widget.scroll_end(animate=False)
         self.run_worker(lambda: self._answer(question), thread=True)
 
