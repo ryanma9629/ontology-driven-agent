@@ -304,6 +304,13 @@ def _run_feedback(args: argparse.Namespace) -> int:
                 )
                 for attempt in (item.get("last_attempts") or [])[:3]:
                     print(f"      - {attempt.get('tool')}({attempt.get('arguments')})")
+        error_modes = feedback.error_report(engine, min_failures=1)
+        if error_modes:
+            print("\nDominant failure modes (tool x error_code):")
+            for row in error_modes:
+                print(
+                    f"  {row['failures']}x failed   {row['tool']}.{row['error_code']}"
+                )
         return 0
     finally:
         engine.dispose()

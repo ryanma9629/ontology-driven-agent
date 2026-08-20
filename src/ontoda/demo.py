@@ -88,6 +88,12 @@ SYSTEM_PROMPT = (
     "with [clarify] followed by a concise question, then stop. Your "
     "clarification will come back as a normal user message; then continue "
     "the task normally. Clarify at most twice per conversation.\n"
+    "8. When a tool call fails (ok: false), retry ONCE with corrected "
+    "arguments (fix the reported error_code — e.g. unknown_concept, "
+    "validation_error, query_too_expensive). If it still fails, switch "
+    "approach instead of repeating: simplify the query, drop filters, "
+    "change the concept, or use a read action. Never call the same failing "
+    "arguments twice in a row.\n"
     "Answer in the user's language using the T-Box names you found; never "
     "invent concepts that are not in the ontology."
 )

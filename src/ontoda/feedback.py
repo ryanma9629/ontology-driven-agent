@@ -166,3 +166,37 @@ def question_report(engine: sa.Engine, min_failures: int = 2) -> list[dict]:
         }
         for question, failures, successes, last_attempts in rows
     ]
+
+
+def error_report(engine: sa.Engine, min_failures: int = 1) -> list[dict]:
+    """Failed tool calls aggregated by (tool, error_code).
+
+    Reads the ``attempts`` JSONB of failed questions (each attempt carries
+    ``{tool, ok, error_code, ...}``); surfaces which failure modes dominate
+    so the model/T-Box can be improved (F2: failure self-healing).
+    """
+    ensure_table(engine)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa.text(
+                """
+                SELECT attempt->>'tool'            AS tool,
+                       attempt->>'error_code'      AS error_code,
+                       count(*)                    AS failures
+                FROM ontoda.question_feedback,
+                     jsonb_array_elements(attempts) AS attempt
+                WHERE NOT succeeded
+                  AND attempt->>'ok' = 'false'
+                  AND attempt->>'error_code' IS NOT NULL
+                  AND attempt->>'error_code' != ''
+                GROUP BY tool, error_code
+                HAVING count(*) >= :min
+                ORDER BY failures DESC, tool, error_code
+                """
+            ),
+            {"min": min_failures},
+        ).all()
+    return [
+        {"tool": tool, "error_code": error_code, "failures": failures}
+        for tool, error_code, failures in rows
+    ]

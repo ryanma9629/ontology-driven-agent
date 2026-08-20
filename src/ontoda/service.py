@@ -1001,6 +1001,12 @@ class OntodaService:
 
         return {"failed_questions": feedback.question_report(self._engine, min_failures=min_failures)}
 
+    def error_report(self, min_failures: int = 1) -> dict:
+        """Dominant failure modes (tool x error_code) from failed questions."""
+        from . import feedback
+
+        return {"error_modes": feedback.error_report(self._engine, min_failures=min_failures)}
+
     # -- domains --------------------------------------------------------
 
     def domains(self) -> dict:

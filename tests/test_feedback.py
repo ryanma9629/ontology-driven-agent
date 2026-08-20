@@ -90,3 +90,36 @@ def test_question_report_empty_without_failures(service, engine) -> None:
         conn.execute(sa.text("DELETE FROM ontoda.question_feedback WHERE tenant = 'acme'"))
     service.record_question("fine question", succeeded=True, attempts=[])
     assert service.question_feedback_report(min_failures=1)["failed_questions"] == []
+
+
+def test_error_report_aggregates_by_tool_and_code(service, engine) -> None:
+    """Failed-question attempts aggregate by (tool, error_code)."""
+    from ontoda.feedback import error_report, record_question
+
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text("DELETE FROM ontoda.question_feedback WHERE tenant = 'acme'")
+        )
+    record_question(
+        engine, tenant="acme", snapshot_hash="h",
+        question="q1", succeeded=False,
+        attempts=[{"tool": "query_ontology", "ok": False, "error_code": "unknown_concept"}],
+    )
+    record_question(
+        engine, tenant="acme", snapshot_hash="h",
+        question="q1", succeeded=False,
+        attempts=[{"tool": "query_ontology", "ok": False, "error_code": "unknown_concept"}],
+    )
+    record_question(
+        engine, tenant="acme", snapshot_hash="h",
+        question="q1", succeeded=False,
+        attempts=[{"tool": "query_ontology", "ok": False, "error_code": "query_too_expensive"}],
+    )
+    rows = error_report(engine, min_failures=2)
+    by_code = {(r["tool"], r["error_code"]): r["failures"] for r in rows}
+    assert by_code[("query_ontology", "unknown_concept")] == 2
+    assert ("query_ontology", "query_too_expensive") not in by_code  # below threshold
+
+    rows_any = error_report(engine, min_failures=1)
+    by_code_any = {(r["tool"], r["error_code"]): r["failures"] for r in rows_any}
+    assert by_code_any[("query_ontology", "query_too_expensive")] == 1

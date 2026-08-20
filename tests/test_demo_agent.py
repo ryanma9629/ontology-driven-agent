@@ -619,3 +619,54 @@ def test_parallel_tool_results_in_call_order(service) -> None:
     assert [m["tool_call_id"] for m in tool_msgs] == ["call_a", "call_b"]
     assert "exact_matches" in tool_msgs[0]["content"]  # recall result first
     assert '"items"' in tool_msgs[1]["content"]  # query result second
+
+
+def test_prompt_has_retry_rule() -> None:
+    """The failure self-healing rule is part of the agent prompt."""
+    from ontoda.demo import SYSTEM_PROMPT
+
+    assert "retry ONCE with corrected" in SYSTEM_PROMPT
+    assert "Never call the same failing" in SYSTEM_PROMPT
+
+
+def test_agent_retries_after_tool_failure(service) -> None:
+    """A failing tool call is followed by a corrected retry, then success."""
+    from ontoda.demo import Conversation
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_ontology",
+                            "arguments": {"query": {"select": "Nope", "limit": 1}},
+                        }
+                    ]
+                ),
+            )
+        if calls == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_ontology",
+                            "arguments": {"query": {"select": "Invoice", "limit": 1}},
+                        }
+                    ]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("ok, one invoice."))
+
+    conversation = Conversation(service, _chat_client(handler))
+    assert conversation.ask("how many invoices?") == "ok, one invoice."
+    # the first attempt failed (unknown concept), the second succeeded
+    assert conversation.last_attempts[0]["ok"] is False
+    assert conversation.last_attempts[0]["error_code"] == "unknown_concept"
+    assert conversation.last_attempts[1]["ok"] is True

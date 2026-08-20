@@ -43,6 +43,13 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Action dry-run preview: `invoke_action(dry_run=true)` runs SQL effects inside
   a rolled-back transaction (exact rowcount/preview rows, zero side effects)
   and returns the request an HTTP effect would send, without sending it — §10
+- Failure self-healing (F2): the demo agent retries a failed tool call once
+  with corrected arguments before switching approach (prompt rule), and
+  `ontoda feedback report` surfaces dominant failure modes aggregated by
+  (tool, error_code) — §13
+- ADR-0009: sessions, conversation history, and user memory are explicitly
+  outside the service boundary (agents manage their own context); the service
+  keeps only semantic-quality memory (feedback, failure modes, eval) — §3, §12
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:
