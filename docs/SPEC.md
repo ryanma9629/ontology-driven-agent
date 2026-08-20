@@ -23,7 +23,8 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Per-tool metrics (`GET /metrics`, Prometheus text) + structured JSON request logs — §13
 - OpenTelemetry traces (`ONTODA_OTEL_ENDPOINT`; tool/service/HTTP spans) — §13
 - Recall feedback loop (`POST /feedback/recall`, `ontoda feedback report` — thumbs-down → alias suggestions) — §13
-- Reference pull-based demo agent (`ontoda demo`, OpenAI-compatible chat) — §3, F1-B
+- Reference pull-based demo agent (`ontoda demo`, OpenAI-compatible chat) with a
+  Textual full-screen TUI for interactive TTY sessions — §3, F1-B
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:

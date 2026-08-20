@@ -356,12 +356,22 @@ def _run_demo(args: argparse.Namespace) -> int:
 
     from .demo import Conversation
 
-    conversation = Conversation(
-        service,
-        ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
-        trace=trace,
-        max_turns=max_turns,
-    )
+    def _make_conversation(trace_cb):
+        return Conversation(
+            service,
+            ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
+            trace=trace_cb,
+            max_turns=max_turns,
+        )
+
+    # Interactive TTY -> full Textual TUI; piped/non-interactive -> line loop.
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from .tui import OntodaTUI
+
+        OntodaTUI(_make_conversation, verbose_level=args.verbose).run()
+        return 0
+
+    conversation = _make_conversation(trace)
     print("Ask a question about the ontology ('quit' to exit; follow-ups keep context):")
     while True:
         try:
