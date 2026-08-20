@@ -10,7 +10,7 @@ import asyncio
 
 from textual.widgets import Markdown, RichLog, Static
 
-from ontoda.tui import OntodaTUI, _configure_kitty_protocol
+from ontoda.tui import OntodaTUI, _TraceRenderer, _configure_kitty_protocol
 
 
 class _FakeConversation:
@@ -21,6 +21,37 @@ class _FakeConversation:
     def ask(self, question: str) -> str:
         self.questions.append(question)
         return "# Answer\n\nThe answer is **42**."
+
+
+class _TracingConversation:
+    """Emits a couple of structured trace events while answering."""
+
+    def __init__(self, trace_cb):
+        self.trace_cb = trace_cb
+        self.questions = []
+
+    def ask(self, question: str) -> str:
+        self.questions.append(question)
+        self.trace_cb(
+            "recall",
+            {
+                "query": "albums",
+                "cards": [
+                    {"name": "Album", "score": 0.87, "description": "music album"}
+                ],
+            },
+        )
+        self.trace_cb(
+            "query",
+            {
+                "dsl": {"select": "InvoiceLine", "limit": 10},
+                "sql": "SELECT * FROM invoice_line LIMIT 11",
+                "rows": 10,
+                "truncated": True,
+                "items": [{"track.album.title": "Minha Historia", "total_sold": 27}],
+            },
+        )
+        return "# Answer"
 
 
 def test_submit_question_mounts_answer() -> None:
@@ -88,7 +119,7 @@ def test_kitty_protocol_untouched_on_other_terminals() -> None:
     assert "TEXTUAL_DISABLE_KITTY_KEY" not in env
 
 
-def test_verbose_enables_trace_sink() -> None:
+def test_verbose_enables_trace_renderer() -> None:
     made = {}
 
     def factory(trace_cb):
@@ -98,8 +129,42 @@ def test_verbose_enables_trace_sink() -> None:
     async def run() -> None:
         app = OntodaTUI(factory, verbose_level=2)
         async with app.run_test():
-            assert made["trace_cb"] is not None
+            assert isinstance(made["trace_cb"], _TraceRenderer)
             assert app.query_one("#trace", RichLog).display is True
+
+    asyncio.run(run())
+
+
+def test_trace_panel_renders_formatted_colored_events() -> None:
+    """Trace events appear as structured, colored entries (not raw JSON soup)."""
+    made = {}
+
+    def factory(trace_cb):
+        made["trace_cb"] = trace_cb
+        return _TracingConversation(trace_cb)
+
+    async def run() -> None:
+        app = OntodaTUI(factory, verbose_level=2)
+        async with app.run_test() as pilot:
+            input_widget = app.query_one("#input")
+            input_widget.value = "top albums?"
+            await pilot.press("enter")
+
+            trace = app.query_one("#trace", RichLog)
+            for _ in range(200):
+                if trace.lines:
+                    break
+                await asyncio.sleep(0.01)
+            text = "\n".join(str(s.text) for s in trace.lines)
+
+            # Summaries carry the tool name and colored metadata.
+            assert "recall_ontology" in text
+            assert "Album" in text
+            assert "query_ontology" in text
+            assert "SQL" in text
+            assert "truncated" in text
+            # JSON is pretty-printed (indented) instead of one-line soup.
+            assert '"total_sold": 27' in text
 
     asyncio.run(run())
 
