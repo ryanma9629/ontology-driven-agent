@@ -9,7 +9,12 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - T-Box loader/validator (`ontoda validate`) — §4
 - Query DSL + SQL rewrite + executor with pagination (`ontoda.query`) — §6, §9
 - Hybrid recall over pgvector (`ontoda.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
-- REST + MCP transports with the five tools and the §8 envelope — §7, §8
+- REST + MCP transports with ten tools and the §8 envelope — §7, §8
+- T-Box retrieval: `relate` (path search), `property_values` (value domains),
+  `sample` (instance peek), `plan_query` (grounded query authoring),
+  `verify` (claim verification), `query_ontology.digest` (result summary) — §7
+- Query DSL: aggregation (`group_by`/`aggregate`/`having`), `top_n` per group,
+  `distinct`, `median`, 1:N/M:N N+1 traverse — §6
 - Multi-tenancy with API-key auth (`ONTODA_TENANTS`) — §12
 - Action audit (writes mandatory, failures recorded via savepoints), approval flow (`ontoda approvals`), idempotency keys — §10, §13, ADR-0006
 - Snapshot registry + GC (`ontoda index`, `ontoda snapshots`) — §11, ADR-0005
@@ -24,7 +29,8 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 Deviations from this document, as implemented:
 
 - **`internal_error` error code added** — the §8 list gains one code for unexpected failures; `db_error` is reserved for database-originated errors and is always sanitized.
-- **Inline `traverse` only for 1:1/N:1 links** — 1:N/M:N traversal would multiply rows and break LIMIT semantics; query the target type separately instead.
+- **Inline `traverse` only for 1:1/N:1 links**; 1:N/M:N traversal is executed
+  as a follow-up (N+1) query and returned as a list under the link name.
 - **Filtering by the instance key is always allowed** even when the key is not a declared property.
 - **Exact-match vocabulary is `name` + `aliases` only** — property/link/action names participate semantically, never as exact hits (prevents a query word that coincides with a link name from hijacking the top slot).
 - **`ontology_domains` is always on** in v1 (the opt-in flag is not yet implemented).

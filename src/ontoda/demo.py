@@ -94,6 +94,8 @@ TOOL_SPECS: list[dict] = [
                     "query": {"type": "string", "description": "What you are looking for."},
                     "top_k": {"type": "integer", "default": 8},
                     "domain": {"type": "string", "description": "Optional domain filter."},
+                    "threshold": {"type": "number", "description": "Semantic similarity threshold (default 0.4)."},
+                    "token_budget": {"type": "integer", "description": "Result token budget (default 2000)."},
                 },
                 "required": ["query"],
             },

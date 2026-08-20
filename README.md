@@ -2,6 +2,36 @@
 
 Ontology-driven agent service. Spec and decisions live in [`docs/SPEC.md`](docs/SPEC.md) and [`docs/adr/`](docs/adr/); the domain glossary is in [`CONTEXT.md`](CONTEXT.md).
 
+## Quick start
+
+```bash
+# 1. Run the agent demo against the Chinook test data (local Postgres on :55433)
+uv run ontoda demo --tbox examples/chinook.yaml \
+  --dsn "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook" -v
+
+# 2. Or run the REST API + MCP server
+uv run ontoda serve --tbox examples/chinook.yaml --dsn <same> --api-key dev
+uv run ontoda mcp   --tbox examples/chinook.yaml --dsn <same>
+
+# 3. Or containerize (A-Box Postgres stays external — see compose.yaml)
+docker compose up
+```
+
+## The agent tools (10)
+
+| Tool | What it does |
+|---|---|
+| `recall_ontology` | discover relevant concepts (exact + semantic) |
+| `expand` | full definition (properties, links, incoming links, row count) |
+| `relate` | shortest link chains between two concepts |
+| `property_values` | distinct values of a property (with counts) |
+| `sample` | a few real instances (data shape peek) |
+| `plan_query` | compile an intent into validated candidate DSLs |
+| `query_ontology` | fetch data (filters, aggregation, top-N, traverse; optional digest) |
+| `verify` | re-run a query and check asserted claims |
+| `invoke_action` | run a permissioned operation (approval-gated writes) |
+| `ontology_domains` | domain index |
+
 ## Status
 
 - `docs/SPEC.md` — product spec (accepted; §0 tracks implementation status and deviations)

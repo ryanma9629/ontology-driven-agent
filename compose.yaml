@@ -1,0 +1,14 @@
+# Ontoda — the ontology service. The A-Box PostgreSQL is external (the
+# customer's database); this compose only runs the service. Point
+# ONTODA_DSN at a reachable PostgreSQL (e.g. host.docker.internal on macOS).
+services:
+  ontoda:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      ONTODA_TBOX: examples/chinook.yaml
+      ONTODA_DSN: postgresql+psycopg://postgres:ontoda@host.docker.internal:55433/chinook
+      ONTODA_API_KEY: dev
+      ONTODA_EMBEDDING_PROVIDER: hash
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
