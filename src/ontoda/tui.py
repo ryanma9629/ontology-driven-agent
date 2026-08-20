@@ -281,17 +281,19 @@ class OntodaTUI(App):
         self,
         conversation_factory: Callable[[Optional[Callable[[str, dict], None]]], Any],
         verbose_level: int = 0,
+        trace_max_lines: int = 2000,
     ) -> None:
         super().__init__()
         self._factory = conversation_factory
         self._verbose_level = verbose_level
+        self._trace_max_lines = trace_max_lines
         self._conversation: Any = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with Horizontal():
             yield VerticalScroll(id="conversation")
-            yield RichLog(id="trace", markup=False, wrap=True, max_lines=2000)
+            yield RichLog(id="trace", markup=False, wrap=True, max_lines=self._trace_max_lines)
         yield Static("", id="status")
         yield Input(placeholder="Ask about the ontology (Ctrl+C to quit)", id="input")
         yield Footer()

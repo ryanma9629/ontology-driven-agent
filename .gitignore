@@ -12,3 +12,6 @@ wheels/
 # local secrets — never commit
 .env
 
+
+# local configuration — never commit
+ontoda.config.yaml

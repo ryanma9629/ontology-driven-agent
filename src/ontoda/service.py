@@ -21,6 +21,7 @@ from .query.dsl import Query
 from .query.executor import QueryExecutor
 from .query.rewrite import build_query
 from .recall import HashEmbedder, RecallIndex, tbox_hash
+from .config import DEFAULT_CONFIG, OntodaConfig
 from .recall.embed import Embedder
 from .query.rewrite import _JSONPATH_RE, _SIMPLE_IDENT_RE
 from .tbox.loader import load_tbox
@@ -39,14 +40,24 @@ class OntodaService:
         tenant: str = "default",
         http_client: Optional[httpx.Client] = None,
         http_secrets: Optional[dict] = None,
+        config: Optional[OntodaConfig] = None,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
         self.allow_write_actions = allow_write_actions
         self._tenant = tenant
         self._engine = engine
+        self._config = config or DEFAULT_CONFIG
+        rc = self._config.recall
         self._executor = QueryExecutor(engine)
-        self._recall = RecallIndex(engine, embedder or HashEmbedder())
+        self._recall = RecallIndex(
+            engine,
+            embedder or HashEmbedder(dimension=rc.hash_dimension, n_gram=rc.hash_n_gram),
+            threshold=rc.threshold,
+            token_budget=rc.token_budget,
+            hard_cap=rc.hard_cap,
+            top_k=rc.top_k,
+        )
         self._indexed = False
         self._action_tables_ready = False
         self._listener: Optional[Callable[[str, dict], None]] = None
@@ -367,7 +378,9 @@ class OntodaService:
 
     # -- sample --------------------------------------------------------
 
-    def sample(self, concept: str, limit: int = 5) -> dict:
+    def sample(self, concept: str, limit: Optional[int] = None) -> dict:
+        if limit is None:
+            limit = self._config.service.sample_limit
         """A few real instances of a concept (default projection), for a
         low-token peek at the data shape and values (SPEC §7: ``sample``).
         """
@@ -386,7 +399,9 @@ class OntodaService:
 
     # -- property_values & expand --------------------------------------
 
-    def property_values(self, concept: str, property: Optional[str] = None, limit: int = 50) -> dict:
+    def property_values(self, concept: str, property: Optional[str] = None, limit: Optional[int] = None) -> dict:
+        if limit is None:
+            limit = self._config.service.property_values_limit
         """Distinct values of a property (with counts), or of all scalar
         properties when *property* is omitted (SPEC §7: ``property_values``).
         """
@@ -461,7 +476,11 @@ class OntodaService:
     def relate(self, concept_a: str, concept_b: str) -> dict:
         from .relate import relate_paths, summarize
 
-        paths = relate_paths(self.tbox, concept_a, concept_b)
+        rc = self._config.relate
+        paths = relate_paths(
+            self.tbox, concept_a, concept_b,
+            max_depth=rc.max_path_depth, max_paths=rc.max_paths,
+        )
         counts: dict[str, Any] = {}
         for path in paths:
             for hop in path:
@@ -525,7 +544,11 @@ class OntodaService:
         from .digest import build_digest
 
         parsed = Query.model_validate(query)
-        compiled = build_query(self.tbox, parsed, include_refs=include_refs)
+        qc = self._config.query
+        compiled = build_query(
+            self.tbox, parsed, include_refs=include_refs,
+            max_depth=qc.max_depth, max_rows=qc.max_rows,
+        )
         result = self._executor.execute(compiled, cursor=cursor)
         from .metrics import get_metrics
         from .tracing import get_tracer
@@ -574,7 +597,11 @@ class OntodaService:
                 else:
                     response["ref"] = ref
             if digest:
-                response["digest"] = build_digest(result.items, result.truncated)
+                dc = self._config.digest
+                response["digest"] = build_digest(
+                    result.items, result.truncated,
+                    max_distinct=dc.max_distinct, max_values=dc.max_values,
+                )
             return response
 
     # -- actions --------------------------------------------------------
@@ -974,7 +1001,9 @@ class OntodaService:
         )
         return {"feedback_id": feedback_id}
 
-    def feedback_report(self, min_downvotes: int = 1) -> dict:
+    def feedback_report(self, min_downvotes: Optional[int] = None) -> dict:
+        if min_downvotes is None:
+            min_downvotes = self._config.service.feedback_min_downvotes
         from . import feedback
 
         return {
@@ -996,12 +1025,16 @@ class OntodaService:
         )
         return {"feedback_id": feedback_id}
 
-    def question_feedback_report(self, min_failures: int = 2) -> dict:
+    def question_feedback_report(self, min_failures: Optional[int] = None) -> dict:
+        if min_failures is None:
+            min_failures = self._config.service.question_min_failures
         from . import feedback
 
         return {"failed_questions": feedback.question_report(self._engine, min_failures=min_failures)}
 
-    def error_report(self, min_failures: int = 1) -> dict:
+    def error_report(self, min_failures: Optional[int] = None) -> dict:
+        if min_failures is None:
+            min_failures = self._config.service.error_min_failures
         """Dominant failure modes (tool x error_code) from failed questions."""
         from . import feedback
 

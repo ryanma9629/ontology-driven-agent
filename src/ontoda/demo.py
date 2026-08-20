@@ -19,6 +19,7 @@ import httpx
 
 from .errors import OntodaError
 from .query.dsl import Query
+from .config import DEFAULT_CONFIG, AgentConfig
 from .service import OntodaService
 from pydantic import ValidationError
 
@@ -526,6 +527,7 @@ def _complete_turn(
     trace: Optional[Callable[[str, dict], None]] = None,
     outcome: Optional[dict] = None,
     attempts: Optional[list] = None,
+    max_parallel_tools: int = _MAX_PARALLEL_TOOLS,
 ) -> str:
     """Run the tool loop over *messages* until the model answers directly.
 
@@ -610,7 +612,7 @@ def _complete_turn(
             ]
         else:
             with concurrent.futures.ThreadPoolExecutor(
-                max_workers=min(len(parsed), _MAX_PARALLEL_TOOLS)
+                max_workers=min(len(parsed), max_parallel_tools)
             ) as pool:
                 future_map = {
                     pool.submit(_run_tool, service, name, args): (call_id, name, args)
@@ -671,13 +673,16 @@ class DemoAgent:
         self,
         service: OntodaService,
         chat: ChatClient,
-        max_turns: int = 8,
+        max_turns: Optional[int] = None,
         system_prompt: str = SYSTEM_PROMPT,
         trace: Optional[Callable[[str, dict], None]] = None,
+        agent_config: Optional[AgentConfig] = None,
     ) -> None:
+        agent_config = agent_config or DEFAULT_CONFIG.agent
         self._service = service
         self._chat = chat
-        self._max_turns = max_turns
+        self._max_turns = max_turns if max_turns is not None else agent_config.max_turns
+        self._max_parallel_tools = agent_config.max_parallel_tools
         self._system_prompt = system_prompt
         self._trace = trace
         self.last_outcome: str = ""
@@ -697,6 +702,7 @@ class DemoAgent:
         answer = _complete_turn(
             self._service, self._chat, messages, self._max_turns, self._trace,
             outcome=outcome, attempts=attempts,
+            max_parallel_tools=self._max_parallel_tools,
         )
         self.last_outcome = outcome.get("kind", "unknown")
         self.last_attempts = attempts
@@ -723,13 +729,17 @@ class Conversation:
         self,
         service: OntodaService,
         chat: ChatClient,
-        max_turns: int = 8,
+        max_turns: Optional[int] = None,
         system_prompt: str = SYSTEM_PROMPT,
         trace: Optional[Callable[[str, dict], None]] = None,
+        agent_config: Optional[AgentConfig] = None,
     ) -> None:
+        agent_config = agent_config or DEFAULT_CONFIG.agent
         self._service = service
         self._chat = chat
-        self._max_turns = max_turns
+        self._max_turns = max_turns if max_turns is not None else agent_config.max_turns
+        self._max_parallel_tools = agent_config.max_parallel_tools
+        self._max_clarifications = agent_config.max_clarifications
         self._messages: list[dict] = [{"role": "system", "content": system_prompt}]
         self._trace = trace
         self.last_outcome: str = ""
@@ -747,11 +757,12 @@ class Conversation:
         answer = _complete_turn(
             self._service, self._chat, self._messages, self._max_turns, self._trace,
             outcome=outcome, attempts=attempts,
+            max_parallel_tools=self._max_parallel_tools,
         )
         kind = outcome.get("kind", "unknown")
         if kind == "clarify":
             self._clarify_count += 1
-            if self._clarify_count > 2:
+            if self._clarify_count > self._max_clarifications:
                 kind = "answer"  # capped: [clarify] output becomes the answer
             self._messages.append({"role": "assistant", "content": f"[clarify] {answer}"})
         else:

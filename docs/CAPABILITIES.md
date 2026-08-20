@@ -156,6 +156,7 @@ Chinook 示例 T-Box：10 个对象类型、46 个属性、19 条链接、10 个
 | MCP | FastMCP（`mcp<2`，1.29） |
 | 校验 | pydantic v2 |
 | TUI | Textual 8.2.8 + Rich（Syntax 高亮、彩色日志） |
+| 配置 | pydantic 模型 + `ontoda.config.yaml`（引擎/服务/agent/TUI 全参数化），`ONTODA_<SECTION>_<KEY>` env 覆盖 |
 | 嵌入/聊天 | OpenAI 兼容 HTTP 客户端（httpx） |
 | 可观测性 | Prometheus（指标）、OpenTelemetry OTLP/HTTP（链路） |
 | 测试 | pytest（300 项） |

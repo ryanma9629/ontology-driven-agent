@@ -15,7 +15,12 @@ MAX_DISTINCT = 50  # only "category-like" columns get a distribution
 MAX_VALUES = 20  # per-column value cap, top by count
 
 
-def build_digest(items: list[dict], truncated: bool) -> dict[str, Any]:
+def build_digest(
+    items: list[dict],
+    truncated: bool,
+    max_distinct: int = MAX_DISTINCT,
+    max_values: int = MAX_VALUES,
+) -> dict[str, Any]:
     """Return ``{shape, preview, distributions}`` for a result page."""
     if not items:
         return {
@@ -31,10 +36,10 @@ def build_digest(items: list[dict], truncated: bool) -> dict[str, Any]:
         if any(isinstance(v, (dict, list)) for v in values):
             continue  # nested (traverse) values are not distributed
         counts = Counter(values)
-        if 0 < len(counts) <= MAX_DISTINCT and len(counts) < len(items):
+        if 0 < len(counts) <= max_distinct and len(counts) < len(items):
             distributions[key] = [
                 {"value": value, "count": count}
-                for value, count in counts.most_common(MAX_VALUES)
+                for value, count in counts.most_common(max_values)
             ]
 
     return {

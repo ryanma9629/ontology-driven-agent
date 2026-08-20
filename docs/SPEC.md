@@ -50,6 +50,9 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - ADR-0009: sessions, conversation history, and user memory are explicitly
   outside the service boundary (agents manage their own context); the service
   keeps only semantic-quality memory (feedback, failure modes, eval) — §3, §12
+- Central configuration: `ontoda.config.yaml` (+ `ONTODA_<SECTION>_<KEY>` env
+  overrides) parameterizes the engine (recall/query/relate/digest), service
+  limits, agent loop, and TUI; code defaults unchanged — §9, §11
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:

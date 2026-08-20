@@ -82,7 +82,12 @@ class CompiledQuery:
 
 
 class _Builder:
-    def __init__(self, tbox: TBox) -> None:
+    def __init__(
+        self,
+        tbox: TBox,
+        max_depth: int = MAX_DEPTH,
+        max_rows: int = MAX_ROWS,
+    ) -> None:
         self.tbox = tbox
         self.nodes: dict[tuple[str, ...], tuple[str, ObjectType, sa.FromClause]] = {}
         self.joins: list[tuple[sa.FromClause, Any]] = []
@@ -92,6 +97,8 @@ class _Builder:
         self.traverse_plans: list[TraversePlan] = []
         self.key_path: Optional[str] = None
         self._table_uses: dict[str, int] = {}
+        self._max_depth = max_depth
+        self._max_rows = max_rows
 
     # -- tables ---------------------------------------------------------
 
@@ -131,10 +138,10 @@ class _Builder:
             return self.nodes[chain]
         parent_name, parent_ot, parent_table = self.node(chain[:-1])
         link_name = chain[-1]
-        if len(chain) > MAX_DEPTH:
+        if len(chain) > self._max_depth:
             raise QueryError(
                 "query_too_expensive",
-                f"link chain {'.'.join(chain)!r} exceeds the maximum depth of {MAX_DEPTH}",
+                f"link chain {'.'.join(chain)!r} exceeds the maximum depth of {self._max_depth}",
             )
         link = parent_ot.links.get(link_name)
         if link is None:
@@ -350,18 +357,18 @@ class _Builder:
             expr, atype = next((e, t) for (e, a, t) in agg if a == key)
             having.append(self.value_condition(expr, atype, key, cond))
 
-        if len(self.nodes) - 1 > MAX_DEPTH:
+        if len(self.nodes) - 1 > self._max_depth:
             raise QueryError(
                 "query_too_expensive",
-                f"query uses {len(self.nodes) - 1} joins, exceeding the limit of {MAX_DEPTH}",
+                f"query uses {len(self.nodes) - 1} joins, exceeding the limit of {self._max_depth}",
             )
 
         columns = group + agg
         output = [
             OutputColumn(path, ptype) for _, path, ptype in group
         ] + [OutputColumn(alias, atype) for _, alias, atype in agg]
-        effective_limit = min(query.limit, MAX_ROWS)
-        truncated = query.limit > MAX_ROWS
+        effective_limit = min(query.limit, self._max_rows)
+        truncated = query.limit > self._max_rows
 
         if query.top_n is not None:
             return self._finish_top_n(
@@ -584,8 +591,8 @@ class _Builder:
         for order in order_by:
             stmt = stmt.order_by(order)
 
-        effective_limit = min(query.limit, MAX_ROWS)
-        truncated = query.limit > MAX_ROWS
+        effective_limit = min(query.limit, self._max_rows)
+        truncated = query.limit > self._max_rows
         stmt = stmt.limit(effective_limit).offset(query.offset)
         return CompiledQuery(
             stmt,
@@ -599,13 +606,19 @@ class _Builder:
         )
 
 
-def build_query(tbox: TBox, query: Query, include_refs: bool = False) -> CompiledQuery:
+def build_query(
+    tbox: TBox,
+    query: Query,
+    include_refs: bool = False,
+    max_depth: int = MAX_DEPTH,
+    max_rows: int = MAX_ROWS,
+) -> CompiledQuery:
     """Compile a DSL query into a CompiledQuery (SQL + output column map)."""
     base_ot = tbox.object_types.get(query.select)
     if base_ot is None:
         raise QueryError("unknown_concept", f"unknown object type {query.select!r}")
 
-    builder = _Builder(tbox)
+    builder = _Builder(tbox, max_depth=max_depth, max_rows=max_rows)
     builder.nodes[()] = (query.select, base_ot, builder.table_for(base_ot.source))
 
     for path, cond in query.where.items():
@@ -617,10 +630,10 @@ def build_query(tbox: TBox, query: Query, include_refs: bool = False) -> Compile
     builder.add_projection(query)
 
     joins = len(builder.nodes) - 1
-    if joins > MAX_DEPTH:
+    if joins > max_depth:
         raise QueryError(
             "query_too_expensive",
-            f"query uses {joins} joins, exceeding the limit of {MAX_DEPTH}",
+            f"query uses {joins} joins, exceeding the limit of {max_depth}",
         )
 
     if include_refs:

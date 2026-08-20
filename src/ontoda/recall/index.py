@@ -69,12 +69,20 @@ class RecallIndex:
         embedder: Embedder,
         schema: str = "ontoda",
         table: str = "recall_index",
+        threshold: float = DEFAULT_THRESHOLD,
+        token_budget: int = DEFAULT_TOKEN_BUDGET,
+        hard_cap: int = HARD_CAP,
+        top_k: int = DEFAULT_TOP_K,
     ) -> None:
         self._engine = engine
         self._embedder = embedder
         self._schema = schema
         self._table = table
         self._qualified = f"{schema}.{table}"
+        self._threshold = threshold
+        self._token_budget = token_budget
+        self._hard_cap = hard_cap
+        self._default_top_k = top_k
 
     # -- schema ---------------------------------------------------------
 
@@ -167,11 +175,14 @@ class RecallIndex:
         tbox: TBox,
         snapshot_hash: str,
         query: str,
-        top_k: int = DEFAULT_TOP_K,
+        top_k: Optional[int] = None,
         domain: Optional[str] = None,
-        threshold: float = DEFAULT_THRESHOLD,
-        token_budget: int = DEFAULT_TOKEN_BUDGET,
+        threshold: Optional[float] = None,
+        token_budget: Optional[int] = None,
     ) -> RecallResult:
+        top_k = self._default_top_k if top_k is None else top_k
+        threshold = self._threshold if threshold is None else threshold
+        token_budget = self._token_budget if token_budget is None else token_budget
         query = query.strip()
         if not query:
             raise RecallError("validation_error", "query must not be empty")
@@ -181,7 +192,7 @@ class RecallIndex:
             raise RecallError("validation_error", "threshold must be between 0 and 1")
         if token_budget < 1:
             raise RecallError("validation_error", "token_budget must be >= 1")
-        top_k = min(top_k, HARD_CAP)
+        top_k = min(top_k, self._hard_cap)
 
         self.ensure_schema()
         with self._engine.connect() as conn:

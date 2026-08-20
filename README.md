@@ -67,6 +67,25 @@ ontoda feedback report [--dsn] [--min-downvotes]
 ontoda demo [--tbox] [--dsn] [--question "..."] [--chat-model ...] [-v|-vv|-vvv]   # reference agent (TUI when interactive, line REPL when piped)
 ```
 
+## Configuration
+
+Engine, service, agent, and TUI parameters are centralized in a YAML file
+(see [`ontoda.config.yaml.example`](ontoda.config.yaml.example)). Precedence:
+**env vars > config file > code defaults**. The active file is
+`./ontoda.config.yaml` by default (`--config <path>` or `ONTODA_CONFIG` to
+override); env overrides use `ONTODA_<SECTION>_<KEY>` (e.g.
+`ONTODA_RECALL_THRESHOLD`, `ONTODA_QUERY_MAX_DEPTH`, `ONTODA_AGENT_MAX_TURNS`).
+
+```bash
+cp ontoda.config.yaml.example ontoda.config.yaml   # then edit
+ONTODA_RECALL_THRESHOLD=0.6 uv run ontoda demo      # per-run override
+```
+
+Sections: `engine` (statement timeout), `recall` (threshold/token budget/top-k/
+cap/hash embedder), `query` (depth/row cap), `relate`, `digest`, `service`
+(sample/values limits, feedback thresholds), `agent` (turns/parallelism/
+clarifications/chat timeout), `tui` (trace line cap).
+
 ## Embedding configuration
 
 The recall embedder is pluggable (SPEC §11). Default: an OpenAI-compatible

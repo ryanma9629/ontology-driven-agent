@@ -44,13 +44,18 @@ def _run_validate(path: str, as_json: bool) -> int:
 
 def _add_service_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "--config",
+        default=None,
+        help="path to the ontoda.config.yaml (env ONTODA_CONFIG; default: ./ontoda.config.yaml)",
+    )
+    parser.add_argument(
         "--tbox",
-        default=os.environ.get("ONTODA_TBOX", "ontoda.yaml"),
+        default=None,
         help="path to the T-Box YAML (env ONTODA_TBOX; default: ontoda.yaml)",
     )
     parser.add_argument(
         "--dsn",
-        default=os.environ.get("ONTODA_DSN"),
+        default=None,
         help="SQLAlchemy DSN for the tenant PostgreSQL (env ONTODA_DSN; required)",
     )
     parser.add_argument(
@@ -81,15 +86,35 @@ def _add_service_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _load_config(args: argparse.Namespace):
+    """Load the central config once per command and cache it on args."""
+    from .config import load_config
+
+    if getattr(args, "_config_obj", None) is None:
+        args._config_obj = load_config(args.config)
+    return args._config_obj
+
+
 def _require_dsn(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    if not args.dsn:
-        parser.error("--dsn is required (or set ONTODA_DSN)")
+    config = _load_config(args)
+    if not (args.dsn or config.dsn or os.environ.get("ONTODA_DSN")):
+        parser.error("--dsn is required (or set ONTODA_DSN / config dsn)")
 
 
 def _make_service(args: argparse.Namespace):
     from .recall.factory import embedder_from_env
     from .service import OntodaService
 
+    config = _load_config(args)
+    tbox = (
+        args.tbox
+        or config.tbox
+        or os.environ.get("ONTODA_TBOX")
+        or "ontoda.yaml"
+    )
+    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    if not dsn:
+        raise SystemExit("error: --dsn is required (or set ONTODA_DSN / config dsn)")
     embedder = embedder_from_env(
         provider=args.embedding_provider,
         model=args.embedding_model,
@@ -97,10 +122,11 @@ def _make_service(args: argparse.Namespace):
         api_key=args.embedding_api_key,
     )
     return OntodaService.from_config(
-        args.tbox,
-        args.dsn,
+        tbox,
+        dsn,
         allow_write_actions=args.allow_write_actions,
         embedder=embedder,
+        statement_timeout_ms=config.engine.statement_timeout_ms,
     )
 
 
@@ -150,11 +176,15 @@ def _run_drift_check(args: argparse.Namespace) -> int:
     _require_dsn(args, _DRIFT_PARSER)
     import sqlalchemy as sa
 
+    from .config import load_config
     from .drift import check_mapping
     from .tbox.loader import load_tbox
 
-    tbox = load_tbox(args.tbox)
-    engine = sa.create_engine(args.dsn)
+    config = load_config(args.config)
+    tbox_path = args.tbox or config.tbox or os.environ.get("ONTODA_TBOX") or "ontoda.yaml"
+    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    tbox = load_tbox(tbox_path)
+    engine = sa.create_engine(dsn)
     try:
         issues = check_mapping(engine, tbox)
     finally:
@@ -176,8 +206,11 @@ def _run_approvals(args: argparse.Namespace) -> int:
     import sqlalchemy as sa
 
     from . import actions
+    from .config import load_config
 
-    engine = sa.create_engine(args.dsn)
+    config = load_config(args.config)
+    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    engine = sa.create_engine(dsn)
     try:
         if args.approval_cmd == "list":
             for item in actions.list_approvals(engine, status=args.status):
@@ -214,9 +247,12 @@ def _run_snapshots(args: argparse.Namespace) -> int:
     _require_dsn(args, _SNAPSHOTS_PARSER)
     import sqlalchemy as sa
 
+    from .config import load_config
     from .snapshots import gc_snapshots, list_snapshots
 
-    engine = sa.create_engine(args.dsn)
+    config = load_config(args.config)
+    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    engine = sa.create_engine(dsn)
     try:
         if args.snapshot_cmd == "list":
             snapshots = list_snapshots(engine)
@@ -280,9 +316,12 @@ def _run_feedback(args: argparse.Namespace) -> int:
 
     from . import feedback
 
-    engine = sa.create_engine(args.dsn)
+    config = _load_config(args)
+    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    engine = sa.create_engine(dsn)
     try:
-        rows = feedback.report(engine, min_downvotes=args.min_downvotes)
+        min_downvotes = args.min_downvotes or config.service.feedback_min_downvotes
+        rows = feedback.report(engine, min_downvotes=min_downvotes)
         if not rows:
             print("(no thumbs-down feedback to suggest aliases for)")
             return 0
@@ -334,9 +373,14 @@ def _run_demo(args: argparse.Namespace) -> int:
     if not chat_key:
         print("\u2717 ONTODA_CHAT_API_KEY (or ONTODA_EMBEDDING_API_KEY) is not set", file=sys.stderr)
         return 1
-    chat_timeout = args.chat_timeout or float(os.environ.get("ONTODA_CHAT_TIMEOUT", "300"))
+    config = _load_config(args)
+    chat_timeout = args.chat_timeout or float(
+        os.environ.get("ONTODA_CHAT_TIMEOUT") or config.agent.chat_timeout
+    )
 
-    max_turns = args.max_turns or int(os.environ.get("ONTODA_MAX_TURNS", "16"))
+    max_turns = args.max_turns or int(
+        os.environ.get("ONTODA_MAX_TURNS") or config.agent.max_turns
+    )
 
     service = _make_service(args)
     trace = None
@@ -375,13 +419,18 @@ def _run_demo(args: argparse.Namespace) -> int:
             ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
             trace=trace_cb,
             max_turns=max_turns,
+            agent_config=config.agent,
         )
 
     # Interactive TTY -> full Textual TUI; piped/non-interactive -> line loop.
     if sys.stdin.isatty() and sys.stdout.isatty():
         from .tui import OntodaTUI
 
-        OntodaTUI(_make_conversation, verbose_level=args.verbose).run()
+        OntodaTUI(
+            _make_conversation,
+            verbose_level=args.verbose,
+            trace_max_lines=config.tui.trace_max_lines,
+        ).run()
         return 0
 
     conversation = _make_conversation(trace)
