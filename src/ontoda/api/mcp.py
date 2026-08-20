@@ -32,10 +32,10 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
     @guard
     def recall_ontology(
         query: str,
-        top_k: int = 8,
+        top_k: Optional[int] = None,
         domain: Optional[str] = None,
-        threshold: float = 0.4,
-        token_budget: int = 2000,
+        threshold: Optional[float] = None,
+        token_budget: Optional[int] = None,
     ) -> dict:
         """Discover relevant T-Box concepts (exact + semantic, hybrid)."""
         return service.recall(

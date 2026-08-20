@@ -451,10 +451,6 @@ WIND_DOWN_PROMPT = (
     "explicitly instead of guessing."
 )
 
-# Cap on concurrently executed tool calls in one round (parallel calls in
-# one message round are independent by construction, but stay bounded).
-_MAX_PARALLEL_TOOLS = 4
-
 
 def _last_query_items(messages: list[dict]) -> list[dict]:
     """The items of the most recent successful query_ontology result.
@@ -527,7 +523,7 @@ def _complete_turn(
     trace: Optional[Callable[[str, dict], None]] = None,
     outcome: Optional[dict] = None,
     attempts: Optional[list] = None,
-    max_parallel_tools: int = _MAX_PARALLEL_TOOLS,
+    max_parallel_tools: Optional[int] = None,
 ) -> str:
     """Run the tool loop over *messages* until the model answers directly.
 
@@ -536,6 +532,9 @@ def _complete_turn(
     ``outcome``/``attempts`` (when given) receive the turn's result kind and
     the tool-call trace, for feedback recording.
     """
+    if max_parallel_tools is None:
+        max_parallel_tools = DEFAULT_CONFIG.agent.max_parallel_tools
+
     for turn in range(max_turns):
         if trace is not None:
             trace(

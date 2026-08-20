@@ -33,7 +33,14 @@ class HashEmbedder:
     always produces an identical vector (stable across processes).
     """
 
-    def __init__(self, dimension: int = 128, n_gram: int = 3) -> None:
+    def __init__(self, dimension: Optional[int] = None, n_gram: Optional[int] = None) -> None:
+        from ..config import DEFAULT_CONFIG
+
+        rc = DEFAULT_CONFIG.recall
+        if dimension is None:
+            dimension = rc.hash_dimension
+        if n_gram is None:
+            n_gram = rc.hash_n_gram
         if dimension <= 0:
             raise ValueError("dimension must be positive")
         if n_gram <= 0:

@@ -32,9 +32,6 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _JSONPATH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*)$")
 
-MAX_DEPTH = 4
-MAX_ROWS = 100
-
 _NUMERIC_TYPES = {"int", "float", "decimal"}
 
 
@@ -85,9 +82,12 @@ class _Builder:
     def __init__(
         self,
         tbox: TBox,
-        max_depth: int = MAX_DEPTH,
-        max_rows: int = MAX_ROWS,
+        max_depth: Optional[int] = None,
+        max_rows: Optional[int] = None,
     ) -> None:
+        from ..config import DEFAULT_CONFIG
+
+        qc = DEFAULT_CONFIG.query
         self.tbox = tbox
         self.nodes: dict[tuple[str, ...], tuple[str, ObjectType, sa.FromClause]] = {}
         self.joins: list[tuple[sa.FromClause, Any]] = []
@@ -97,8 +97,8 @@ class _Builder:
         self.traverse_plans: list[TraversePlan] = []
         self.key_path: Optional[str] = None
         self._table_uses: dict[str, int] = {}
-        self._max_depth = max_depth
-        self._max_rows = max_rows
+        self._max_depth = qc.max_depth if max_depth is None else max_depth
+        self._max_rows = qc.max_rows if max_rows is None else max_rows
 
     # -- tables ---------------------------------------------------------
 
@@ -610,8 +610,8 @@ def build_query(
     tbox: TBox,
     query: Query,
     include_refs: bool = False,
-    max_depth: int = MAX_DEPTH,
-    max_rows: int = MAX_ROWS,
+    max_depth: Optional[int] = None,
+    max_rows: Optional[int] = None,
 ) -> CompiledQuery:
     """Compile a DSL query into a CompiledQuery (SQL + output column map)."""
     base_ot = tbox.object_types.get(query.select)
@@ -620,6 +620,11 @@ def build_query(
 
     builder = _Builder(tbox, max_depth=max_depth, max_rows=max_rows)
     builder.nodes[()] = (query.select, base_ot, builder.table_for(base_ot.source))
+
+    if max_depth is None:
+        from ..config import DEFAULT_CONFIG
+
+        max_depth = DEFAULT_CONFIG.query.max_depth
 
     for path, cond in query.where.items():
         builder.where.append(builder.filter_condition(path, cond))

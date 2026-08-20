@@ -80,7 +80,7 @@ class OntodaService:
         dsn: str,
         allow_write_actions: bool = False,
         embedder: Optional[Embedder] = None,
-        statement_timeout_ms: int = 5000,
+        statement_timeout_ms: Optional[int] = None,
         tenant: str = "default",
         http_secrets: Optional[dict] = None,
     ) -> "OntodaService":
@@ -92,6 +92,8 @@ class OntodaService:
         """
         from .recall.factory import embedder_from_env
 
+        if statement_timeout_ms is None:
+            statement_timeout_ms = DEFAULT_CONFIG.engine.statement_timeout_ms
         tbox = load_tbox(tbox_path)
         engine = sa.create_engine(
             dsn,
@@ -118,11 +120,18 @@ class OntodaService:
     def recall(
         self,
         query: str,
-        top_k: int = 8,
+        top_k: Optional[int] = None,
         domain: Optional[str] = None,
-        threshold: float = 0.4,
-        token_budget: int = 2000,
+        threshold: Optional[float] = None,
+        token_budget: Optional[int] = None,
     ) -> dict:
+        rc = self._config.recall
+        if top_k is None:
+            top_k = rc.top_k
+        if threshold is None:
+            threshold = rc.threshold
+        if token_budget is None:
+            token_budget = rc.token_budget
         self._ensure_indexed()
         result = self._recall.recall(
             self.tbox,

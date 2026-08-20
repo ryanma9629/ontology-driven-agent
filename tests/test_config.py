@@ -64,3 +64,33 @@ def test_legacy_tbox_dsn_env(monkeypatch) -> None:
     config = load_config(path="/nonexistent.yaml")
     assert config.tbox == "t.yaml"
     assert config.dsn == "postgresql://u@h/d"
+
+
+def test_engine_defaults_flow_from_config(monkeypatch) -> None:
+    """Bare engine calls pick up config defaults — no magic numbers in code."""
+    from ontoda.config import DEFAULT_CONFIG
+    from ontoda.digest import build_digest
+    from ontoda.relate import relate_paths
+    from ontoda.tbox.loader import load_tbox
+
+    monkeypatch.setattr(DEFAULT_CONFIG.digest, "max_values", 3)
+    items = [{"k": f"v{i % 4}"} for i in range(12)]  # 4 distinct values in 12 rows
+    distribution = build_digest(items, truncated=False)["distributions"]["k"]
+    assert len(distribution) == 3  # capped by the config default
+
+    monkeypatch.setattr(DEFAULT_CONFIG.relate, "max_paths", 1)
+    tbox = load_tbox("examples/chinook.yaml")
+    assert len(relate_paths(tbox, "Customer", "Genre")) == 1
+
+
+def test_recall_defaults_flow_from_config(monkeypatch) -> None:
+    from ontoda.config import DEFAULT_CONFIG
+    from ontoda.recall.embed import HashEmbedder
+    from ontoda.recall.index import RecallIndex
+
+    monkeypatch.setattr(DEFAULT_CONFIG.recall, "hard_cap", 3)
+    monkeypatch.setattr(DEFAULT_CONFIG.recall, "hash_dimension", 64)
+    index = RecallIndex.__new__(RecallIndex)  # no engine needed for defaults
+    index.__init__(engine=None, embedder=HashEmbedder())
+    assert index._hard_cap == 3
+    assert index._default_top_k == 8

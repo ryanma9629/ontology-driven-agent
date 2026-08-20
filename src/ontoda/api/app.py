@@ -23,10 +23,10 @@ from .envelope import err, guard, ok
 
 class RecallRequest(BaseModel):
     query: str
-    top_k: int = 8
+    top_k: Optional[int] = None  # server default from config
     domain: Optional[str] = None
-    threshold: float = 0.4
-    token_budget: int = 2000
+    threshold: Optional[float] = None
+    token_budget: Optional[int] = None
 
 
 class ExpandRequest(BaseModel):
@@ -64,12 +64,12 @@ class RelateRequest(BaseModel):
 class PropertyValuesRequest(BaseModel):
     concept: str
     property: Optional[str] = None
-    limit: int = 50
+    limit: Optional[int] = None  # server default from config
 
 
 class SampleRequest(BaseModel):
     concept: str
-    limit: int = 5
+    limit: Optional[int] = None  # server default from config
 
 
 class PlanQueryRequest(BaseModel):

@@ -27,11 +27,6 @@ from ..tbox.model import TBox
 from .embed import Embedder
 from .errors import RecallError
 
-DEFAULT_THRESHOLD = 0.4
-DEFAULT_TOKEN_BUDGET = 2000
-HARD_CAP = 16
-DEFAULT_TOP_K = 8
-
 _WORD_RE = re.compile(r"[a-z0-9_]+")
 
 
@@ -69,20 +64,23 @@ class RecallIndex:
         embedder: Embedder,
         schema: str = "ontoda",
         table: str = "recall_index",
-        threshold: float = DEFAULT_THRESHOLD,
-        token_budget: int = DEFAULT_TOKEN_BUDGET,
-        hard_cap: int = HARD_CAP,
-        top_k: int = DEFAULT_TOP_K,
+        threshold: Optional[float] = None,
+        token_budget: Optional[int] = None,
+        hard_cap: Optional[int] = None,
+        top_k: Optional[int] = None,
     ) -> None:
+        from ..config import DEFAULT_CONFIG
+
+        rc = DEFAULT_CONFIG.recall
         self._engine = engine
         self._embedder = embedder
         self._schema = schema
         self._table = table
         self._qualified = f"{schema}.{table}"
-        self._threshold = threshold
-        self._token_budget = token_budget
-        self._hard_cap = hard_cap
-        self._default_top_k = top_k
+        self._threshold = rc.threshold if threshold is None else threshold
+        self._token_budget = rc.token_budget if token_budget is None else token_budget
+        self._hard_cap = rc.hard_cap if hard_cap is None else hard_cap
+        self._default_top_k = rc.top_k if top_k is None else top_k
 
     # -- schema ---------------------------------------------------------
 

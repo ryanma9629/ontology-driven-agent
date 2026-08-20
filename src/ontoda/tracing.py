@@ -13,8 +13,6 @@ from typing import Optional
 
 from opentelemetry import trace
 
-_OTLP_DEFAULT_ENDPOINT = "http://localhost:4318/v1/traces"
-
 
 def get_tracer() -> trace.Tracer:
     return trace.get_tracer("ontoda")

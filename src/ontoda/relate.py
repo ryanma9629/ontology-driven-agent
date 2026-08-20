@@ -14,8 +14,7 @@ from typing import Any
 from .errors import OntodaError
 from .tbox.model import TBox
 
-MAX_PATH_DEPTH = 4  # mirrors the query engine's join limit
-MAX_PATHS = 20
+
 
 
 def _adjacency(tbox: TBox) -> dict[str, list[tuple[str, str, str, str]]]:
@@ -35,8 +34,8 @@ def relate_paths(
     tbox: TBox,
     start: str,
     goal: str,
-    max_depth: int = MAX_PATH_DEPTH,
-    max_paths: int = MAX_PATHS,
+    max_depth: Optional[int] = None,
+    max_paths: Optional[int] = None,
 ) -> list[list[dict[str, Any]]]:
     """Return up to ``max_paths`` shortest simple link chains from start to goal.
 
@@ -44,6 +43,13 @@ def relate_paths(
     ordered shortest-first. ``direction`` is ``forward`` when the link is
     declared on ``from`` and ``backward`` when it is declared on ``to``.
     """
+    from .config import DEFAULT_CONFIG
+
+    rc = DEFAULT_CONFIG.relate
+    if max_depth is None:
+        max_depth = rc.max_path_depth
+    if max_paths is None:
+        max_paths = rc.max_paths
     if start not in tbox.object_types:
         raise OntodaError("unknown_concept", f"unknown object type {start!r}")
     if goal not in tbox.object_types:

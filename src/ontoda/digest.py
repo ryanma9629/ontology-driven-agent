@@ -11,17 +11,20 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-MAX_DISTINCT = 50  # only "category-like" columns get a distribution
-MAX_VALUES = 20  # per-column value cap, top by count
-
-
 def build_digest(
     items: list[dict],
     truncated: bool,
-    max_distinct: int = MAX_DISTINCT,
-    max_values: int = MAX_VALUES,
+    max_distinct: Optional[int] = None,
+    max_values: Optional[int] = None,
 ) -> dict[str, Any]:
     """Return ``{shape, preview, distributions}`` for a result page."""
+    from .config import DEFAULT_CONFIG
+
+    dc = DEFAULT_CONFIG.digest
+    if max_distinct is None:
+        max_distinct = dc.max_distinct
+    if max_values is None:
+        max_values = dc.max_values
     if not items:
         return {
             "shape": {"rows": 0, "columns": 0, "truncated": truncated},

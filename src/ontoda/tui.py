@@ -281,12 +281,18 @@ class OntodaTUI(App):
         self,
         conversation_factory: Callable[[Optional[Callable[[str, dict], None]]], Any],
         verbose_level: int = 0,
-        trace_max_lines: int = 2000,
+        trace_max_lines: Optional[int] = None,
     ) -> None:
+        from .config import DEFAULT_CONFIG
+
         super().__init__()
         self._factory = conversation_factory
         self._verbose_level = verbose_level
-        self._trace_max_lines = trace_max_lines
+        self._trace_max_lines = (
+            trace_max_lines
+            if trace_max_lines is not None
+            else DEFAULT_CONFIG.tui.trace_max_lines
+        )
         self._conversation: Any = None
 
     def compose(self) -> ComposeResult:
