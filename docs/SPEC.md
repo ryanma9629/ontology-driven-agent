@@ -242,19 +242,20 @@ filters groups after).
 
 ## 7. Tool contract
 
-Eight tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+Nine tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 `expand` also returns `incoming_links` (reverse edges) and `row_count`.
 
 | Tool | Purpose | Returns |
 |---|---|---|
 | `recall_ontology` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[]}` |
 | `expand` | Full definition of a concept | full Object Type definition |
-| `query_ontology` | Deterministic A-Box fetch | `{items, truncated, next_cursor?}` |
+| `query_ontology` | Deterministic A-Box fetch (optional `digest` summary) | `{items, truncated, next_cursor?, digest?}` |
 | `invoke_action` | Permissioned execution | result or approval request |
 | `ontology_domains` | Opt-in domain index | `{domains: [{name, description}]}` |
 | `relate` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary}]}` |
 | `property_values` | Distinct values of a property (with counts), or all scalar properties when omitted | `{values: [{value, count}]}` or `{properties: {…}}` |
 | `sample` | A few real instances (default projection) for a low-token peek at data shape | `{items: [...]}` |
+| `plan_query` | Compile an intent (+ optional anchors) into 1-3 validated candidate DSLs | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 

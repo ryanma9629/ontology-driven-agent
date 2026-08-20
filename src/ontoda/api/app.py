@@ -36,6 +36,7 @@ class ExpandRequest(BaseModel):
 class QueryRequest(BaseModel):
     query: dict
     cursor: Optional[str] = None
+    digest: bool = True
 
 
 class InvokeActionRequest(BaseModel):
@@ -67,6 +68,11 @@ class PropertyValuesRequest(BaseModel):
 class SampleRequest(BaseModel):
     concept: str
     limit: int = 5
+
+
+class PlanQueryRequest(BaseModel):
+    intent: str
+    hints: dict = Field(default_factory=dict)
 
 
 def _api_key(request: Request) -> str:
@@ -158,7 +164,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/query_ontology")
     @guard
     def query_ontology(request: Request, req: QueryRequest) -> dict:
-        return service_for(request).query(req.query, cursor=req.cursor)
+        return service_for(request).query(req.query, cursor=req.cursor, digest=req.digest)
 
     @app.post("/tools/invoke_action")
     @guard
@@ -191,5 +197,10 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def sample(request: Request, req: SampleRequest) -> dict:
         return service_for(request).sample(req.concept, req.limit)
+
+    @app.post("/tools/plan_query")
+    @guard
+    def plan_query(request: Request, req: PlanQueryRequest) -> dict:
+        return service_for(request).plan_query(req.intent, req.hints)
 
     return app

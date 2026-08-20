@@ -41,6 +41,7 @@ def test_five_tools_registered(mcp) -> None:
         "relate",
         "property_values",
         "sample",
+        "plan_query",
     }
 
 
@@ -98,3 +99,9 @@ def test_sample_tool(mcp) -> None:
     result = _call(mcp, "sample", concept="Customer", limit=2)
     assert result["ok"] is True
     assert len(result["data"]["items"]) == 2
+
+
+def test_plan_query_tool(mcp) -> None:
+    result = _call(mcp, "plan_query", intent="top countries", hints={"concepts": ["Invoice"], "group_by": ["customer.country"], "aggregate": [{"function": "sum", "property": "total"}]})
+    assert result["ok"] is True
+    assert "candidates" in result["data"]

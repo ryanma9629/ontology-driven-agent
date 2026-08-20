@@ -65,6 +65,7 @@ def test_five_tool_specs_registered() -> None:
         "relate",
         "property_values",
         "sample",
+        "plan_query",
     }
 
 

@@ -136,6 +136,157 @@ class OntodaService:
             )
             return {"cards": cards, "exact_matches": result.exact_matches}
 
+    # -- plan_query (grounded query authoring) -------------------------
+
+    def plan_query(self, intent: str, hints: Optional[dict] = None) -> dict:
+        """Compile a natural-language intent (+ optional anchors) into 1-3
+        validated candidate DSLs (SPEC §7: ``plan_query``).
+
+        The model supplies the semantic intent and optional anchors
+        (concepts / path / group_by / aggregate / filter / top_n /
+        order_by); this layer resolves concept names, discovers the link
+        path, validates property paths against the T-Box, and returns
+        candidates that are guaranteed to parse (and usually execute).
+        """
+        from .plan import PlanHints
+        from .query.dsl import AggregateSpec, Query
+        from .query.rewrite import resolve_path
+
+        parsed = PlanHints.model_validate(hints or {})
+
+        # -- 1. resolve anchor concepts
+        concepts = list(parsed.concepts)
+        if not concepts:
+            concepts = [c["name"] for c in self.recall(intent, top_k=3)["cards"]]
+        for concept in concepts:
+            if concept not in self.tbox.object_types:
+                return {
+                    "cannot_plan": {
+                        "reason": f"unknown concept {concept!r}",
+                        "suggestion": "call recall_ontology to find valid concept names",
+                    }
+                }
+        if not concepts:
+            return {
+                "cannot_plan": {
+                    "reason": "no concepts could be resolved from the intent",
+                    "suggestion": "provide hints.concepts or rephrase the intent",
+                }
+            }
+        select = concepts[0]
+
+        # -- 2. resolve the link path
+        if parsed.path:
+            for concept in parsed.path:
+                if concept not in self.tbox.object_types:
+                    return {
+                        "cannot_plan": {
+                            "reason": f"unknown concept {concept!r} in path",
+                            "suggestion": "call relate to find a valid path",
+                        }
+                    }
+            path = list(parsed.path)
+        elif len(concepts) >= 2:
+            rel = self.relate(concepts[0], concepts[-1])
+            path = rel["paths"][0]["concepts"] if rel["paths"] else [select]
+        else:
+            path = [select]
+
+        # -- 3. validate property paths (aliases in order_by/top_n are exempt)
+        aliases = {a.effective_alias for a in parsed.aggregate}
+        paths_to_check = list(parsed.group_by) + [
+            a.property_ for a in parsed.aggregate if a.property_ is not None
+        ] + list(parsed.filter.keys())
+        if parsed.top_n is not None:
+            paths_to_check += parsed.top_n.partition_by
+        invalid: list[str] = []
+        for path_ref in paths_to_check:
+            try:
+                resolve_path(self.tbox, select, path_ref)
+            except Exception:
+                invalid.append(path_ref)
+        for spec in parsed.order_by:
+            if spec.property not in aliases:
+                try:
+                    resolve_path(self.tbox, select, spec.property)
+                except Exception:
+                    invalid.append(spec.property)
+        if parsed.top_n is not None:
+            for spec in parsed.top_n.order_by:
+                if spec.property not in aliases:
+                    try:
+                        resolve_path(self.tbox, select, spec.property)
+                    except Exception:
+                        invalid.append(spec.property)
+        if invalid:
+            return {
+                "cannot_plan": {
+                    "reason": f"unresolvable property path(s): {sorted(invalid)}",
+                    "suggestion": "use property_values or expand to find valid property paths",
+                }
+            }
+
+        # -- 4. compile candidates
+        aggregates = parsed.aggregate or [AggregateSpec(function="count")]
+        base: dict[str, Any] = {"select": select, "limit": min(parsed.limit, 100)}
+        if parsed.group_by:
+            base["group_by"] = list(parsed.group_by)
+        if parsed.filter:
+            base["where"] = dict(parsed.filter)
+        if parsed.top_n is not None:
+            base["top_n"] = parsed.top_n.model_dump(by_alias=True, exclude_none=True)
+        base["aggregate"] = [
+            a.model_dump(by_alias=True, exclude_none=True) for a in aggregates
+        ]
+
+        candidates: list[dict] = []
+        first = dict(base)
+        if parsed.order_by:
+            first["order_by"] = [o.model_dump() for o in parsed.order_by]
+        finalized = self._finalize_candidate(first)
+        if finalized is not None:
+            candidates.append(finalized)
+
+        if not parsed.order_by and (parsed.group_by or parsed.aggregate):
+            second = dict(base)
+            second["order_by"] = [
+                {"property": aggregates[0].effective_alias, "direction": "desc"}
+            ]
+            finalized = self._finalize_candidate(second)
+            if finalized is not None and finalized["dsl"] != candidates[0]["dsl"]:
+                candidates.append(finalized)
+
+        if not candidates:
+            return {
+                "cannot_plan": {
+                    "reason": "could not form a valid query from the given hints",
+                    "suggestion": "simplify the intent or provide fewer constraints",
+                }
+            }
+
+        confidence = 0.9 if parsed.aggregate else 0.6
+        if not parsed.path and len(concepts) >= 2:
+            confidence = min(confidence, 0.7)
+        rationale = (
+            f"concepts={concepts}; path={path}; "
+            f"measure={'+'.join(a.effective_alias for a in aggregates)}"
+        )
+        self._emit("plan_query", intent=intent, candidates=len(candidates))
+        for candidate in candidates:
+            candidate["confidence"] = confidence
+            candidate["rationale"] = rationale
+        return {"candidates": candidates}
+
+    def _finalize_candidate(self, dsl: dict) -> Optional[dict]:
+        """Validate a candidate DSL and return it in canonical dump form."""
+        from .query.dsl import Query
+
+        try:
+            parsed = Query.model_validate(dsl)
+        except Exception:
+            return None
+        return {"dsl": parsed.model_dump(exclude_none=True), "rationale": "", "confidence": 0.0}
+
     # -- sample --------------------------------------------------------
 
     def sample(self, concept: str, limit: int = 5) -> dict:
@@ -286,7 +437,9 @@ class OntodaService:
 
     # -- query ----------------------------------------------------------
 
-    def query(self, query: dict, cursor: Optional[str] = None) -> dict:
+    def query(self, query: dict, cursor: Optional[str] = None, digest: bool = True) -> dict:
+        from .digest import build_digest
+
         parsed = Query.model_validate(query)
         compiled = build_query(self.tbox, parsed)
         result = self._executor.execute(compiled, cursor=cursor)
@@ -317,11 +470,14 @@ class OntodaService:
         with get_tracer().start_as_current_span("service:query") as span:
             span.set_attribute("rows", len(result.items))
             span.set_attribute("truncated", result.truncated)
-            return {
+            response = {
                 "items": result.items,
                 "truncated": result.truncated,
                 "next_cursor": result.next_cursor,
             }
+            if digest:
+                response["digest"] = build_digest(result.items, result.truncated)
+            return response
 
     # -- actions --------------------------------------------------------
 

@@ -60,7 +60,10 @@ SYSTEM_PROMPT = (
     "incoming links, actions, row count). If a question involves two concepts, "
     "call relate(concept_a, concept_b) to discover the join chain between them. "
     "Before filtering or grouping by a property, call property_values to see its "
-    "actual values and counts (never guess enum values).\n"
+    "actual values and counts (never guess enum values). For analytical or "
+    "multi-concept questions, prefer plan_query(intent, hints) to compile "
+    "validated candidate queries, review them, then run with query_ontology "
+    "rather than hand-writing DSL.\n"
     "3. Call query_ontology to fetch actual instances; write precise filters. "
     "The query DSL supports filtering, sorting, pagination, one-level "
     "traverse, AND aggregation (group_by + sum/avg/count/min/max + having) — "
@@ -137,6 +140,10 @@ TOOL_SPECS: list[dict] = [
                         ),
                     },
                     "cursor": {"type": "string", "description": "Pagination cursor."},
+                    "digest": {
+                        "type": "boolean",
+                        "description": "Include a summary (shape, preview, value distributions). Default true.",
+                    },
                 },
                 "required": ["query"],
             },
@@ -204,6 +211,30 @@ TOOL_SPECS: list[dict] = [
                     "limit": {"type": "integer", "description": "Number of rows (default 5, max 20)."},
                 },
                 "required": ["concept"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "plan_query",
+            "description": (
+                "Compile a natural-language intent into validated candidate DSL "
+                "queries. Provide the intent plus optional hints (concepts you "
+                "already found, group_by property paths, aggregate measures). The "
+                "result is 1-3 executable candidate queries to review, then run "
+                "with query_ontology."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "intent": {"type": "string"},
+                    "hints": {
+                        "type": "object",
+                        "description": "Optional anchors: {concepts, path, group_by, aggregate, filter, top_n, order_by, limit}.",
+                    },
+                },
+                "required": ["intent"],
             },
         },
     },
@@ -295,7 +326,9 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
         elif name == "expand":
             data = service.expand(arguments["concept"])
         elif name == "query_ontology":
-            data = service.query(arguments["query"], arguments.get("cursor"))
+            data = service.query(
+                arguments["query"], arguments.get("cursor"), arguments.get("digest", True)
+            )
         elif name == "invoke_action":
             data = service.invoke_action(
                 arguments["concept"],
@@ -314,6 +347,8 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
             )
         elif name == "sample":
             data = service.sample(arguments["concept"], arguments.get("limit", 5))
+        elif name == "plan_query":
+            data = service.plan_query(arguments["intent"], arguments.get("hints"))
         else:
             return {"ok": False, "error": {"code": "unknown_concept", "message": f"unknown tool {name!r}"}}
         return {"ok": True, "data": data}

@@ -217,3 +217,32 @@ def test_sample_unknown(service) -> None:
     with pytest.raises(OntodaError) as exc:
         service.sample("Nope")
     assert exc.value.code == "unknown_concept"
+
+
+def test_query_digest_shape_and_preview(service) -> None:
+    result = service.query({"select": "Customer", "limit": 5})
+    digest = result["digest"]
+    assert digest["shape"]["rows"] == 5
+    assert digest["shape"]["columns"] > 0
+    assert len(digest["preview"]) == 3
+    assert "distributions" in digest
+
+
+def test_query_digest_distributions_low_cardinality(service) -> None:
+    result = service.query({"select": "Customer", "limit": 100})
+    dist = result["digest"]["distributions"]
+    # 'country' has few distinct values among customers -> present
+    assert "country" in dist
+    assert all("value" in v and "count" in v for v in dist["country"])
+
+
+def test_query_digest_disabled(service) -> None:
+    result = service.query({"select": "Customer", "limit": 5}, digest=False)
+    assert "digest" not in result
+
+
+def test_query_digest_high_cardinality_column_excluded(service) -> None:
+    result = service.query({"select": "Customer", "limit": 100})
+    dist = result["digest"]["distributions"]
+    # 'email' has ~59 distinct values -> not a "low-cardinality" distribution
+    assert "email" not in dist

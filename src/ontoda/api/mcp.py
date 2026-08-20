@@ -54,9 +54,9 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
 
     @mcp.tool()
     @guard
-    def query_ontology(query: dict, cursor: Optional[str] = None) -> dict:
-        """Fetch A-Box instances with a structured JSON query."""
-        return service.query(query, cursor=cursor)
+    def query_ontology(query: dict, cursor: Optional[str] = None, digest: bool = True) -> dict:
+        """Fetch A-Box instances with a structured JSON query (optional digest)."""
+        return service.query(query, cursor=cursor, digest=digest)
 
     @mcp.tool()
     @guard
@@ -95,5 +95,11 @@ def create_mcp(service: OntodaService, host: str = "127.0.0.1", port: int = 8001
     def sample(concept: str, limit: int = 5) -> dict:
         """Return a few real instances of a concept (data shape and example values)."""
         return service.sample(concept, limit)
+
+    @mcp.tool()
+    @guard
+    def plan_query(intent: str, hints: Optional[dict] = None) -> dict:
+        """Compile an intent (+ optional anchors) into validated candidate DSLs."""
+        return service.plan_query(intent, hints)
 
     return mcp
