@@ -356,11 +356,9 @@ def _run_feedback(args: argparse.Namespace) -> int:
         engine.dispose()
 
 
-def _run_demo(args: argparse.Namespace) -> int:
-    _require_dsn(args, _DEMO_PARSER)
+def _chat_settings(args: argparse.Namespace):
+    """Resolve chat config (args > env > config) shared by demo and web."""
     from dotenv import load_dotenv
-
-    from .demo import ChatClient, DemoAgent
 
     load_dotenv()
     config = _load_config(args)
@@ -377,30 +375,57 @@ def _run_demo(args: argparse.Namespace) -> int:
     chat_key = args.chat_api_key or os.environ.get("ONTODA_CHAT_API_KEY") or os.environ.get(
         "ONTODA_EMBEDDING_API_KEY"
     )
+    chat_timeout = args.chat_timeout or float(
+        os.environ.get("ONTODA_CHAT_TIMEOUT") or config.agent.chat_timeout
+    )
+    max_turns = args.max_turns or int(
+        os.environ.get("ONTODA_MAX_TURNS") or config.agent.max_turns
+    )
+    return chat_base, chat_key, chat_model, chat_timeout, max_turns, config
+
+
+def _require_chat(args: argparse.Namespace) -> int:
+    chat_base, chat_key, chat_model, *_ = _chat_settings(args)
     if not chat_base:
-        print(
-            "\u2717 ONTODA_CHAT_BASE_URL (or config chat.base_url) is not set",
-            file=sys.stderr,
-        )
+        print("\u2717 ONTODA_CHAT_BASE_URL (or config chat.base_url) is not set", file=sys.stderr)
         return 1
     if not chat_model:
-        print(
-            "\u2717 ONTODA_CHAT_MODEL (or config chat.model) is not set",
-            file=sys.stderr,
-        )
+        print("\u2717 ONTODA_CHAT_MODEL (or config chat.model) is not set", file=sys.stderr)
         return 1
     if not chat_key:
         print("\u2717 ONTODA_CHAT_API_KEY (or ONTODA_EMBEDDING_API_KEY) is not set", file=sys.stderr)
         return 1
-    config = _load_config(args)
-    chat_timeout = args.chat_timeout or float(
-        os.environ.get("ONTODA_CHAT_TIMEOUT") or config.agent.chat_timeout
-    )
+    return 0
 
-    max_turns = args.max_turns or int(
-        os.environ.get("ONTODA_MAX_TURNS") or config.agent.max_turns
-    )
 
+def _run_web(args: argparse.Namespace) -> int:
+    _require_dsn(args, _WEB_PARSER)
+    import uvicorn
+
+    from .demo import ChatClient
+    from .web import create_web_app
+
+    if _require_chat(args):
+        return 1
+    chat_base, chat_key, chat_model, chat_timeout, _max_turns, config = _chat_settings(args)
+    service = _make_service(args)
+    app = create_web_app(
+        service,
+        ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
+        agent_config=config.agent,
+    )
+    print(f"\u2713 ontoda web at http://{args.host}:{args.port}")
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+def _run_demo(args: argparse.Namespace) -> int:
+    _require_dsn(args, _DEMO_PARSER)
+    from .demo import ChatClient, DemoAgent
+
+    if _require_chat(args):
+        return 1
+    chat_base, chat_key, chat_model, chat_timeout, max_turns, config = _chat_settings(args)
     service = _make_service(args)
     trace = None
     if args.verbose:
@@ -599,21 +624,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pfr = pfsub.add_parser("report", parents=[pf_common], help="suggest aliases from thumbs-down")
     pfr.add_argument("--min-downvotes", type=int, default=1, help="threshold (default: 1)")
 
+    def _add_chat_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--chat-model", default=None, help="chat model (env ONTODA_CHAT_MODEL)")
+        parser.add_argument("--chat-base-url", default=None, help="chat base URL (env ONTODA_CHAT_BASE_URL)")
+        parser.add_argument("--chat-api-key", default=None, help="chat API key (env ONTODA_CHAT_API_KEY)")
+        parser.add_argument(
+            "--chat-timeout", type=float, default=None,
+            help="chat read timeout in seconds (env ONTODA_CHAT_TIMEOUT; default 300)",
+        )
+        parser.add_argument(
+            "--max-turns", type=int, default=None,
+            help="max tool-loop turns per question (env ONTODA_MAX_TURNS; default 16)",
+        )
+
     pdemo = sub.add_parser(
         "demo",
         help="run the reference agent (pull-based demo, F1-B)",
     )
     _add_service_args(pdemo)
     pdemo.add_argument("--question", default=None, help="ask one question and exit")
-    pdemo.add_argument("--chat-model", default=None, help="chat model (env ONTODA_CHAT_MODEL)")
-    pdemo.add_argument("--chat-base-url", default=None, help="chat base URL (env ONTODA_CHAT_BASE_URL)")
-    pdemo.add_argument("--chat-api-key", default=None, help="chat API key (env ONTODA_CHAT_API_KEY)")
-    pdemo.add_argument(
-        "--chat-timeout",
-        type=float,
-        default=None,
-        help="chat read timeout in seconds (env ONTODA_CHAT_TIMEOUT; default 300)",
-    )
+    _add_chat_args(pdemo)
     pdemo.add_argument(
         "-v",
         "--verbose",
@@ -621,12 +651,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=0,
         help="step trace verbosity: -v summary, -vv + full tool results, -vvv + raw LLM/SQL",
     )
-    pdemo.add_argument(
-        "--max-turns",
-        type=int,
-        default=None,
-        help="max tool-loop turns per question (env ONTODA_MAX_TURNS; default 16)",
+
+    pweb = sub.add_parser(
+        "web",
+        help="run the web UI (chat pane + trace pane)",
     )
+    _add_service_args(pweb)
+    pweb.add_argument("--host", default="127.0.0.1", help="bind host (default 127.0.0.1)")
+    pweb.add_argument("--port", type=int, default=8002, help="bind port (default 8002)")
+    _add_chat_args(pweb)
 
     args = parser.parse_args(argv)
 
@@ -642,6 +675,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     _EVAL_PARSER = pe
     _FEEDBACK_PARSER = pf
     _DEMO_PARSER = pdemo
+    _WEB_PARSER = pweb
 
     if args.command == "validate":
         return _run_validate(args.path, args.json)
@@ -664,6 +698,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _run_feedback(args)
         if args.command == "demo":
             return _run_demo(args)
+        if args.command == "web":
+            return _run_web(args)
     except (ValueError, TBoxError) as exc:
         print(f"\u2717 {exc}", file=sys.stderr)
         return 1
@@ -679,3 +715,4 @@ _SNAPSHOTS_PARSER: Optional[argparse.ArgumentParser] = None
 _EVAL_PARSER: Optional[argparse.ArgumentParser] = None
 _FEEDBACK_PARSER: Optional[argparse.ArgumentParser] = None
 _DEMO_PARSER: Optional[argparse.ArgumentParser] = None
+_WEB_PARSER: Optional[argparse.ArgumentParser] = None

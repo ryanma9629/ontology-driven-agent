@@ -26,7 +26,7 @@
 | Agent 工具 | 11 个工具契约（发现/规划/查询/验证/动作） | ✅ |
 | 动作安全 | 写动作审批流、审计、幂等键、权限策略 | ✅ |
 | 传输 | REST API（FastAPI）+ MCP（stdio / streamable-http） | ✅ |
-| 交互 | 参考 Demo Agent：Textual 全屏 TUI / 行式 REPL / 一次性问答 | ✅ |
+| 交互 | 参考 Demo Agent：Textual 全屏 TUI / 行式 REPL / 一次性问答 / **Web UI**（对话+trace 双栏，SSE） | ✅ |
 | 多租户 | API Key → 租户隔离（tbox/DSN/策略） | ✅ |
 | 可观测性 | Prometheus 指标、OpenTelemetry 链路、结构化日志、分级 trace | ✅ |
 | 反馈闭环 | 召回点赞/踩 → 别名建议；问题重复失败 → 补 read-action 建议 | ✅ |

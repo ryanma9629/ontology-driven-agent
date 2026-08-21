@@ -53,6 +53,9 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Central configuration: `ontoda.config.yaml` (+ `ONTODA_<SECTION>_<KEY>` env
   overrides) parameterizes the engine (recall/query/relate/digest), service
   limits, agent loop, and TUI; code defaults unchanged — §9, §11
+- Web UI (`ontoda web`): a browser front-end for the demo agent with a chat
+  pane and a trace pane side by side; trace events stream over SSE, one
+  in-memory Conversation per tab — §3
 - Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:

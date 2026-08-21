@@ -1,0 +1,224 @@
+"use strict";
+
+let sessionId = newSessionId();
+let level = 2;
+let busy = false;
+
+const $ = (sel) => document.querySelector(sel);
+const messagesEl = $("#messages");
+const traceEl = $("#trace");
+const questionEl = $("#question");
+const sendEl = $("#send");
+const statusEl = $("#status");
+
+function newSessionId() {
+  return (crypto.randomUUID && crypto.randomUUID()) ||
+    "s-" + Math.random().toString(36).slice(2);
+}
+
+/* ---------- trace icons/colors by event kind ---------- */
+const KIND_STYLE = {
+  recall_ontology:  { icon: "🎯", color: "var(--accent)" },
+  expand:           { icon: "📖", color: "var(--primary)" },
+  relate:           { icon: "🔗", color: "var(--primary)" },
+  property_values:  { icon: "📋", color: "var(--primary)" },
+  sample:           { icon: "🔍", color: "var(--primary)" },
+  plan_query:       { icon: "🧭", color: "var(--primary)" },
+  query:            { icon: "💾", color: "var(--secondary)" },
+  verify:           { icon: "✓", color: "var(--secondary)" },
+  action:           { icon: "⚡", color: "var(--accent)" },
+  llm_tool_calls:   { icon: "⚙️", color: "var(--primary)" },
+  chat_request:     { icon: "→", color: "var(--muted)" },
+};
+
+function summarize(kind, payload) {
+  switch (kind) {
+    case "recall_ontology":
+      return `${(payload.cards || []).length} cards`;
+    case "query":
+      return `${payload.rows} rows${payload.truncated ? " (truncated)" : ""}`;
+    case "relate":
+      return `${payload.paths} paths`;
+    case "property_values":
+      return `${payload.values_count ?? payload.value_count ?? 0} values`;
+    case "sample":
+      return `${payload.rows} rows`;
+    case "expand":
+      return payload.concept || "";
+    case "plan_query":
+      return `${payload.candidates} candidates`;
+    case "verify":
+      return `${payload.claims} claims, all_true=${payload.all_true}`;
+    case "action":
+      return `${payload.concept}.${payload.action}`;
+    case "llm_tool_calls":
+      return (payload.calls || []).map((c) => c.name).join(", ");
+    case "chat_request":
+      return `${payload.message_count} messages (~${payload.estimated_tokens} tokens)`;
+    default:
+      return "";
+  }
+}
+
+function jsonHighlight(value) {
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const html = JSON.stringify(value, null, 2)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?/g, (match) => {
+      let cls = "json-num";
+      if (/^"/.test(match)) cls = /:$/.test(match) ? "json-key" : "json-str";
+      else if (/true|false/.test(match)) cls = "json-bool";
+      return `<span class="${cls}">${match}</span>`;
+    });
+  return `<pre>${html}</pre>`;
+}
+
+function renderTrace(event) {
+  const { kind, payload } = event;
+  const style = KIND_STYLE[kind] || { icon: "•", color: "var(--muted)" };
+  const entry = document.createElement("div");
+  entry.className = "trace-entry";
+
+  const head = document.createElement("div");
+  head.className = "trace-head";
+  head.innerHTML = `<span class="trace-icon">${style.icon}</span>` +
+    `<span class="trace-name" style="color:${style.color}">${kind}</span>` +
+    `<span class="trace-meta">${summarize(kind, payload)}</span>`;
+  entry.appendChild(head);
+
+  // level 2/3 attach a JSON body (level 1 = headers only)
+  if (level >= 2) {
+    const body = document.createElement("div");
+    body.className = "trace-body";
+    body.innerHTML = jsonHighlight(payload);
+    entry.appendChild(body);
+  }
+  traceEl.appendChild(entry);
+  traceEl.scrollTop = traceEl.scrollHeight;
+}
+
+function renderAnswer(evt) {
+  const { answer, outcome, checks, grounding } = evt;
+  const wrap = document.createElement("div");
+
+  if (outcome === "clarify") {
+    wrap.className = "msg clarify";
+    wrap.innerHTML = `<span class="who">❓ clarification</span>`;
+    const body = document.createElement("div");
+    body.className = "body";
+    body.textContent = answer;
+    wrap.appendChild(body);
+    messagesEl.appendChild(wrap);
+    return;
+  }
+
+  wrap.className = "msg assistant";
+  wrap.innerHTML = `<span class="who">Ontoda</span>`;
+  const body = document.createElement("div");
+  body.className = "body";
+  body.innerHTML = marked.parse(answer || "");
+  wrap.appendChild(body);
+
+  // self-check line
+  if (checks && checks.length) {
+    const counts = { verified: 0, contradicted: 0, unverifiable: 0 };
+    checks.forEach((c) => counts[c.status] = (counts[c.status] || 0) + 1);
+    const line = document.createElement("div");
+    line.className = "checks";
+    line.innerHTML =
+      `<span class="ok">✓ ${counts.verified} verified</span>` +
+      (counts.contradicted ? ` · <span class="bad">✗ ${counts.contradicted} contradicted</span>` : "") +
+      (counts.unverifiable ? ` · <span class="unv">~ ${counts.unverifiable} unverifiable</span>` : "");
+    wrap.appendChild(line);
+  }
+
+  // grounding block
+  if (grounding && (grounding.rows != null || (grounding.concepts || []).length)) {
+    const g = document.createElement("div");
+    g.className = "grounding";
+    const parts = [];
+    if (grounding.concepts && grounding.concepts.length) parts.push(`concepts: ${grounding.concepts.join(", ")}`);
+    if (grounding.rows != null) parts.push(`query: ${grounding.rows} rows${grounding.truncated ? " (truncated)" : ""}`);
+    if (grounding.refs) parts.push(`cited: ${grounding.refs} rows`);
+    g.textContent = "依据 · " + parts.join(" · ");
+    wrap.appendChild(g);
+  }
+
+  messagesEl.appendChild(wrap);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function renderUser(question) {
+  const wrap = document.createElement("div");
+  wrap.className = "msg user";
+  wrap.innerHTML = `<span class="who">You</span>`;
+  const body = document.createElement("div");
+  body.className = "body";
+  body.textContent = question;
+  wrap.appendChild(body);
+  messagesEl.appendChild(wrap);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function setBusy(on) {
+  busy = on;
+  questionEl.disabled = on;
+  sendEl.disabled = on;
+  statusEl.innerHTML = on
+    ? `<span class="spinner"></span>thinking…`
+    : "Ready";
+}
+
+/* ---------- SSE ---------- */
+let es = null;
+function connect() {
+  if (es) es.close();
+  es = new EventSource("/events?session_id=" + encodeURIComponent(sessionId));
+  es.onmessage = (msg) => {
+    const event = JSON.parse(msg.data);
+    if (event.type === "trace") renderTrace(event);
+    else if (event.type === "answer") { renderAnswer(event); setBusy(false); }
+    else if (event.type === "error") {
+      setBusy(false);
+      statusEl.innerHTML = `<span class="bad" style="color:var(--danger)">${event.message}</span>`;
+    }
+  };
+}
+
+/* ---------- ask ---------- */
+$("#ask-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = questionEl.value.trim();
+  if (!question || busy) return;
+  renderUser(question);
+  questionEl.value = "";
+  setBusy(true);
+  const res = await fetch("/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, question }),
+  });
+  if (!res.ok) {
+    setBusy(false);
+    statusEl.innerHTML = `<span style="color:var(--danger)">request failed: ${res.status}</span>`;
+  }
+});
+
+/* ---------- controls ---------- */
+$("#level").addEventListener("change", (e) => {
+  level = parseInt(e.target.value, 10);
+  traceEl.innerHTML = ""; // repaint on next events; simplest: clear
+});
+$("#toggle-trace").addEventListener("click", () => {
+  $("#trace-pane").classList.toggle("hidden");
+});
+$("#new-session").addEventListener("click", () => {
+  sessionId = newSessionId();
+  messagesEl.innerHTML = "";
+  traceEl.innerHTML = "";
+  setBusy(false);
+  connect();
+});
+
+connect();
+questionEl.focus();
