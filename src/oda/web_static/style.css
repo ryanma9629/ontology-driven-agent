@@ -18,7 +18,9 @@
 html, body {
   margin: 0;
   height: 100%;
+  height: 100dvh;                 /* dynamic viewport (mobile URL bars) */
   overflow: hidden;              /* no page-level scroll */
+  overscroll-behavior: none;     /* no rubber-band / scroll chaining at page level */
   background: var(--bg);
   color: var(--text);
   font: 14px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -52,13 +54,14 @@ body { display: flex; flex-direction: column; }
 #topbar button:hover { border-color: var(--primary); }
 
 /* ---- layout: conversation | trace ---- */
-#layout { flex: 1; display: flex; min-height: 0; }
+#layout { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 #conversation {
   flex: 1;
   min-width: 0;                  /* allow shrink so overflow-y works */
   min-height: 0;
   border-right: 1px solid var(--border);
   overflow-y: auto;
+  overscroll-behavior-y: contain;  /* stop at the last line; no chaining */
   padding: 16px 20px;
 }
 #trace-pane {
@@ -110,7 +113,7 @@ body { display: flex; flex-direction: column; }
 .grounding { color: var(--muted); }
 
 /* ---- trace pane ---- */
-#trace { font-family: var(--mono); font-size: 12px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+#trace { font-family: var(--mono); font-size: 12px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: contain; }
 .trace-entry { margin-bottom: 10px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
 .trace-head { display: flex; gap: 8px; align-items: baseline; }
 .trace-icon { opacity: .8; }
