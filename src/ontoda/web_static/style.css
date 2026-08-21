@@ -18,6 +18,7 @@
 html, body {
   margin: 0;
   height: 100%;
+  overflow: hidden;              /* no page-level scroll */
   background: var(--bg);
   color: var(--text);
   font: 14px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -33,6 +34,7 @@ body { display: flex; flex-direction: column; }
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
+  flex-shrink: 0;                /* fixed height, never compressed */
 }
 .brand { font-weight: 700; color: var(--primary); letter-spacing: .5px; }
 .subtitle { color: var(--muted); font-size: 12px; }
@@ -53,6 +55,8 @@ body { display: flex; flex-direction: column; }
 #layout { flex: 1; display: flex; min-height: 0; }
 #conversation {
   flex: 1;
+  min-width: 0;                  /* allow shrink so overflow-y works */
+  min-height: 0;
   border-right: 1px solid var(--border);
   overflow-y: auto;
   padding: 16px 20px;
@@ -60,6 +64,7 @@ body { display: flex; flex-direction: column; }
 #trace-pane {
   width: 46%;
   min-width: 320px;
+  min-height: 0;
   background: var(--panel);
   border-left: 1px solid var(--border);
   overflow-y: auto;
@@ -123,7 +128,7 @@ body { display: flex; flex-direction: column; }
 .json-null { color: var(--muted); }
 
 /* ---- composer ---- */
-#composer { border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
+#composer { border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; flex-shrink: 0; }
 #ask-form { display: flex; gap: 10px; max-width: 780px; margin: 0 auto; }
 #question {
   flex: 1;

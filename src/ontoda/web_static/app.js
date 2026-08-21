@@ -191,6 +191,7 @@ $("#ask-form").addEventListener("submit", async (e) => {
   const question = questionEl.value.trim();
   if (!question || busy) return;
   renderUser(question);
+  traceEl.innerHTML = "";   // clear the trace pane for the new question
   questionEl.value = "";
   setBusy(true);
   const res = await fetch("/ask", {
