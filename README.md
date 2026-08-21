@@ -1,6 +1,6 @@
 # Ontoda
 
-Ontology-driven agent service. Capabilities & implementation path: [`docs/CAPABILITIES.md`](docs/CAPABILITIES.md) ([中文版](docs/CAPABILITIES.zh-CN.md)). Spec and decisions live in [`docs/SPEC.md`](docs/SPEC.md) and [`docs/adr/`](docs/adr/); the domain glossary is in [`CONTEXT.md`](CONTEXT.md).
+Ontology-driven agent service. Agent tool reference: [`docs/TOOLS.md`](docs/TOOLS.md) (11 tools, inputs/outputs/examples). Capabilities & implementation path: [`docs/CAPABILITIES.md`](docs/CAPABILITIES.md) ([中文版](docs/CAPABILITIES.zh-CN.md)). Spec and decisions live in [`docs/SPEC.md`](docs/SPEC.md) and [`docs/adr/`](docs/adr/); the domain glossary is in [`CONTEXT.md`](CONTEXT.md).
 
 ## Quick start
 
