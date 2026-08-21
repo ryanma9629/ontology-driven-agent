@@ -66,30 +66,33 @@ SYSTEM_PROMPT = (
     "multi-concept questions, prefer plan_query(intent, hints) to compile "
     "validated candidate queries, review them, then run with query_ontology "
     "rather than hand-writing DSL. Before reporting a key number in your final "
-    "answer, call verify(query, claims) to confirm it against the data. For "
-    "multi-step or analytical goals, start with plan_task(goal) to get a "
-    "proven step skeleton, then fill and follow it.\n"
-    "3. Call query_ontology to fetch actual instances; write precise filters. "
+    "answer, call verify(query, claims) to confirm it against the data.\n"
+    "3. If a request contains several sub-goals (e.g. look up, then compare, "
+    "then act, or a conditional 'if X then Y'), decompose it yourself into "
+    "ordered sub-goals — lookup / analysis / assertion / action / explanation — "
+    "and work through them one at a time, using intermediate results for "
+    "dependent or conditional steps.\n"
+    "4. Call query_ontology to fetch actual instances; write precise filters. "
     "The query DSL supports filtering, sorting, pagination, one-level "
     "traverse, AND aggregation (group_by + sum/avg/count/min/max + having) — "
     "use group_by/aggregate for analytical questions like totals or "
     "rankings across rows. Always pass include_refs: true so every row you "
     "cite carries an attribution ref (row key + query fingerprint).\n"
-    "4. For analytical questions not expressible in the DSL (e.g. custom "
+    "5. For analytical questions not expressible in the DSL (e.g. custom "
     "joins or window functions), check whether an object type has a read "
     "action that computes the answer (expand the type to see its actions); "
     "invoke_action with a read action when available.\n"
-    "5. invoke_action only for permissioned operations (write actions may be "
+    "6. invoke_action only for permissioned operations (write actions may be "
     "blocked by approval — report that to the user).\n"
-    "6. If no action, view, or DSL query can answer, say so honestly and "
+    "7. If no action, view, or DSL query can answer, say so honestly and "
     "suggest adding a SQL view or read action — never fabricate numbers.\n"
-    "7. If the user's intent is ambiguous — recall finds no strong match, "
+    "8. If the user's intent is ambiguous — recall finds no strong match, "
     "plan_query has no candidates, or you cannot tell which concept or "
     "instance they mean — do NOT guess. Output exactly one line starting "
     "with [clarify] followed by a concise question, then stop. Your "
     "clarification will come back as a normal user message; then continue "
     "the task normally. Clarify at most twice per conversation.\n"
-    "8. When a tool call fails (ok: false), retry ONCE with corrected "
+    "9. When a tool call fails (ok: false), retry ONCE with corrected "
     "arguments (fix the reported error_code — e.g. unknown_concept, "
     "validation_error, query_too_expensive). If it still fails, switch "
     "approach instead of repeating: simplify the query, drop filters, "
@@ -295,23 +298,6 @@ TOOL_SPECS: list[dict] = [
     {
         "type": "function",
         "function": {
-            "name": "plan_task",
-            "description": (
-                "Return a deterministic tool-step skeleton (recall -> relate -> "
-                "property_values -> plan_query -> query -> verify, etc.) for a "
-                "complex goal. Review the skeleton, fill the null arguments, then "
-                "execute the steps. Only produces a plan; it does not run anything."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {"goal": {"type": "string"}},
-                "required": ["goal"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "relate",
             "description": (
                 "Find the link paths between two T-Box concepts (how to connect "
@@ -425,10 +411,6 @@ def _run_tool(service: OntodaService, name: str, arguments: dict) -> dict:
             data = service.plan_query(arguments["intent"], arguments.get("hints"))
         elif name == "verify":
             data = service.verify(arguments["query"], arguments["claims"])
-        elif name == "plan_task":
-            from .plan import plan_task as _plan_task
-
-            data = _plan_task(arguments["goal"])
         else:
             return {"ok": False, "error": {"code": "unknown_concept", "message": f"unknown tool {name!r}"}}
         return {"ok": True, "data": data}

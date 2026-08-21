@@ -18,10 +18,9 @@
 | 5 | `property_values` | 属性取值分布 | 数据窥探 |
 | 6 | `sample` | 实例抽样 | 数据窥探 |
 | 7 | `plan_query` | 意图 → 校验过的候选 DSL | 规划 |
-| 8 | `plan_task` | 目标 → 步骤骨架 | 规划 |
-| 9 | `query_ontology` | 执行 DSL 查询 | 执行 |
-| 10 | `verify` | 断言独立验证 | 验证 |
-| 11 | `invoke_action` | 执行动作（审批/审计/幂等/dry-run） | 动作 |
+| 8 | `query_ontology` | 执行 DSL 查询 | 执行 |
+| 9 | `verify` | 断言独立验证 | 验证 |
+| 10 | `invoke_action` | 执行动作（审批/审计/幂等/dry-run） | 动作 |
 
 ---
 
@@ -206,34 +205,7 @@
 
 ---
 
-## 8. plan_task — 步骤骨架
-
-**功能**：按目标类型（`analysis` / `assertion` / `lookup` / `action` / `explanation` / `unknown`）返回
-**确定性工具步骤骨架**（如 recall → relate → property_values → plan_query
-→ query → verify），每步含参数模板与失败回退说明；Agent 填充后执行。
-
-**输入**：`goal`（✅，string）。
-
-**输出**：`{goal_type, steps: [{step, tool, args, description, on_failure}]}`
-
-```jsonc
-// 请求
-{"goal": "compare revenue by country"}
-// 响应（节选）
-{
-  "goal_type": "analysis",
-  "steps": [
-    {"step": 1, "tool": "recall_ontology", "args": {"query": "compare revenue by country", "top_k": 8},
-     "description": "discover the object types involved in the goal",
-     "on_failure": "If this step fails or the plan no longer fits the data, abandon the remaining skeleton..."},
-    {"step": 2, "tool": "relate", "args": {"concept_a": null, "concept_b": null}, "...": ""}
-  ]
-}
-```
-
----
-
-## 9. query_ontology — 执行查询
+## 8. query_ontology — 执行查询
 
 **功能**：执行 DSL 查询取实例：过滤、排序、分页（`cursor`）、单层遍历、
 聚合（`group_by` + sum/avg/count/min/max/median + `having`）、top-N；
@@ -279,7 +251,7 @@
 
 ---
 
-## 10. verify — 断言验证
+## 9. verify — 断言验证
 
 **功能**：**独立重跑**一条查询，逐条核对断言（`= ≠ > < ≥ ≤ ≈`，可带容差、
 按行锚定），返回逐条判定——防止 Agent 对自己的读数自证。
@@ -301,7 +273,7 @@
 
 ---
 
-## 11. invoke_action — 执行动作
+## 10. invoke_action — 执行动作
 
 **功能**：对实例执行动作：
 - **SQL 读**：直接执行，返回行。

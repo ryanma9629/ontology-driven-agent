@@ -19,7 +19,7 @@
 | 查询 | JSON 查询 DSL：过滤、投影、遍历、聚合、每组前 N（top-N）、排序、分页 | ✅ 已完成 |
 | 可信归因 | 答案级归因（行级引用 + 查询指纹 + schema 版本）、回答自检（✓/✗/~） | ✅ 已完成 |
 | 交互质量 | 主动澄清（`[clarify]` 回合，意图不明时反问而非猜）、自动依据段（概念/查询/引用/自检） | ✅ 已完成 |
-| 规划与执行 | `plan_task` 步骤骨架 + 同回合多个独立工具调用**并行执行**（≤4 并发，结果按序回填） | ✅ 已完成 |
+| 规划与执行 | 同回合多个独立工具调用**并行执行**（≤4 并发，结果按序回填）；任务规划/分解交由 Agent LLM（ADR-0009 边界） | ✅ 已完成 |
 | 动作完整化 | HTTP 动作执行（auth/headers/body 模板，复用审批/审计/幂等）+ dry-run 预览（SQL 回滚预览、HTTP 请求预览） | ✅ 已完成 |
 | 自我进化 | 失败自愈（失败重试规则 + 错误模式报告 tool×error_code）；边界 ADR-0009：会话/用户记忆属 Agent，服务只保留语义质量记忆 | ✅ 已完成 |
 | 语义召回 | 混合召回：精确匹配（名称+别名）优先，辅以向量余弦相似度 | ✅ 已完成 |
@@ -97,9 +97,8 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 | 6 | `plan_query` | 意图 → 校验过的候选 DSL | 关键词/词法分类 + 候选生成，全部须通过 `Query.model_validate` 校验 |
 | 7 | `query_ontology` | 执行查询（可带摘要、行级归因引用） | §3.3 全链路；`include_refs` 时每行附 `{row_key, fingerprint, schema_ver}` |
 | 8 | `verify` | 断言验证（等于/不等/大于/小于/约等于） | 独立重跑查询再比对（Decimal 精度、容差） |
-| 9 | `plan_task` | 目标 → 任务计划（分析/断言/查询/未知） | 词边界正则分类 + 步骤骨架 |
-| 10 | `invoke_action` | 执行有权限的动作 | §3.6 |
-| 11 | `ontology_domains` | 域索引 | 按域聚合概念清单 |
+| 9 | `invoke_action` | 执行有权限的动作 | §3.6 |
+| 10 | `ontology_domains` | 域索引 | 按域聚合概念清单 |
 
 **错误信封**：`{ok, data}` 成功 / `{ok:false, error:{code, message, hint, details}}` 失败；错误码：参数校验错误（validation_error）、未知概念（unknown_concept）、结构漂移（schema_drift）、权限拒绝（permission_denied）、动作待审批（action_needs_approval）、查询代价过高（query_too_expensive）、未找到（not_found）、数据库错误（db_error）、超时（timeout）、内部错误（internal_error）。
 
