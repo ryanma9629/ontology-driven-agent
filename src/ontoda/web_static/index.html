@@ -20,6 +20,7 @@
       </select>
     </label>
     <button id="toggle-trace" title="toggle trace pane">trace</button>
+    <button id="settings-btn">settings</button>
     <button id="new-session">new session</button>
   </header>
 
@@ -40,6 +41,44 @@
     </form>
     <div id="status">Ready</div>
   </footer>
+
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-body">
+      <h2>Settings</h2>
+      <label>T-Box
+        <input id="cfg-tbox" type="text" placeholder="examples/chinook.yaml" />
+      </label>
+      <label>A-Box (DSN)
+        <input id="cfg-abox" type="text" placeholder="postgresql+psycopg://..." />
+      </label>
+
+      <fieldset>
+        <legend>Chat</legend>
+        <label>model <input id="cfg-chat-model" type="text" /></label>
+        <label>base URL <input id="cfg-chat-base" type="text" /></label>
+        <label>API key <input id="cfg-chat-key" type="password" /></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Embedding</legend>
+        <label>provider
+          <select id="cfg-emb-provider">
+            <option value="openai">openai</option>
+            <option value="hash">hash</option>
+          </select>
+        </label>
+        <label class="emb-openai">model <input id="cfg-emb-model" type="text" /></label>
+        <label class="emb-openai">base URL <input id="cfg-emb-base" type="text" /></label>
+        <label class="emb-openai">API key <input id="cfg-emb-key" type="password" /></label>
+      </fieldset>
+
+      <div class="modal-actions">
+        <span id="cfg-error" class="error"></span>
+        <button id="cfg-cancel">cancel</button>
+        <button id="cfg-apply">apply</button>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

@@ -89,7 +89,8 @@ class ChatConfig(BaseModel):
 
 class OntodaConfig(BaseModel):
     tbox: Optional[str] = None
-    dsn: Optional[str] = None
+    abox: Optional[str] = None  # A-Box data source DSN (primary name)
+    dsn: Optional[str] = None  # deprecated alias for abox
     engine: EngineConfig = Field(default_factory=EngineConfig)
     recall: RecallConfig = Field(default_factory=RecallConfig)
     query: QueryConfig = Field(default_factory=QueryConfig)
@@ -100,6 +101,11 @@ class OntodaConfig(BaseModel):
     tui: TuiConfig = Field(default_factory=TuiConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     chat: ChatConfig = Field(default_factory=ChatConfig)
+
+    @property
+    def effective_abox(self) -> Optional[str]:
+        """A-Box DSN: abox wins, dsn is the deprecated fallback."""
+        return self.abox or self.dsn
 
 
 DEFAULT_CONFIG = OntodaConfig()
@@ -136,9 +142,9 @@ def load_config(path: Optional[str] = None) -> OntodaConfig:
             if value is not None:
                 setattr(model, key, _coerce(field.annotation, value))
 
-    # legacy top-level env names
+    # legacy top-level env names (ONTODA_ABOX primary, ONTODA_DSN fallback)
     if config.tbox is None:
         config.tbox = os.environ.get("ONTODA_TBOX")
-    if config.dsn is None:
-        config.dsn = os.environ.get("ONTODA_DSN")
+    if config.abox is None:
+        config.abox = os.environ.get("ONTODA_ABOX") or os.environ.get("ONTODA_DSN")
     return config

@@ -44,7 +44,7 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
         tenants[tenant_id] = TenantConfig(
             tenant_id=tenant_id,
             tbox_path=cfg["tbox"],
-            dsn=cfg["dsn"],
+            dsn=cfg.get("abox") or cfg.get("dsn"),
             api_key=cfg["api_key"],
             allow_write_actions=bool(cfg.get("allow_write_actions", False)),
             http_secrets=dict(cfg.get("http_secrets") or {}),

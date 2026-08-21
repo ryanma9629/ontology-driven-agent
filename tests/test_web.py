@@ -19,13 +19,31 @@ def _content_response(text: str) -> dict:
     return {"choices": [{"message": {"content": text, "tool_calls": None}}]}
 
 
-def _web_app(engine, handler):
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
-    chat = ChatClient(
-        "https://example.com/v1", "sk-test", "qwen-test",
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-    return create_web_app(service, chat)
+def _defaults() -> dict:
+    return {
+        "tbox": "examples/chinook.yaml",
+        "abox": "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook",
+        "chat": {"model": "qwen-test", "base_url": "https://example.com/v1", "api_key": "sk-test"},
+        "embedding": {"provider": "hash", "model": "", "base_url": "", "api_key": ""},
+    }
+
+
+def _web_app(engine, handler, defaults=None):
+    from ontoda.demo import ChatClient
+
+    defaults = defaults or _defaults()
+
+    def service_factory(tbox, abox, embedding_cfg):
+        # tests use the chinook tbox + provided engine regardless of config
+        return OntodaService(load_tbox("examples/chinook.yaml"), engine)
+
+    def chat_factory(chat_cfg):
+        return ChatClient(
+            chat_cfg["base_url"], chat_cfg["api_key"], chat_cfg["model"],
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+
+    return create_web_app(service_factory, chat_factory, defaults)
 
 
 def _fixed_app(engine, answer="hello"):
@@ -159,3 +177,67 @@ def test_session_streams_trace_then_answer(engine) -> None:
     kinds = [e["type"] for e in events]
     assert "trace" in kinds
     assert "answer" in kinds
+
+
+def test_config_get_returns_defaults(engine) -> None:
+    client = TestClient(_fixed_app(engine))
+    response = client.get("/config")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["config"]["tbox"] == "examples/chinook.yaml"
+    assert "chat" in body["config"]
+    assert "embedding" in body["config"]
+
+
+def test_config_apply_updates_and_drops_sessions(engine) -> None:
+    app = _fixed_app(engine, "hello")
+    client = TestClient(app)
+    client.post("/ask", json={"session_id": "s1", "question": "hi"})
+    assert "s1" in app.state.sessions
+
+    response = client.post("/config", json={"tbox": "examples/chinook.yaml", "abox": "postgresql+psycopg://u@h/d"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert "s1" not in app.state.sessions  # sessions cleared on apply
+
+
+def test_config_apply_reports_build_error(engine) -> None:
+    def service_factory(tbox, abox, embedding_cfg):
+        raise RuntimeError("bad tbox")
+
+    def chat_factory(chat_cfg):
+        return None
+
+    app = create_web_app(service_factory, chat_factory, _defaults())
+    client = TestClient(app)
+    response = client.post("/config", json={"tbox": "nope.yaml"})
+    assert response.status_code == 400
+    assert response.json()["ok"] is False
+    assert "bad tbox" in response.json()["error"]
+
+
+def test_lazy_build(engine) -> None:
+    """The service/chat are not built until /ask (or /config apply)."""
+    built = {"count": 0}
+
+    def service_factory(tbox, abox, embedding_cfg):
+        built["count"] += 1
+        return OntodaService(load_tbox("examples/chinook.yaml"), engine)
+
+    def chat_factory(chat_cfg):
+        from ontoda.demo import ChatClient
+
+        return ChatClient(
+            chat_cfg["base_url"], chat_cfg["api_key"], chat_cfg["model"],
+            client=httpx.Client(transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json=_content_response("hi"))
+            )),
+        )
+
+    app = create_web_app(service_factory, chat_factory, _defaults())
+    client = TestClient(app)
+    assert built["count"] == 0  # nothing built at startup
+    client.get("/config")  # still lazy
+    assert built["count"] == 0
+    client.post("/ask", json={"session_id": "s1", "question": "hi"})
+    assert built["count"] == 1  # built on first ask

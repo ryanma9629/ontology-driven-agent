@@ -54,9 +54,14 @@ def _add_service_args(parser: argparse.ArgumentParser) -> None:
         help="path to the T-Box YAML (env ONTODA_TBOX; default: ontoda.yaml)",
     )
     parser.add_argument(
+        "--abox",
+        default=None,
+        help="A-Box PostgreSQL DSN (env ONTODA_ABOX; default: 127.0.0.1:55433/chinook)",
+    )
+    parser.add_argument(
         "--dsn",
         default=None,
-        help="SQLAlchemy DSN for the tenant PostgreSQL (env ONTODA_DSN; required)",
+        help="deprecated alias for --abox (env ONTODA_DSN)",
     )
     parser.add_argument(
         "--allow-write-actions",
@@ -97,8 +102,8 @@ def _load_config(args: argparse.Namespace):
 
 def _require_dsn(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     config = _load_config(args)
-    if not (args.dsn or config.dsn or os.environ.get("ONTODA_DSN")):
-        parser.error("--dsn is required (or set ONTODA_DSN / config dsn)")
+    if not (args.abox or args.dsn or config.effective_abox or os.environ.get("ONTODA_ABOX") or os.environ.get("ONTODA_DSN")):
+        parser.error("--abox is required (or set ONTODA_ABOX / config abox)")
 
 
 def _make_service(args: argparse.Namespace):
@@ -112,9 +117,15 @@ def _make_service(args: argparse.Namespace):
         or os.environ.get("ONTODA_TBOX")
         or "ontoda.yaml"
     )
-    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    dsn = (
+        args.abox
+        or args.dsn
+        or config.effective_abox
+        or os.environ.get("ONTODA_ABOX")
+        or os.environ.get("ONTODA_DSN")
+    )
     if not dsn:
-        raise SystemExit("error: --dsn is required (or set ONTODA_DSN / config dsn)")
+        raise SystemExit("error: --abox is required (or set ONTODA_ABOX / config abox)")
     embedder = embedder_from_env(
         provider=args.embedding_provider,
         model=args.embedding_model,
@@ -183,7 +194,7 @@ def _run_drift_check(args: argparse.Namespace) -> int:
 
     config = load_config(args.config)
     tbox_path = args.tbox or config.tbox or os.environ.get("ONTODA_TBOX") or "ontoda.yaml"
-    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    dsn = args.abox or args.dsn or config.effective_abox or os.environ.get("ONTODA_ABOX") or os.environ.get("ONTODA_DSN")
     tbox = load_tbox(tbox_path)
     engine = sa.create_engine(dsn)
     try:
@@ -210,7 +221,7 @@ def _run_approvals(args: argparse.Namespace) -> int:
     from .config import load_config
 
     config = load_config(args.config)
-    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    dsn = args.abox or args.dsn or config.effective_abox or os.environ.get("ONTODA_ABOX") or os.environ.get("ONTODA_DSN")
     engine = sa.create_engine(dsn)
     try:
         if args.approval_cmd == "list":
@@ -252,7 +263,7 @@ def _run_snapshots(args: argparse.Namespace) -> int:
     from .snapshots import gc_snapshots, list_snapshots
 
     config = load_config(args.config)
-    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    dsn = args.abox or args.dsn or config.effective_abox or os.environ.get("ONTODA_ABOX") or os.environ.get("ONTODA_DSN")
     engine = sa.create_engine(dsn)
     try:
         if args.snapshot_cmd == "list":
@@ -318,7 +329,7 @@ def _run_feedback(args: argparse.Namespace) -> int:
     from . import feedback
 
     config = _load_config(args)
-    dsn = args.dsn or config.dsn or os.environ.get("ONTODA_DSN")
+    dsn = args.abox or args.dsn or config.effective_abox or os.environ.get("ONTODA_ABOX") or os.environ.get("ONTODA_DSN")
     engine = sa.create_engine(dsn)
     try:
         min_downvotes = args.min_downvotes or config.service.feedback_min_downvotes
@@ -399,21 +410,65 @@ def _require_chat(args: argparse.Namespace) -> int:
 
 
 def _run_web(args: argparse.Namespace) -> int:
-    _require_dsn(args, _WEB_PARSER)
     import uvicorn
 
+    from dotenv import load_dotenv
+
     from .demo import ChatClient
+    from .service import OntodaService
     from .web import create_web_app
 
-    if _require_chat(args):
-        return 1
-    chat_base, chat_key, chat_model, chat_timeout, _max_turns, config = _chat_settings(args)
-    service = _make_service(args)
-    app = create_web_app(
-        service,
-        ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
-        agent_config=config.agent,
+    load_dotenv()
+
+    # No dsn/chat required up front: the page resolves them. Resolve the
+    # editable defaults now (env/config > hardcoded Chinook localhost).
+    config = _load_config(args)
+    defaults = {
+        "tbox": (
+            args.tbox or config.tbox or os.environ.get("ONTODA_TBOX")
+            or "examples/chinook.yaml"
+        ),
+        "abox": (
+            args.abox or args.dsn or config.effective_abox
+            or os.environ.get("ONTODA_ABOX") or os.environ.get("ONTODA_DSN")
+            or "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook"
+        ),
+        "chat": {
+            "model": args.chat_model or os.environ.get("ONTODA_CHAT_MODEL") or config.chat.model or "",
+            "base_url": args.chat_base_url or os.environ.get("ONTODA_CHAT_BASE_URL") or config.chat.base_url or "",
+            "api_key": args.chat_api_key or os.environ.get("ONTODA_CHAT_API_KEY") or os.environ.get("ONTODA_EMBEDDING_API_KEY") or "",
+        },
+        "embedding": {
+            "provider": args.embedding_provider or os.environ.get("ONTODA_EMBEDDING_PROVIDER") or config.embedding.provider or "openai",
+            "model": args.embedding_model or os.environ.get("ONTODA_EMBEDDING_MODEL") or config.embedding.model or "",
+            "base_url": args.embedding_base_url or os.environ.get("ONTODA_EMBEDDING_BASE_URL") or config.embedding.base_url or "",
+            "api_key": args.embedding_api_key or os.environ.get("ONTODA_EMBEDDING_API_KEY") or "",
+        },
+    }
+    chat_timeout = args.chat_timeout or float(
+        os.environ.get("ONTODA_CHAT_TIMEOUT") or config.agent.chat_timeout
     )
+
+    def service_factory(tbox: str, abox: str, embedding_cfg: dict):
+        from .recall.factory import embedder_from_env
+
+        embedder = embedder_from_env(
+            provider=embedding_cfg.get("provider"),
+            model=embedding_cfg.get("model"),
+            base_url=embedding_cfg.get("base_url"),
+            api_key=embedding_cfg.get("api_key"),
+        )
+        return OntodaService.from_config(
+            tbox, abox, embedder=embedder, config=config
+        )
+
+    def chat_factory(chat_cfg: dict):
+        return ChatClient(
+            chat_cfg["base_url"], chat_cfg["api_key"], chat_cfg["model"],
+            timeout=chat_timeout,
+        )
+
+    app = create_web_app(service_factory, chat_factory, defaults, agent_config=config.agent)
     print(f"\u2713 ontoda web at http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port)
     return 0

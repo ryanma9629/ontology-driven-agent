@@ -222,3 +222,81 @@ $("#new-session").addEventListener("click", () => {
 
 connect();
 questionEl.focus();
+
+/* ---------- settings modal ---------- */
+const modal = $("#settings-modal");
+const cfgError = $("#cfg-error");
+
+function fillConfig(cfg) {
+  $("#cfg-tbox").value = cfg.tbox || "";
+  $("#cfg-abox").value = cfg.abox || "";
+  $("#cfg-chat-model").value = cfg.chat?.model || "";
+  $("#cfg-chat-base").value = cfg.chat?.base_url || "";
+  $("#cfg-chat-key").value = cfg.chat?.api_key || "";
+  $("#cfg-emb-provider").value = cfg.embedding?.provider || "openai";
+  $("#cfg-emb-model").value = cfg.embedding?.model || "";
+  $("#cfg-emb-base").value = cfg.embedding?.base_url || "";
+  $("#cfg-emb-key").value = cfg.embedding?.api_key || "";
+  toggleEmbeddingFields();
+}
+
+function toggleEmbeddingFields() {
+  const hash = $("#cfg-emb-provider").value === "hash";
+  document.querySelectorAll(".emb-openai").forEach((el) => {
+    el.style.display = hash ? "none" : "block";
+  });
+}
+
+async function loadConfig() {
+  const res = await fetch("/config");
+  const body = await res.json();
+  fillConfig(body.config);
+}
+
+function collectedConfig() {
+  return {
+    tbox: $("#cfg-tbox").value.trim(),
+    abox: $("#cfg-abox").value.trim(),
+    chat: {
+      model: $("#cfg-chat-model").value.trim(),
+      base_url: $("#cfg-chat-base").value.trim(),
+      api_key: $("#cfg-chat-key").value,
+    },
+    embedding: {
+      provider: $("#cfg-emb-provider").value,
+      model: $("#cfg-emb-model").value.trim(),
+      base_url: $("#cfg-emb-base").value.trim(),
+      api_key: $("#cfg-emb-key").value,
+    },
+  };
+}
+
+$("#settings-btn").addEventListener("click", async () => {
+  await loadConfig();
+  cfgError.textContent = "";
+  modal.classList.remove("hidden");
+});
+$("#cfg-cancel").addEventListener("click", () => modal.classList.add("hidden"));
+$("#cfg-emb-provider").addEventListener("change", toggleEmbeddingFields);
+
+$("#cfg-apply").addEventListener("click", async () => {
+  cfgError.textContent = "";
+  const res = await fetch("/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(collectedConfig()),
+  });
+  const body = await res.json();
+  if (!res.ok || body.ok === false) {
+    cfgError.textContent = body.error || "apply failed";
+    return;
+  }
+  // config applied: start a fresh session with the new service
+  modal.classList.add("hidden");
+  sessionId = newSessionId();
+  messagesEl.innerHTML = "";
+  traceEl.innerHTML = "";
+  setBusy(false);
+  statusEl.textContent = "config applied";
+  connect();
+});

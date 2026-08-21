@@ -141,3 +141,34 @@ body { display: flex; flex-direction: column; }
 
 .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -1px; margin-right: 6px; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---- settings modal ---- */
+.modal {
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,.55);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 10;
+}
+.modal.hidden { display: none; }
+.modal-body {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 8px; padding: 18px 20px; width: 460px; max-width: 92vw;
+  max-height: 90vh; overflow-y: auto;
+}
+.modal-body h2 { margin: 0 0 14px; font-size: 16px; }
+.modal-body label { display: block; margin: 10px 0; font-size: 13px; color: var(--muted); }
+.modal-body input, .modal-body select {
+  display: block; width: 100%; margin-top: 4px;
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 5px; padding: 7px 9px;
+  font-size: 13px; font-family: var(--mono);
+}
+.modal-body fieldset { border: 1px solid var(--border); border-radius: 6px; margin: 14px 0; padding: 8px 12px; }
+.modal-body legend { color: var(--primary); font-size: 12px; padding: 0 6px; }
+.modal-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+.modal-actions .error { color: var(--danger); font-size: 12px; flex: 1; }
+.modal-actions button {
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 5px; padding: 7px 14px; cursor: pointer;
+}
+#cfg-apply { background: var(--primary); color: #fff; border: none; }

@@ -65,7 +65,24 @@ def test_legacy_tbox_dsn_env(monkeypatch) -> None:
     monkeypatch.setenv("ONTODA_DSN", "postgresql://u@h/d")
     config = load_config(path="/nonexistent.yaml")
     assert config.tbox == "t.yaml"
-    assert config.dsn == "postgresql://u@h/d"
+    assert config.abox == "postgresql://u@h/d"  # ONTODA_DSN -> abox (deprecated alias)
+
+
+def test_abox_env_preferred_over_dsn(monkeypatch) -> None:
+    monkeypatch.setenv("ONTODA_ABOX", "postgresql://abox/d")
+    monkeypatch.setenv("ONTODA_DSN", "postgresql://dsn/d")
+    config = load_config(path="/nonexistent.yaml")
+    assert config.abox == "postgresql://abox/d"
+    assert config.effective_abox == "postgresql://abox/d"
+
+
+def test_yaml_dsn_falls_back_to_abox(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("ONTODA_ABOX", raising=False)
+    monkeypatch.delenv("ONTODA_DSN", raising=False)
+    path = tmp_path / "ontoda.config.yaml"
+    path.write_text("dsn: postgresql://legacy/d\n")
+    config = load_config(str(path))
+    assert config.effective_abox == "postgresql://legacy/d"
 
 
 def test_engine_defaults_flow_from_config(monkeypatch) -> None:

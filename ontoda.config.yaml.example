@@ -3,7 +3,8 @@
 # Active file: ./ontoda.config.yaml (or --config <path> / ONTODA_CONFIG).
 
 # tbox: examples/chinook.yaml      # or --tbox / ONTODA_TBOX
-# dsn: postgresql+psycopg://...    # or --dsn / ONTODA_DSN (required for service commands)
+# abox: postgresql+psycopg://...  # A-Box data source DSN (or --abox / ONTODA_ABOX)
+# dsn: ...                        # deprecated alias for abox
 
 engine:
   statement_timeout_ms: 5000
