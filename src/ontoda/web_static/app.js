@@ -33,6 +33,11 @@ const KIND_STYLE = {
   chat_request:     { icon: "→", color: "var(--muted)" },
 };
 
+const INPUT_KINDS = new Set(["llm_tool_calls", "chat_request"]);
+function directionFor(kind) {
+  return INPUT_KINDS.has(kind) ? "in" : "out";
+}
+
 function summarize(kind, payload) {
   switch (kind) {
     case "recall_ontology":
@@ -78,12 +83,15 @@ function jsonHighlight(value) {
 function renderTrace(event) {
   const { kind, payload } = event;
   const style = KIND_STYLE[kind] || { icon: "•", color: "var(--muted)" };
+  const dir = directionFor(kind);
   const entry = document.createElement("div");
-  entry.className = "trace-entry";
+  entry.className = `trace-entry ${dir}`;
 
   const head = document.createElement("div");
   head.className = "trace-head";
-  head.innerHTML = `<span class="trace-icon">${style.icon}</span>` +
+  const badge = dir === "in" ? "▶ in" : "◀ out";
+  head.innerHTML = `<span class="dir-badge ${dir}">${badge}</span>` +
+    `<span class="trace-icon">${style.icon}</span>` +
     `<span class="trace-name" style="color:${style.color}">${kind}</span>` +
     `<span class="trace-meta">${summarize(kind, payload)}</span>`;
   entry.appendChild(head);

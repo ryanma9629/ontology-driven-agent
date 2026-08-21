@@ -197,3 +197,14 @@ body { display: flex; flex-direction: column; }
   transition: opacity .2s;
 }
 #toast.hidden { opacity: 0; pointer-events: none; }
+
+/* ---- trace direction (in = agent intent, out = tool result) ---- */
+.trace-entry { border-left: 3px solid transparent; padding-left: 8px; }
+.trace-entry.in { border-left-color: var(--primary); }
+.trace-entry.out { border-left-color: var(--secondary); }
+.dir-badge {
+  font-size: 10px; font-weight: 700; text-transform: uppercase;
+  padding: 1px 5px; border-radius: 3px; letter-spacing: .5px;
+}
+.dir-badge.in { color: var(--primary); background: rgba(127,90,240,.15); }
+.dir-badge.out { color: var(--secondary); background: rgba(0,179,104,.15); }
