@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 
-from ontoda.demo import TracePrinter
+from oda.demo import TracePrinter
 
 
 def _query_payload() -> dict:

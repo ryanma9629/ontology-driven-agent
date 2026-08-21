@@ -6,24 +6,24 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from ontoda.api.app import create_app
-from ontoda.feedback import report
-from ontoda.service import OntodaService
-from ontoda.tenants import TenantRegistry
-from ontoda.tbox.loader import load_tbox
+from oda.api.app import create_app
+from oda.feedback import report
+from oda.service import OdaService
+from oda.tenants import TenantRegistry
+from oda.tbox.loader import load_tbox
 
 API_KEY = "test-key"
 
 
 @pytest.fixture(scope="module")
 def service(engine):
-    return OntodaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
+    return OdaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
 
 
 def test_record_and_report_suggests_aliases(service, engine) -> None:
     # isolate: the feedback table persists across runs
     with engine.begin() as conn:
-        conn.execute(sa.text("DELETE FROM ontoda.recall_feedback WHERE tenant = 'acme'"))
+        conn.execute(sa.text("DELETE FROM oda.recall_feedback WHERE tenant = 'acme'"))
     # a query that keeps getting thumbs-down for a concept suggests aliases
     for _ in range(3):
         service.recall_feedback("bill", "Invoice", liked=False)
@@ -51,7 +51,7 @@ def test_feedback_report_returns_query_words_as_candidate_aliases(service, engin
 def test_rest_feedback_endpoint(engine) -> None:
     registry = TenantRegistry()
     registry.register_service(
-        API_KEY, OntodaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
+        API_KEY, OdaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
     )
     client = TestClient(create_app(registry))
     ok = client.post(
@@ -71,7 +71,7 @@ def test_rest_feedback_endpoint(engine) -> None:
 
 def test_record_question_and_report(service, engine) -> None:
     with engine.begin() as conn:
-        conn.execute(sa.text("DELETE FROM ontoda.question_feedback WHERE tenant = 'acme'"))
+        conn.execute(sa.text("DELETE FROM oda.question_feedback WHERE tenant = 'acme'"))
     attempts = [{"tool": "query_ontology", "arguments": {"select": "Invoice"}, "outcome": True}]
     service.record_question("top countries?", succeeded=False, attempts=attempts)
     service.record_question("top countries?", succeeded=False, attempts=attempts)
@@ -87,18 +87,18 @@ def test_record_question_and_report(service, engine) -> None:
 
 def test_question_report_empty_without_failures(service, engine) -> None:
     with engine.begin() as conn:
-        conn.execute(sa.text("DELETE FROM ontoda.question_feedback WHERE tenant = 'acme'"))
+        conn.execute(sa.text("DELETE FROM oda.question_feedback WHERE tenant = 'acme'"))
     service.record_question("fine question", succeeded=True, attempts=[])
     assert service.question_feedback_report(min_failures=1)["failed_questions"] == []
 
 
 def test_error_report_aggregates_by_tool_and_code(service, engine) -> None:
     """Failed-question attempts aggregate by (tool, error_code)."""
-    from ontoda.feedback import error_report, record_question
+    from oda.feedback import error_report, record_question
 
     with engine.begin() as conn:
         conn.execute(
-            sa.text("DELETE FROM ontoda.question_feedback WHERE tenant = 'acme'")
+            sa.text("DELETE FROM oda.question_feedback WHERE tenant = 'acme'")
         )
     record_question(
         engine, tenant="acme", snapshot_hash="h",

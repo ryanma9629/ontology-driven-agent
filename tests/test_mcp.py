@@ -6,14 +6,14 @@ import asyncio
 
 import pytest
 
-from ontoda.api.mcp import create_mcp
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
+from oda.api.mcp import create_mcp
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
 
 
 @pytest.fixture(scope="module")
 def mcp(engine):
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
     return create_mcp(service)
 
 

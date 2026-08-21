@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from ontoda.drift import MappingIssue, check_mapping
-from ontoda.tbox.loader import load_tbox, parse_tbox
+from oda.drift import MappingIssue, check_mapping
+from oda.tbox.loader import load_tbox, parse_tbox
 
 
 def test_chinook_mapping_has_no_issues(engine) -> None:
@@ -57,7 +57,7 @@ def test_jsonpath_base_column_checked(engine, tmp_path) -> None:
             "object_types": {
                 "Demo": {
                     "description": "jsonb demo",
-                    "source": "ontoda_meta_demo",
+                    "source": "oda_meta_demo",
                     "key": "id",
                     "properties": {
                         "tier": {"type": "string", "source": "meta.tier"},
@@ -70,7 +70,7 @@ def test_jsonpath_base_column_checked(engine, tmp_path) -> None:
     with engine.begin() as conn:
         conn.execute(
             sa.text(
-                "CREATE TABLE IF NOT EXISTS ontoda_meta_demo "
+                "CREATE TABLE IF NOT EXISTS oda_meta_demo "
                 "(id INT PRIMARY KEY, meta JSONB NOT NULL)"
             )
         )

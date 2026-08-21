@@ -10,7 +10,7 @@ import asyncio
 
 from textual.widgets import Markdown, RichLog, Static
 
-from ontoda.tui import OntodaTUI, _TraceRenderer, _configure_kitty_protocol
+from oda.tui import OdaTUI, _TraceRenderer, _configure_kitty_protocol
 
 
 class _FakeConversation:
@@ -63,7 +63,7 @@ def test_submit_question_mounts_answer() -> None:
         return made["conv"]
 
     async def run() -> None:
-        app = OntodaTUI(factory)
+        app = OdaTUI(factory)
         async with app.run_test() as pilot:
             # Ready state on mount.
             assert str(app.query_one("#status", Static).render()) == (
@@ -126,7 +126,7 @@ def test_answer_self_check_line_rendered() -> None:
         return made["conv"]
 
     async def run() -> None:
-        app = OntodaTUI(factory)
+        app = OdaTUI(factory)
         async with app.run_test() as pilot:
             input_widget = app.query_one("#input")
             input_widget.value = "how many?"
@@ -173,7 +173,7 @@ def test_verbose_enables_trace_renderer() -> None:
         return _FakeConversation(trace_cb)
 
     async def run() -> None:
-        app = OntodaTUI(factory, verbose_level=2)
+        app = OdaTUI(factory, verbose_level=2)
         async with app.run_test():
             assert isinstance(made["trace_cb"], _TraceRenderer)
             assert app.query_one("#trace", RichLog).display is True
@@ -190,7 +190,7 @@ def test_trace_panel_renders_formatted_colored_events() -> None:
         return _TracingConversation(trace_cb)
 
     async def run() -> None:
-        app = OntodaTUI(factory, verbose_level=2)
+        app = OdaTUI(factory, verbose_level=2)
         async with app.run_test() as pilot:
             input_widget = app.query_one("#input")
             input_widget.value = "top albums?"
@@ -226,7 +226,7 @@ def test_echo_escapes_markup_and_preserves_cjk() -> None:
     question = "查一下 [测试] 占比 50%[x]"
 
     async def run() -> None:
-        app = OntodaTUI(factory)
+        app = OdaTUI(factory)
         async with app.run_test() as pilot:
             input_widget = app.query_one("#input")
             input_widget.value = question
@@ -292,7 +292,7 @@ def test_clarification_rendered_as_prompt() -> None:
         return made["conv"]
 
     async def run() -> None:
-        app = OntodaTUI(factory)
+        app = OdaTUI(factory)
         async with app.run_test() as pilot:
             input_widget = app.query_one("#input")
             input_widget.value = "what is the total?"
@@ -319,7 +319,7 @@ def test_grounding_block_rendered() -> None:
         return made["conv"]
 
     async def run() -> None:
-        app = OntodaTUI(factory)
+        app = OdaTUI(factory)
         async with app.run_test() as pilot:
             input_widget = app.query_one("#input")
             input_widget.value = "top albums?"

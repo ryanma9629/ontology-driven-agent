@@ -6,9 +6,9 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from ontoda.api.app import create_app
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
+from oda.api.app import create_app
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
 
 TEST_DSN_URL = "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook"
 
@@ -21,12 +21,12 @@ def _post(client, url, payload):
 
 
 def _make_client(engine, service=None, **kwargs):
-    from ontoda.tenants import TenantRegistry
+    from oda.tenants import TenantRegistry
 
     registry = TenantRegistry()
     registry.register_service(
         API_KEY,
-        service or OntodaService(load_tbox("examples/chinook.yaml"), engine, **kwargs),
+        service or OdaService(load_tbox("examples/chinook.yaml"), engine, **kwargs),
     )
     return TestClient(create_app(registry))
 
@@ -97,7 +97,7 @@ def test_schema_drift_mapped_from_missing_table(tmp_path, engine) -> None:
         "      a: { type: string }\n",
         encoding="utf-8",
     )
-    client = _make_client(engine, service=OntodaService(load_tbox(str(yaml_file)), engine))
+    client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))
     body = _post(client, "/tools/query_ontology", {"query": {"select": "Ghost"}}).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "schema_drift"
@@ -126,7 +126,7 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
     )
     try:
         client = _make_client(
-            timeout_engine, service=OntodaService(load_tbox(str(yaml_file)), timeout_engine)
+            timeout_engine, service=OdaService(load_tbox(str(yaml_file)), timeout_engine)
         )
         body = _post(
             client, "/tools/query_ontology", {"query": {"select": "Sleepy", "limit": 1}}
@@ -150,7 +150,7 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
         "        source: \"1/0\"\n",
         encoding="utf-8",
     )
-    client = _make_client(engine, service=OntodaService(load_tbox(str(yaml_file)), engine))
+    client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))
     response = _post(client, "/tools/query_ontology", {"query": {"select": "Boom"}})
     body = response.json()
     assert body["ok"] is False

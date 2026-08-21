@@ -9,11 +9,11 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from ontoda.query.dsl import Query
-from ontoda.query.errors import QueryError
-from ontoda.query.executor import QueryExecutor
-from ontoda.query.rewrite import build_query
-from ontoda.tbox.loader import load_tbox, parse_tbox
+from oda.query.dsl import Query
+from oda.query.errors import QueryError
+from oda.query.executor import QueryExecutor
+from oda.query.rewrite import build_query
+from oda.tbox.loader import load_tbox, parse_tbox
 
 
 @pytest.fixture(scope="module")
@@ -133,12 +133,12 @@ def test_many_to_many_filter_through_join_table(executor, tbox) -> None:
 def test_jsonpath_property_extraction(engine, executor) -> None:
     with engine.begin() as conn:
         conn.execute(
-            sa.text("CREATE TABLE IF NOT EXISTS ontoda_meta_demo (id INT PRIMARY KEY, meta JSONB NOT NULL)")
+            sa.text("CREATE TABLE IF NOT EXISTS oda_meta_demo (id INT PRIMARY KEY, meta JSONB NOT NULL)")
         )
-        conn.execute(sa.text("TRUNCATE ontoda_meta_demo"))
+        conn.execute(sa.text("TRUNCATE oda_meta_demo"))
         conn.execute(
             sa.text(
-                "INSERT INTO ontoda_meta_demo VALUES (1, '{\"tier\": \"gold\"}'), (2, '{\"tier\": \"vip\"}')"
+                "INSERT INTO oda_meta_demo VALUES (1, '{\"tier\": \"gold\"}'), (2, '{\"tier\": \"vip\"}')"
             )
         )
     mini = parse_tbox(
@@ -146,7 +146,7 @@ def test_jsonpath_property_extraction(engine, executor) -> None:
             "object_types": {
                 "Demo": {
                     "description": "jsonb demo",
-                    "source": "ontoda_meta_demo",
+                    "source": "oda_meta_demo",
                     "key": "id",
                     "properties": {"tier": {"type": "string", "source": "meta.tier"}},
                 }

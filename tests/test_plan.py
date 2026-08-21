@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from ontoda.errors import OntodaError
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
+from oda.errors import OdaError
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
 
 
 @pytest.fixture(scope="module")
 def service(engine):
-    return OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    return OdaService(load_tbox("examples/chinook.yaml"), engine)
 
 
 def test_plan_query_grounds_explicit_hints(service) -> None:
@@ -68,7 +68,7 @@ def test_plan_query_all_candidates_are_valid_dsl(service) -> None:
         "customer genre spend",
         {"concepts": ["InvoiceLine"], "group_by": ["track.genre.name"]},
     )
-    from ontoda.query.dsl import Query
+    from oda.query.dsl import Query
 
     for c in result["candidates"]:
         Query.model_validate(c["dsl"])  # must not raise

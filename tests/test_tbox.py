@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from ontoda.tbox.loader import TBoxError, load_tbox, parse_tbox
-from ontoda.tbox.model import TBox
+from oda.tbox.loader import TBoxError, load_tbox, parse_tbox
+from oda.tbox.model import TBox
 
 VALID = {
     "version": 1,
@@ -49,7 +49,7 @@ def test_minimal_valid() -> None:
 
 
 def test_example_file_is_valid() -> None:
-    tbox = load_tbox("examples/ontoda.yaml")
+    tbox = load_tbox("examples/oda.yaml")
     assert tbox.object_types["Order"].actions["cancel"].effect == "sql"
     assert tbox.object_types["Order"].links["customer"].target == "Customer"
     assert tbox.warnings == []

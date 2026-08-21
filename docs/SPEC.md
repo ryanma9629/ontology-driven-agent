@@ -1,4 +1,4 @@
-# Ontoda — Specification
+# ontology-driven-agent — Specification
 
 Status: accepted (grilling session consensus). Companion to the glossary in [`../CONTEXT.md`](../CONTEXT.md) and the decision log in [`./adr/`](./adr/).
 
@@ -6,24 +6,24 @@ Status: accepted (grilling session consensus). Companion to the glossary in [`..
 
 Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 
-- T-Box loader/validator (`ontoda validate`) — §4
-- Query DSL + SQL rewrite + executor with pagination (`ontoda.query`) — §6, §9
-- Hybrid recall over pgvector (`ontoda.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
+- T-Box loader/validator (`oda validate`) — §4
+- Query DSL + SQL rewrite + executor with pagination (`oda.query`) — §6, §9
+- Hybrid recall over pgvector (`oda.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
 - REST + MCP transports with ten tools and the §8 envelope — §7, §8
 - T-Box retrieval: `relate` (path search), `property_values` (value domains),
   `sample` (instance peek), `plan_query` (grounded query authoring),
   `verify` (claim verification), `query_ontology.digest` (result summary) — §7
 - Query DSL: aggregation (`group_by`/`aggregate`/`having`), `top_n` per group,
   `distinct`, `median`, 1:N/M:N N+1 traverse — §6
-- Multi-tenancy with API-key auth (`ONTODA_TENANTS`) — §12
-- Action audit (writes mandatory, failures recorded via savepoints), approval flow (`ontoda approvals`), idempotency keys — §10, §13, ADR-0006
-- Snapshot registry + GC (`ontoda index`, `ontoda snapshots`) — §11, ADR-0005
-- Schema-drift checks (`ontoda drift-check`) and query-time `schema_drift` mapping — §9, ADR-0005
+- Multi-tenancy with API-key auth (`ODA_TENANTS`) — §12
+- Action audit (writes mandatory, failures recorded via savepoints), approval flow (`oda approvals`), idempotency keys — §10, §13, ADR-0006
+- Snapshot registry + GC (`oda index`, `oda snapshots`) — §11, ADR-0005
+- Schema-drift checks (`oda drift-check`) and query-time `schema_drift` mapping — §9, ADR-0005
 - Statement timeout (default 5000 ms) with `timeout` error mapping — §9
 - Per-tool metrics (`GET /metrics`, Prometheus text) + structured JSON request logs — §13
-- OpenTelemetry traces (`ONTODA_OTEL_ENDPOINT`; tool/service/HTTP spans) — §13
-- Recall feedback loop (`POST /feedback/recall`, `ontoda feedback report` — thumbs-down → alias suggestions) — §13
-- Reference pull-based demo agent (`ontoda demo`, OpenAI-compatible chat) with a
+- OpenTelemetry traces (`ODA_OTEL_ENDPOINT`; tool/service/HTTP spans) — §13
+- Recall feedback loop (`POST /feedback/recall`, `oda feedback report` — thumbs-down → alias suggestions) — §13
+- Reference pull-based demo agent (`oda demo`, OpenAI-compatible chat) with a
   Textual full-screen TUI for interactive TTY sessions — §3, F1-B
 - Answer-level attribution (`query_ontology.include_refs`: per-row `row_key` +
   query `fingerprint` + `schema_ver`, query-level for aggregations) and a
@@ -45,18 +45,18 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
   and returns the request an HTTP effect would send, without sending it — §10
 - Failure self-healing (F2): the demo agent retries a failed tool call once
   with corrected arguments before switching approach (prompt rule), and
-  `ontoda feedback report` surfaces dominant failure modes aggregated by
+  `oda feedback report` surfaces dominant failure modes aggregated by
   (tool, error_code) — §13
 - ADR-0009: sessions, conversation history, and user memory are explicitly
   outside the service boundary (agents manage their own context); the service
   keeps only semantic-quality memory (feedback, failure modes, eval) — §3, §12
-- Central configuration: `ontoda.config.yaml` (+ `ONTODA_<SECTION>_<KEY>` env
+- Central configuration: `oda.config.yaml` (+ `ODA_<SECTION>_<KEY>` env
   overrides) parameterizes the engine (recall/query/relate/digest), service
   limits, agent loop, and TUI; code defaults unchanged — §9, §11
-- Web UI (`ontoda web`): a browser front-end for the demo agent with a chat
+- Web UI (`oda web`): a browser front-end for the demo agent with a chat
   pane and a trace pane side by side; trace events stream over SSE, one
   in-memory Conversation per tab — §3
-- Recall golden-set evaluation (`ontoda eval-recall`, precision@k/recall@k, CI gates) — §13
+- Recall golden-set evaluation (`oda eval-recall`, precision@k/recall@k, CI gates) — §13
 
 Deviations from this document, as implemented:
 
@@ -77,9 +77,9 @@ Deviations from this document, as implemented:
 
 ## 1. Purpose and scope
 
-Ontoda is a **general-purpose, ontology-driven agent** product. It lets an agent query a project's ontology at runtime and inject the relevant schema and data into its context, so the agent can write reports, make decisions, and call tools grounded in a shared domain model.
+ontology-driven-agent is a **general-purpose, ontology-driven agent** product. It lets an agent query a project's ontology at runtime and inject the relevant schema and data into its context, so the agent can write reports, make decisions, and call tools grounded in a shared domain model.
 
-It is **not** a natural-language-to-SQL / text-to-SQL product. The ontology is the agent's *world model*, not a thin BI semantic layer. Ontoda is agent-agnostic: it hosts no agent of its own and integrates with any agent that can call tools.
+It is **not** a natural-language-to-SQL / text-to-SQL product. The ontology is the agent's *world model*, not a thin BI semantic layer. ontology-driven-agent is agent-agnostic: it hosts no agent of its own and integrates with any agent that can call tools.
 
 **In scope (v1)**: object types, properties, links, actions; projection-style virtual mapping onto an existing PostgreSQL schema; hybrid (exact + semantic) recall over the T-Box; deterministic structured queries over the A-Box; permissioned actions.
 
@@ -104,7 +104,7 @@ The authoritative definitions live in [`CONTEXT.md`](../CONTEXT.md). The terms t
 
 ## 3. Product form, architecture, and integration
 
-Ontoda does not host its own agent. It is an agent-agnostic service: the customer's agent is the reasoning brain, and Ontoda is its reference library and query engine. Integration is **pull-based** — the agent calls the five tools to place ontology content into its own context — rather than push-based automatic context injection, because push requires controlling the agent's loop, which is impossible across arbitrary third-party agents.
+ontology-driven-agent does not host its own agent. It is an agent-agnostic service: the customer's agent is the reasoning brain, and ontology-driven-agent is its reference library and query engine. Integration is **pull-based** — the agent calls the five tools to place ontology content into its own context — rather than push-based automatic context injection, because push requires controlling the agent's loop, which is impossible across arbitrary third-party agents.
 
 | Layer | Choice |
 |---|---|
@@ -115,7 +115,7 @@ Ontoda does not host its own agent. It is an agent-agnostic service: the custome
 | Agent surface | MCP server (streamable HTTP + stdio) + REST API + thin SDK shims (LangChain / OpenAI / Anthropic) — all exposing the same five tools |
 | Embedding model | Pluggable provider (default: any 1536-dim model); stored in pgvector |
 
-**Deployment**: SaaS multi-tenant (`tenant_id → (ontoda.yaml path, PostgreSQL connection, API key)`) **and** a self-hostable image for customers who will not expose their production database to an external service. Self-hosted installs connect over local stdio or in-network HTTP.
+**Deployment**: SaaS multi-tenant (`tenant_id → (oda.yaml path, PostgreSQL connection, API key)`) **and** a self-hostable image for customers who will not expose their production database to an external service. Self-hosted installs connect over local stdio or in-network HTTP.
 
 **Reference harness**: a minimal reference agent ships as a demo and integration example — not as a product line. It also validates whether push-style automatic injection deserves a place in v2.
 
@@ -362,7 +362,7 @@ Rationale: [`0005-versioned-tbox-snapshots.md`](./adr/0005-versioned-tbox-snapsh
 
 ## 12. Multi-tenancy
 
-One service hosts many tenants; each tenant is isolated by `tenant_id → (ontoda.yaml, PostgreSQL connection, API key)`. Implement single-tenant first, but keep the `tenant_id` boundary in every data path from day one.
+One service hosts many tenants; each tenant is isolated by `tenant_id → (oda.yaml, PostgreSQL connection, API key)`. Implement single-tenant first, but keep the `tenant_id` boundary in every data path from day one.
 
 ## 13. Observability, audit, and recall evaluation
 

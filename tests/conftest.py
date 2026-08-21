@@ -8,7 +8,7 @@ import pytest
 import sqlalchemy as sa
 
 TEST_DSN = os.environ.get(
-    "ONTODA_TEST_DSN",
+    "ODA_TEST_DSN",
     "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook",
 )
 

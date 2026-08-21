@@ -1,6 +1,6 @@
 # Agent-agnostic service with dual MCP transport (SaaS + self-hosted)
 
-Ontoda does not host its own agent and does not sell one. It is an agent-agnostic ontology service that any agent integrates with by *pulling* content through the five tools. The core interaction is pull, not push: the agent calls `recall_ontology` / `query_ontology` and places results into its own context, because push-style automatic injection requires controlling the agent's loop, which is impossible across arbitrary third-party agents.
+ontology-driven-agent does not host its own agent and does not sell one. It is an agent-agnostic ontology service that any agent integrates with by *pulling* content through the five tools. The core interaction is pull, not push: the agent calls `recall_ontology` / `query_ontology` and places results into its own context, because push-style automatic injection requires controlling the agent's loop, which is impossible across arbitrary third-party agents.
 
 ## Consequences
 

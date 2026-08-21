@@ -10,9 +10,9 @@ import json
 import httpx
 import pytest
 
-from ontoda.demo import ChatClient, DemoAgent, TOOL_SPECS
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
+from oda.demo import ChatClient, DemoAgent, TOOL_SPECS
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
 
 
 def _chat_client(handler) -> ChatClient:
@@ -24,7 +24,7 @@ def _chat_client(handler) -> ChatClient:
 
 @pytest.fixture(scope="module")
 def service(engine):
-    return OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    return OdaService(load_tbox("examples/chinook.yaml"), engine)
 
 
 def _tool_call_response(tool_calls, call_id="call_1") -> dict:
@@ -158,15 +158,15 @@ def test_chat_api_error_raises() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": {"message": "bad key"}})
 
-    from ontoda.errors import OntodaError
+    from oda.errors import OdaError
 
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         _chat_client(handler).complete([{"role": "user", "content": "hi"}], TOOL_SPECS)
     assert exc.value.code == "internal_error"
 
 
-def test_chat_timeout_maps_to_ontoda_error(monkeypatch) -> None:
-    from ontoda.errors import OntodaError
+def test_chat_timeout_maps_to_oda_error(monkeypatch) -> None:
+    from oda.errors import OdaError
 
     chat = ChatClient("https://example.com/v1", "k", "m")
 
@@ -174,24 +174,24 @@ def test_chat_timeout_maps_to_ontoda_error(monkeypatch) -> None:
         raise httpx.ReadTimeout("read timed out")
 
     monkeypatch.setattr(chat._client, "post", boom)
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         chat.complete([{"role": "user", "content": "hi"}], TOOL_SPECS)
     assert exc.value.code == "timeout"
 
 
 def test_agent_survives_chat_timeout(service) -> None:
-    from ontoda.errors import OntodaError
+    from oda.errors import OdaError
 
     class SlowChat:
         def complete(self, messages, tools):
-            raise OntodaError("timeout", "chat API timed out")
+            raise OdaError("timeout", "chat API timed out")
 
     answer = DemoAgent(service, SlowChat()).run("hi")
     assert "chat" in answer.lower()  # a friendly message, not a crash
 
 
 def test_conversation_carries_history_between_turns(service) -> None:
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     request_bodies: list[dict] = []
 
@@ -216,7 +216,7 @@ def test_conversation_carries_history_between_turns(service) -> None:
 
 
 def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls: list[dict] = []
     events: list[tuple[str, dict]] = []
@@ -248,7 +248,7 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
 
 
 def test_wind_down_forces_answer_when_turns_exhausted(service) -> None:
-    from ontoda.demo import DemoAgent
+    from oda.demo import DemoAgent
 
     requests: list[dict] = []
 
@@ -270,7 +270,7 @@ def test_wind_down_forces_answer_when_turns_exhausted(service) -> None:
 
 
 def test_max_turns_parameter_controls_budget(service) -> None:
-    from ontoda.demo import DemoAgent
+    from oda.demo import DemoAgent
 
     calls = {"n": 0}
 
@@ -298,7 +298,7 @@ def test_query_tool_schema_mentions_date_ranges() -> None:
 
 
 def test_conversation_reports_outcome_and_attempts(service) -> None:
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls: list[dict] = []
 
@@ -321,7 +321,7 @@ def test_conversation_reports_outcome_and_attempts(service) -> None:
 
 def test_conversation_self_checks_answer(service) -> None:
     """Answer-level grounding: numeric claims are verified against rows."""
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls = 0
 
@@ -358,7 +358,7 @@ def test_conversation_self_checks_answer(service) -> None:
 
 
 def test_conversation_no_checks_without_query(service) -> None:
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -372,7 +372,7 @@ def test_conversation_no_checks_without_query(service) -> None:
 
 def test_conversation_clarifies_and_continues(service) -> None:
     """Ambiguous intent -> [clarify] turn -> user answer -> task continues."""
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls = 0
 
@@ -421,7 +421,7 @@ def test_conversation_clarifies_and_continues(service) -> None:
 
 def test_clarify_capped_at_two(service) -> None:
     """After two clarification rounds the [clarify] output is a plain answer."""
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls = 0
 
@@ -441,7 +441,7 @@ def test_clarify_capped_at_two(service) -> None:
 
 
 def test_one_shot_detects_clarification(service) -> None:
-    from ontoda.demo import DemoAgent
+    from oda.demo import DemoAgent
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -456,7 +456,7 @@ def test_one_shot_detects_clarification(service) -> None:
 
 def test_conversation_builds_grounding(service) -> None:
     """The user-facing grounding summary collects concepts/query/refs."""
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls = 0
 
@@ -509,7 +509,7 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
     """
     import threading
 
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     lock = threading.Lock()
     entered = 0
@@ -570,7 +570,7 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
 
 def test_parallel_tool_results_in_call_order(service) -> None:
     """Results are attached to their own ids, in the original call order."""
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls = 0
 
@@ -622,7 +622,7 @@ def test_parallel_tool_results_in_call_order(service) -> None:
 
 def test_prompt_has_retry_rule() -> None:
     """The failure self-healing rule is part of the agent prompt."""
-    from ontoda.demo import SYSTEM_PROMPT
+    from oda.demo import SYSTEM_PROMPT
 
     assert "retry ONCE with corrected" in SYSTEM_PROMPT
     assert "Never call the same failing" in SYSTEM_PROMPT
@@ -630,7 +630,7 @@ def test_prompt_has_retry_rule() -> None:
 
 def test_agent_retries_after_tool_failure(service) -> None:
     """A failing tool call is followed by a corrected retry, then success."""
-    from ontoda.demo import Conversation
+    from oda.demo import Conversation
 
     calls = 0
 

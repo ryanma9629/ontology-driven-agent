@@ -9,10 +9,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from ontoda.api.app import create_app
-from ontoda.service import OntodaService
-from ontoda.tenants import TenantRegistry
-from ontoda.tbox.loader import load_tbox
+from oda.api.app import create_app
+from oda.service import OdaService
+from oda.tenants import TenantRegistry
+from oda.tbox.loader import load_tbox
 
 API_KEY = "test-key"
 
@@ -26,7 +26,7 @@ def spans(engine):
 
     registry = TenantRegistry()
     registry.register_service(
-        API_KEY, OntodaService(load_tbox("examples/chinook.yaml"), engine)
+        API_KEY, OdaService(load_tbox("examples/chinook.yaml"), engine)
     )
     client = TestClient(create_app(registry))
     client.post(

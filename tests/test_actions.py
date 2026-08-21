@@ -6,9 +6,9 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from ontoda.errors import OntodaError
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
+from oda.errors import OdaError
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
 
 
 def _audit_rows(engine, concept, action) -> list[str]:
@@ -16,7 +16,7 @@ def _audit_rows(engine, concept, action) -> list[str]:
         return (
             conn.execute(
                 sa.text(
-                    "SELECT result_status FROM ontoda.action_audit "
+                    "SELECT result_status FROM oda.action_audit "
                     "WHERE concept = :c AND action = :a ORDER BY id"
                 ),
                 {"c": concept, "a": action},
@@ -27,7 +27,7 @@ def _audit_rows(engine, concept, action) -> list[str]:
 
 
 def test_write_action_is_audited_and_executes(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine, allow_write_actions=True)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine, allow_write_actions=True)
     with engine.begin() as conn:
         conn.execute(sa.text("UPDATE track SET unit_price = 0.99 WHERE track_id = 1"))
     service.invoke_action("Track", "set_unit_price", key=1, args={"unit_price": 1.29})
@@ -40,7 +40,7 @@ def test_write_action_is_audited_and_executes(engine) -> None:
 
 
 def test_read_action_is_audited(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
     service.invoke_action("Customer", "lookup_invoices", key=1)
     assert _audit_rows(engine, "Customer", "lookup_invoices")[-1] == "ok"
 
@@ -63,15 +63,15 @@ def test_failed_write_action_is_audited_as_error(tmp_path, engine) -> None:
         "          statement: \"UPDATE no_such_table SET a = 1\"\n",
         encoding="utf-8",
     )
-    service = OntodaService(load_tbox(str(yaml_file)), engine, allow_write_actions=True)
+    service = OdaService(load_tbox(str(yaml_file)), engine, allow_write_actions=True)
     with pytest.raises(Exception):
         service.invoke_action("X", "boop", key=1)
     assert _audit_rows(engine, "X", "boop")[-1] == "error"
 
 
 def test_write_action_requests_approval_when_disabled(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)  # writes off
-    with pytest.raises(OntodaError) as exc:
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)  # writes off
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Track", "set_unit_price", key=1, args={"unit_price": 3.5})
     assert exc.value.code == "action_needs_approval"
     approval_id = exc.value.details["approval_id"]
@@ -79,8 +79,8 @@ def test_write_action_requests_approval_when_disabled(engine) -> None:
 
 
 def test_approve_then_execute(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)  # writes off
-    with pytest.raises(OntodaError) as exc:
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)  # writes off
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Track", "set_unit_price", key=1, args={"unit_price": 2.5})
     approval_id = exc.value.details["approval_id"]
     service.approve_approval(approval_id)
@@ -96,12 +96,12 @@ def test_approve_then_execute(engine) -> None:
 
 
 def test_denied_approval_does_not_execute(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)  # writes off
-    with pytest.raises(OntodaError) as exc:
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)  # writes off
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Track", "set_unit_price", key=1, args={"unit_price": 4.0})
     denied_id = exc.value.details["approval_id"]
     service.deny_approval(denied_id)
-    with pytest.raises(OntodaError) as exc2:
+    with pytest.raises(OdaError) as exc2:
         service.invoke_action(
             "Track", "set_unit_price", key=1, args={"unit_price": 4.0}, approval_id=denied_id
         )
@@ -111,7 +111,7 @@ def test_denied_approval_does_not_execute(engine) -> None:
 def test_non_idempotent_action_deduped_by_key(engine) -> None:
     import uuid
 
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine, allow_write_actions=True)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine, allow_write_actions=True)
     key = f"test-{uuid.uuid4()}"
     with engine.begin() as conn:
         conn.execute(sa.text("UPDATE track SET unit_price = 1.00 WHERE track_id = 2"))
@@ -132,7 +132,7 @@ def test_non_idempotent_action_deduped_by_key(engine) -> None:
         with engine.begin() as conn:
             conn.execute(sa.text("UPDATE track SET unit_price = 1.00 WHERE track_id = 2"))
             conn.execute(
-                sa.text("DELETE FROM ontoda.action_idempotency WHERE idempotency_key = :k"),
+                sa.text("DELETE FROM oda.action_idempotency WHERE idempotency_key = :k"),
                 {"k": key},
             )
 
@@ -141,7 +141,7 @@ def test_non_idempotent_action_deduped_by_key(engine) -> None:
 
 
 def test_sql_update_dry_run_does_not_change_data(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
     with engine.connect() as conn:
         before = conn.execute(
             sa.text("SELECT unit_price FROM track WHERE track_id = 1")
@@ -160,7 +160,7 @@ def test_sql_update_dry_run_does_not_change_data(engine) -> None:
 
 
 def test_sql_insert_dry_run_rolls_back(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
     with engine.connect() as conn:
         before = conn.execute(
             sa.text("SELECT count(*) FROM playlist_track WHERE playlist_id = 1")
@@ -178,7 +178,7 @@ def test_sql_insert_dry_run_rolls_back(engine) -> None:
 
 
 def test_http_dry_run_does_not_send_request(engine) -> None:
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
     result = service.invoke_action("Playlist", "notify", key=1, dry_run=True)
     assert result["dry_run"] is True
     assert result["request"]["method"] == "POST"
@@ -191,7 +191,7 @@ def test_http_dry_run_does_not_send_request(engine) -> None:
 def _http_service(engine, handler, allow_write_actions=True):
     import httpx
 
-    service = OntodaService(
+    service = OdaService(
         load_tbox("examples/chinook.yaml"),
         engine,
         allow_write_actions=allow_write_actions,
@@ -217,14 +217,14 @@ def test_http_action_executes_with_mock_client(engine) -> None:
 
 def test_http_write_action_requests_approval(engine) -> None:
     service = _http_service(engine, lambda req: httpx.Response(200), allow_write_actions=False)
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Playlist", "notify", key=1)
     assert exc.value.code == "action_needs_approval"
 
 
 def test_http_action_error_on_non_2xx(engine) -> None:
     service = _http_service(engine, lambda req: httpx.Response(500, text="boom"))
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Playlist", "notify", key=1)
     assert exc.value.code == "http_error"
     assert "500" in exc.value.message

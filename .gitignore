@@ -14,7 +14,7 @@ wheels/
 
 
 # local configuration — never commit
-ontoda.config.yaml
+oda.config.yaml
 
 # editor swap files
 *.swp

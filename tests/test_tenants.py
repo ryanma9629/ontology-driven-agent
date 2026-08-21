@@ -6,16 +6,16 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from ontoda.api.app import create_app
-from ontoda.service import OntodaService
-from ontoda.tenants import TenantRegistry
-from ontoda.tbox.loader import load_tbox
+from oda.api.app import create_app
+from oda.service import OdaService
+from oda.tenants import TenantRegistry
+from oda.tbox.loader import load_tbox
 
 TEST_DSN_URL = "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook"
 
 
-def _tenant_service(tenant_id: str, engine, **kwargs) -> OntodaService:
-    return OntodaService(load_tbox("examples/chinook.yaml"), engine, tenant=tenant_id, **kwargs)
+def _tenant_service(tenant_id: str, engine, **kwargs) -> OdaService:
+    return OdaService(load_tbox("examples/chinook.yaml"), engine, tenant=tenant_id, **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -70,7 +70,7 @@ def test_tenants_have_isolated_services(tmp_path, engine) -> None:
     registry = TenantRegistry()
     registry.register_service("key-acme", _tenant_service("acme", engine))
     registry.register_service(
-        "key-mini", OntodaService(load_tbox(str(mini_yaml)), engine, tenant="mini")
+        "key-mini", OdaService(load_tbox(str(mini_yaml)), engine, tenant="mini")
     )
     client = TestClient(create_app(registry))
 
@@ -93,7 +93,7 @@ def test_tenant_audit_rows_carry_tenant_id(engine) -> None:
     registry = TenantRegistry()
     registry.register_service(
         "key-bob",
-        OntodaService(load_tbox("examples/chinook.yaml"), engine, tenant="bob"),
+        OdaService(load_tbox("examples/chinook.yaml"), engine, tenant="bob"),
     )
     client = TestClient(create_app(registry))
     _post(
@@ -104,13 +104,13 @@ def test_tenant_audit_rows_carry_tenant_id(engine) -> None:
     )
     with engine.connect() as conn:
         tenants = conn.execute(
-            sa.text("SELECT DISTINCT tenant FROM ontoda.action_audit WHERE concept = 'Customer'")
+            sa.text("SELECT DISTINCT tenant FROM oda.action_audit WHERE concept = 'Customer'")
         ).scalars().all()
     assert "bob" in tenants
 
 
 def test_load_tenants_parses_http_secrets(tmp_path) -> None:
-    from ontoda.tenants import load_tenants
+    from oda.tenants import load_tenants
 
     path = tmp_path / "tenants.yaml"
     path.write_text(
@@ -147,7 +147,7 @@ def test_http_auth_secret_comes_from_tenant(tmp_path, engine) -> None:
         "          url: https://example.com/ping\n"
         "          auth: { header: Authorization, from: tenant }\n"
     )
-    from ontoda.tbox.loader import load_tbox
+    from oda.tbox.loader import load_tbox
 
     seen = {}
 
@@ -155,7 +155,7 @@ def test_http_auth_secret_comes_from_tenant(tmp_path, engine) -> None:
         seen["auth"] = request.headers.get("Authorization")
         return httpx.Response(200, json={"ok": True})
 
-    service = OntodaService(
+    service = OdaService(
         load_tbox(str(yaml_file)),
         engine,
         allow_write_actions=True,

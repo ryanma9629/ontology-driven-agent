@@ -10,10 +10,10 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from ontoda.query.dsl import Query
-from ontoda.query.errors import QueryError
-from ontoda.query.rewrite import build_query
-from ontoda.tbox.loader import parse_tbox
+from oda.query.dsl import Query
+from oda.query.errors import QueryError
+from oda.query.rewrite import build_query
+from oda.tbox.loader import parse_tbox
 
 TBOX_RAW = {
     "object_types": {

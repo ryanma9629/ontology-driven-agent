@@ -1,5 +1,5 @@
 [project]
-name = "ontoda"
+name = "ontology-driven-agent"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.scripts]
-ontoda = "ontoda:main"
+oda = "oda:main"
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
@@ -35,3 +35,6 @@ dev = [
     "httpx>=0.28.1",
     "pytest>=9.1.1",
 ]
+
+[tool.uv.build-backend]
+module-name = "oda"

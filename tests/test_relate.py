@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from ontoda.errors import OntodaError
-from ontoda.relate import relate_paths
-from ontoda.tbox.loader import load_tbox, parse_tbox
+from oda.errors import OdaError
+from oda.relate import relate_paths
+from oda.tbox.loader import load_tbox, parse_tbox
 
 
 @pytest.fixture(scope="module")
@@ -37,7 +37,7 @@ def test_relate_respects_depth_limit(tbox) -> None:
 
 
 def test_relate_unknown_concept(tbox) -> None:
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         relate_paths(tbox, "Nope", "Customer")
     assert exc.value.code == "unknown_concept"
 

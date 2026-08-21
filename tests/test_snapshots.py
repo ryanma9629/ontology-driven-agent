@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from ontoda.recall import HashEmbedder, RecallIndex, tbox_hash
-from ontoda.snapshots import gc_snapshots, list_snapshots, register
-from ontoda.tbox.loader import load_tbox
+from oda.recall import HashEmbedder, RecallIndex, tbox_hash
+from oda.snapshots import gc_snapshots, list_snapshots, register
+from oda.tbox.loader import load_tbox
 
 
 @pytest.fixture(scope="module")
@@ -35,14 +35,14 @@ def test_gc_removes_old_snapshots_and_index_rows(engine, tbox) -> None:
     with engine.begin() as conn:
         conn.execute(
             sa.text(
-                "INSERT INTO ontoda.snapshots (snapshot_hash, created_at, last_indexed_at) "
+                "INSERT INTO oda.snapshots (snapshot_hash, created_at, last_indexed_at) "
                 "VALUES (:h, now() - interval '40 days', now() - interval '40 days')"
             ),
             {"h": h_old},
         )
         conn.execute(
             sa.text(
-                "INSERT INTO ontoda.recall_index "
+                "INSERT INTO oda.recall_index "
                 "(snapshot_hash, entry_id, object_type, name, tokens, embedding) "
                 "VALUES (:h, 'x', 'x', 'x', '{}', :v)"
             ),
@@ -56,7 +56,7 @@ def test_gc_removes_old_snapshots_and_index_rows(engine, tbox) -> None:
     assert h_new in remaining  # recent snapshot survives
     with engine.connect() as conn:
         rows = conn.execute(
-            sa.text("SELECT count(*) FROM ontoda.recall_index WHERE snapshot_hash = :h"),
+            sa.text("SELECT count(*) FROM oda.recall_index WHERE snapshot_hash = :h"),
             {"h": h_old},
         ).scalar_one()
     assert rows == 0

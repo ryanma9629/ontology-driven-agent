@@ -11,15 +11,15 @@ import asyncio
 
 import pytest
 
-from ontoda.api.mcp import create_mcp
-from ontoda.demo import TOOL_SPECS
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
+from oda.api.mcp import create_mcp
+from oda.demo import TOOL_SPECS
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
 
 
 @pytest.fixture(scope="module")
 def mcp_schemas(engine):
-    service = OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
     mcp = create_mcp(service)
     tools = asyncio.run(mcp.list_tools())
     return {

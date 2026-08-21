@@ -1,4 +1,4 @@
-"""Tests for the web UI (ontoda web): static page, ask endpoint, SSE events."""
+"""Tests for the web UI (oda web): static page, ask endpoint, SSE events."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from ontoda.demo import ChatClient
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
-from ontoda.web import create_web_app
+from oda.demo import ChatClient
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
+from oda.web import create_web_app
 
 
 def _content_response(text: str) -> dict:
@@ -29,13 +29,13 @@ def _defaults() -> dict:
 
 
 def _web_app(engine, handler, defaults=None):
-    from ontoda.demo import ChatClient
+    from oda.demo import ChatClient
 
     defaults = defaults or _defaults()
 
     def service_factory(tbox, abox, embedding_cfg):
         # tests use the chinook tbox + provided engine regardless of config
-        return OntodaService(load_tbox("examples/chinook.yaml"), engine)
+        return OdaService(load_tbox("examples/chinook.yaml"), engine)
 
     def chat_factory(chat_cfg):
         return ChatClient(
@@ -56,7 +56,7 @@ def test_index_serves_html(engine) -> None:
     client = TestClient(_fixed_app(engine))
     response = client.get("/")
     assert response.status_code == 200
-    assert "Ontoda" in response.text
+    assert "Oda" in response.text
     assert "trace" in response.text
 
 
@@ -118,7 +118,7 @@ def _drain(session, stop_on="answer", max_events=50):
 
 
 def test_session_streams_answer(engine) -> None:
-    from ontoda.web import iter_events
+    from oda.web import iter_events
 
     app = _fixed_app(engine, "hello there")
     client = TestClient(app)
@@ -222,10 +222,10 @@ def test_lazy_build(engine) -> None:
 
     def service_factory(tbox, abox, embedding_cfg):
         built["count"] += 1
-        return OntodaService(load_tbox("examples/chinook.yaml"), engine)
+        return OdaService(load_tbox("examples/chinook.yaml"), engine)
 
     def chat_factory(chat_cfg):
-        from ontoda.demo import ChatClient
+        from oda.demo import ChatClient
 
         return ChatClient(
             chat_cfg["base_url"], chat_cfg["api_key"], chat_cfg["model"],

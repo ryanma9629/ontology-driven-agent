@@ -9,8 +9,8 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from ontoda.recall import HashEmbedder, RecallError, RecallIndex, tbox_hash
-from ontoda.tbox.loader import load_tbox
+from oda.recall import HashEmbedder, RecallError, RecallIndex, tbox_hash
+from oda.tbox.loader import load_tbox
 
 
 @pytest.fixture(scope="module")
@@ -143,7 +143,7 @@ def test_dimension_change_recreates_table(vector_engine, tbox, snapshot_hash) ->
                 "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) "
                 "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = 'ontoda' AND c.relname = 'recall_index_dim' "
+                "WHERE n.nspname = 'oda' AND c.relname = 'recall_index_dim' "
                 "AND a.attname = 'embedding'"
             )
         ).scalar_one()

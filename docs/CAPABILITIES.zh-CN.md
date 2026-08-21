@@ -1,4 +1,4 @@
-# Ontoda — 能力与技术路径（中文版）
+# ontology-driven-agent — 能力与技术路径（中文版）
 
 > 本体驱动的 Agent 服务。本文档与 [`CAPABILITIES.md`](CAPABILITIES.md) 内容一致，采用中文叙述（技术术语括注英文原名）。配套文档：[`SPEC.md`](SPEC.md)（产品规格）、[`adr/`](adr/)（决策记录）、[`CONTEXT.md`](../CONTEXT.md)（术语表）。
 
@@ -43,10 +43,10 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 
 ```
 ┌─ 交互层 ──────────────────────────────────────────────────┐
-│  命令行 (ontoda) │ REST (FastAPI) │ MCP (stdio/http)       │
+│  命令行 (oda) │ REST (FastAPI) │ MCP (stdio/http)       │
 │  Textual 全屏 TUI / 行式 REPL（参考 Demo Agent）            │
 ├─ 服务编排层 ──────────────────────────────────────────────┤
-│  OntodaService —— 统一实现并编排 11 个工具契约              │
+│  OdaService —— 统一实现并编排 11 个工具契约              │
 ├─ 查询层 ──────────────────────────────────────────────────┤
 │  查询 DSL 校验 → SQL 重写（以 SQLAlchemy Core 作 SQL 语法树）│
 │  → 执行器（分页/聚合/遍历）                                 │
@@ -65,7 +65,7 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 ### 3.2 本体层：T-Box 与虚拟映射
 
 - **模型**（`tbox/model.py`）：对象类型（Object Type，帕斯卡命名）、属性/链接/动作（下划线命名），支持表达式属性（如 `full_name`、`is_free`）与别名。
-- **校验**（`tbox/loader.py` + `ontoda validate` 命令）：结构校验、引用完整性（链接两端概念必须存在）、命名规范检查。
+- **校验**（`tbox/loader.py` + `oda validate` 命令）：结构校验、引用完整性（链接两端概念必须存在）、命名规范检查。
 - **映射模型**（决策记录 0001 / 0004）：对象 → 表/视图/原生查询；属性 → 列/JSON 路径/表达式；链接 → 外键（一对多/多对一）/ 连接表（多对多）/ 条件；`key` 定义实例标识（默认 `id`）。A-Box 保持原样，**零迁移**——映射是"虚"的，不改动用户表结构。
 
 ### 3.3 查询层：DSL → SQL 重写 → 执行
@@ -85,7 +85,7 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 
 ### 3.5 服务编排层：11 个工具契约
 
-`OntodaService` 统一实现（`service.py`），REST / MCP / Demo 共用同一套语义：
+`OdaService` 统一实现（`service.py`），REST / MCP / Demo 共用同一套语义：
 
 | # | 工具 | 作用 | 关键实现 |
 |---|---|---|---|
@@ -105,7 +105,7 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 ### 3.6 动作与安全（决策记录 0006）
 
 - **动作类型**：SQL 写（插入/更新/删除）+ 表达式动作；HTTP 动作仅保留接口定义（调用时拒绝，属规格 §14 范围外）。
-- **审批流**：写动作默认进入审批（`ontoda approvals list|approve|deny` 管理），未批准返回 `action_needs_approval`。
+- **审批流**：写动作默认进入审批（`oda approvals list|approve|deny` 管理），未批准返回 `action_needs_approval`。
 - **审计**：每次执行经 savepoint 记录结果与失败原因（审计表持久化，可追溯）。
 - **幂等**：客户端携带幂等键，重复提交不重复执行。
 - **权限**：租户级写策略（允许 / 拒绝 / 需审批）。
@@ -122,11 +122,11 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 
 ### 3.8 横切能力
 
-- **多租户**（`tenants.py`）：`ONTODA_TENANTS=tenants.yaml`，每租户独立本体 / 数据源 / API 密钥 / 写策略；`TenantRegistry` 按密钥解析租户服务实例。
-- **可观测性**：Prometheus 指标（每工具计数/耗时）、OpenTelemetry 链路（`ONTODA_OTEL_ENDPOINT`，OTLP/HTTP）、结构化 JSON 日志；命令行分级追踪 `-v / -vv / -vvv`（摘要 / 完整结果 / 原始 LLM 报文与字面 SQL）。
+- **多租户**（`tenants.py`）：`ODA_TENANTS=tenants.yaml`，每租户独立本体 / 数据源 / API 密钥 / 写策略；`TenantRegistry` 按密钥解析租户服务实例。
+- **可观测性**：Prometheus 指标（每工具计数/耗时）、OpenTelemetry 链路（`ODA_OTEL_ENDPOINT`，OTLP/HTTP）、结构化 JSON 日志；命令行分级追踪 `-v / -vv / -vvv`（摘要 / 完整结果 / 原始 LLM 报文与字面 SQL）。
 - **反馈闭环**（`feedback.py`）：`POST /feedback/recall` 点赞/踩 → 报告生成候选别名；问题反复失败 → 建议补充只读动作 / SQL 视图。
-- **评测**（`eval.py`）：`ontoda eval-recall` 命令，黄金集 precision@k / recall@k，可设 CI 门禁。
-- **快照与漂移**：`ontoda index` 建立快照索引、`ontoda snapshots list|gc` 按年龄回收；`ontoda drift-check` 比对映射与 `information_schema`，查询期以 `schema_drift` 兜底。
+- **评测**（`eval.py`）：`oda eval-recall` 命令，黄金集 precision@k / recall@k，可设 CI 门禁。
+- **快照与漂移**：`oda index` 建立快照索引、`oda snapshots list|gc` 按年龄回收；`oda drift-check` 比对映射与 `information_schema`，查询期以 `schema_drift` 兜底。
 
 ---
 
@@ -156,7 +156,7 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 | MCP | FastMCP（`mcp<2`，1.29） |
 | 校验 | pydantic v2 |
 | TUI | Textual 8.2.8 + Rich（语法高亮、彩色日志） |
-| 配置 | pydantic 模型 + `ontoda.config.yaml`（引擎/服务/Agent/TUI 全参数化），`ONTODA_<SECTION>_<KEY>` 环境变量覆盖 |
+| 配置 | pydantic 模型 + `oda.config.yaml`（引擎/服务/Agent/TUI 全参数化），`ODA_<SECTION>_<KEY>` 环境变量覆盖 |
 | 嵌入 / 聊天 | OpenAI 兼容 HTTP 客户端（httpx） |
 | 可观测性 | Prometheus（指标）、OpenTelemetry OTLP/HTTP（链路） |
 | 测试 | pytest（300 项） |
@@ -166,7 +166,7 @@ Chinook 示例本体：10 个对象类型、46 个属性、19 条链接、10 个
 ## 6. 代码模块地图
 
 ```
-src/ontoda/
+src/oda/
 ├── tbox/            本体模型 + YAML 加载/校验
 ├── query/           查询 DSL（dsl.py）→ SQL 重写（rewrite.py）→ 执行器（executor.py）
 ├── recall/          嵌入器协议（embed.py）/ HTTP 嵌入器（http_embedder.py）
@@ -188,7 +188,7 @@ src/ontoda/
 - **严格测试驱动开发（TDD）**：先写失败测试，再实现；按功能点逐项推进（当前 300 项测试全绿）。
 - **两类测试**：
   - 隔离测试（无需外部依赖）：httpx `MockTransport` 模拟 LLM/嵌入 HTTP；`HashEmbedder`（128 维）做确定性语义召回；Textual `AppTest` 驱动 TUI 断言。
-  - 数据库集成测试：真实执行器/动作/快照测试打到 `ontoda-pg` 容器（Chinook 数据），容器不在线时自动跳过。
+  - 数据库集成测试：真实执行器/动作/快照测试打到 `oda-pg` 容器（Chinook 数据），容器不在线时自动跳过。
 - **回归守护**：`test_consistency.py` 校验 Demo 工具参数与 MCP 工具 schema 一致，防止契约漂移。
 
 ---
@@ -196,8 +196,8 @@ src/ontoda/
 ## 8. 部署形态
 
 - **Docker**：`Dockerfile` + `compose.yaml`；A-Box Postgres 保持外部（`docker compose up` 拉起服务与 API）。
-- **本机**：`uv run ontoda demo|serve|mcp|...`。
-- 测试数据库容器：`ontoda-pg`（`pgvector/pgvector:pg18`，端口 `127.0.0.1:55433`，库 `chinook`）。
+- **本机**：`uv run oda demo|serve|mcp|...`。
+- 测试数据库容器：`oda-pg`（`pgvector/pgvector:pg18`，端口 `127.0.0.1:55433`，库 `chinook`）。
 
 ---
 

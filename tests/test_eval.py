@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from ontoda.eval import evaluate
+from oda.eval import evaluate
 
 GOLDEN = [
     {"query": "bill", "expected": ["Invoice"]},

@@ -1,4 +1,4 @@
-# Ontoda — Agent 工具参考（11 个工具契约）
+# ontology-driven-agent — Agent 工具参考（11 个工具契约）
 
 > Agent 与本体交互的全部能力。三通道一致：REST（`POST /tools/<name>`）、
 > MCP（同名工具）、Demo Agent（`TOOL_SPECS`）。错误统一走信封
@@ -312,11 +312,11 @@
 |---|---|
 | `unknown_concept` | 概念/属性/动作不存在（查 recall_ontology / expand） |
 | `validation_error` | 参数/DSL 非法（含缺失必填项） |
-| `action_needs_approval` | 写动作待审批（`ontoda approvals approve <id>` 后带 approval_id 重试） |
+| `action_needs_approval` | 写动作待审批（`oda approvals approve <id>` 后带 approval_id 重试） |
 | `query_too_expensive` | 查询超深/超限（简化或拆开） |
-| `schema_drift` | 映射与数据库结构不一致（跑 `ontoda drift-check`） |
+| `schema_drift` | 映射与数据库结构不一致（跑 `oda drift-check`） |
 | `timeout` / `http_error` / `db_error` / `internal_error` / `not_found` | 超时 / HTTP 失败 / 数据库错误 / 内部错误 / 未找到 |
 
 ---
 
-*基于当前实现（`TOOL_SPECS` + `OntodaService`，11 个工具），示例为 Chinook 真实输出。*
+*基于当前实现（`TOOL_SPECS` + `OdaService`，11 个工具），示例为 Chinook 真实输出。*

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from ontoda.query.dsl import Query
+from oda.query.dsl import Query
 
 
 def test_minimal_query_defaults() -> None:

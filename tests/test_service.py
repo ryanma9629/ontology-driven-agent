@@ -1,19 +1,19 @@
-"""Integration tests for the transport-agnostic OntodaService."""
+"""Integration tests for the transport-agnostic OdaService."""
 
 from __future__ import annotations
 
 import pytest
 import sqlalchemy as sa
 
-from ontoda.errors import OntodaError
-from ontoda.query.errors import QueryError
-from ontoda.service import OntodaService
-from ontoda.tbox.loader import load_tbox
+from oda.errors import OdaError
+from oda.query.errors import QueryError
+from oda.service import OdaService
+from oda.tbox.loader import load_tbox
 
 
 @pytest.fixture(scope="module")
 def service(engine):
-    return OntodaService(load_tbox("examples/chinook.yaml"), engine)
+    return OdaService(load_tbox("examples/chinook.yaml"), engine)
 
 
 def test_recall_lazy_indexes(service) -> None:
@@ -30,7 +30,7 @@ def test_expand_full_definition(service) -> None:
 
 
 def test_expand_unknown_concept(service) -> None:
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.expand("Nope")
     assert exc.value.code == "unknown_concept"
 
@@ -60,13 +60,13 @@ def test_invoke_read_action(service) -> None:
 
 
 def test_invoke_write_blocked_by_default(service) -> None:
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Playlist", "rename", key=1, args={"name": "x"})
     assert exc.value.code == "action_needs_approval"
 
 
 def test_invoke_write_allowed_when_enabled(engine) -> None:
-    service = OntodaService(
+    service = OdaService(
         load_tbox("examples/chinook.yaml"), engine, allow_write_actions=True
     )
     with engine.begin() as conn:
@@ -79,20 +79,20 @@ def test_invoke_write_allowed_when_enabled(engine) -> None:
 
 
 def test_invoke_unknown_action(service) -> None:
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Playlist", "nope", key=1)
     assert exc.value.code == "unknown_concept"
 
 
 def test_invoke_http_write_requests_approval(service) -> None:
     """HTTP actions execute (not interface-only); writes are gated."""
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Playlist", "notify", key=1)
     assert exc.value.code == "action_needs_approval"
 
 
 def test_invoke_missing_required_input(service) -> None:
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.invoke_action("Track", "set_unit_price", key=1)
     assert exc.value.code == "validation_error"
 
@@ -139,9 +139,9 @@ def test_service_relate_customer_to_genre(service) -> None:
 
 
 def test_service_relate_unknown(service) -> None:
-    from ontoda.errors import OntodaError
+    from oda.errors import OdaError
 
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.relate("Nope", "Customer")
     assert exc.value.code == "unknown_concept"
 
@@ -173,17 +173,17 @@ def test_property_values_capped(service) -> None:
 
 
 def test_property_values_expression_rejected(service) -> None:
-    from ontoda.errors import OntodaError
+    from oda.errors import OdaError
 
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.property_values("Track", "is_free")
     assert exc.value.code == "validation_error"
 
 
 def test_property_values_unknown(service) -> None:
-    from ontoda.errors import OntodaError
+    from oda.errors import OdaError
 
-    with pytest.raises(OntodaError):
+    with pytest.raises(OdaError):
         service.property_values("Nope", "name")
 
 
@@ -213,9 +213,9 @@ def test_sample_capped(service) -> None:
 
 
 def test_sample_unknown(service) -> None:
-    from ontoda.errors import OntodaError
+    from oda.errors import OdaError
 
-    with pytest.raises(OntodaError) as exc:
+    with pytest.raises(OdaError) as exc:
         service.sample("Nope")
     assert exc.value.code == "unknown_concept"
 

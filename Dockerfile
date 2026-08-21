@@ -1,4 +1,4 @@
-# Ontoda service image (uv-based; pattern: https://docs.astral.sh/uv/guides/integration/docker/)
+# ontology-driven-agent service image (uv-based; pattern: https://docs.astral.sh/uv/guides/integration/docker/)
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
 
 WORKDIR /app
@@ -17,5 +17,5 @@ RUN uv sync --frozen --no-dev
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8000 8001
 
-ENTRYPOINT ["ontoda"]
+ENTRYPOINT ["oda"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
