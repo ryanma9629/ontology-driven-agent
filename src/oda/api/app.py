@@ -72,6 +72,19 @@ class SampleRequest(BaseModel):
     limit: Optional[int] = None  # server default from config
 
 
+class PropertyLookupRequest(BaseModel):
+    property: str
+
+
+class ListConceptsRequest(BaseModel):
+    domain: Optional[str] = None
+
+
+class ColumnStatsRequest(BaseModel):
+    concept: str
+    property: Optional[str] = None
+
+
 class PlanQueryRequest(BaseModel):
     intent: str
     hints: dict = Field(default_factory=dict)
@@ -218,5 +231,20 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def verify(request: Request, req: VerifyRequest) -> dict:
         return service_for(request).verify(req.query, req.claims)
+
+    @app.post("/tools/property_lookup")
+    @guard
+    def property_lookup(request: Request, req: PropertyLookupRequest) -> dict:
+        return service_for(request).property_lookup(req.property)
+
+    @app.post("/tools/list_concepts")
+    @guard
+    def list_concepts(request: Request, req: ListConceptsRequest) -> dict:
+        return service_for(request).list_concepts(req.domain)
+
+    @app.post("/tools/column_stats")
+    @guard
+    def column_stats(request: Request, req: ColumnStatsRequest) -> dict:
+        return service_for(request).column_stats(req.concept, req.property)
 
     return app

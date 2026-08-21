@@ -120,4 +120,22 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         """Re-run a query and check asserted claims against the result."""
         return service.verify(query, claims)
 
+    @mcp.tool()
+    @guard
+    def property_lookup(property: str) -> dict:
+        """Reverse T-Box index: which object types declare this property."""
+        return service.property_lookup(property)
+
+    @mcp.tool()
+    @guard
+    def list_concepts(domain: Optional[str] = None) -> dict:
+        """All object types (optionally within one domain) with one-liners."""
+        return service.list_concepts(domain)
+
+    @mcp.tool()
+    @guard
+    def column_stats(concept: str, property: Optional[str] = None) -> dict:
+        """Data-shape statistics (rows/non-null/distinct/min/max/avg)."""
+        return service.column_stats(concept, property)
+
     return mcp

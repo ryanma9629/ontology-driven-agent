@@ -67,6 +67,9 @@ def test_five_tool_specs_registered() -> None:
         "sample",
         "plan_query",
         "verify",
+        "property_lookup",
+        "list_concepts",
+        "column_stats",
     }
 
 

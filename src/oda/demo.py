@@ -315,6 +315,59 @@ TOOL_SPECS: list[dict] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "property_lookup",
+            "description": (
+                "Reverse T-Box index: given a property name, return every object "
+                "type that declares it (with its type and description). Use to "
+                "answer 'which concept has the total field?' without expanding "
+                "concepts one by one."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"property": {"type": "string"}},
+                "required": ["property"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_concepts",
+            "description": (
+                "All object types (optionally within one domain), each with a "
+                "one-line description. Complements ontology_domains: domains give "
+                "the areas, this lists the concepts inside one."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"domain": {"type": "string", "description": "Optional domain filter."}},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "column_stats",
+            "description": (
+                "Data-shape statistics for a concept's property (or all its direct "
+                "properties when omitted): row count, non-null, distinct, null "
+                "rate, and min/max/avg for numeric columns. Use before filtering "
+                "or grouping to understand value coverage and ranges."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "concept": {"type": "string"},
+                    "property": {"type": "string", "description": "Optional property name; omit for all direct properties."},
+                },
+                "required": ["concept"],
+            },
+        },
+    },
 ]
 
 
@@ -401,6 +454,14 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             data = service.domains()
         elif name == "relate":
             data = service.relate(arguments["concept_a"], arguments["concept_b"])
+        elif name == "property_lookup":
+            data = service.property_lookup(arguments["property"])
+        elif name == "list_concepts":
+            data = service.list_concepts(arguments.get("domain"))
+        elif name == "column_stats":
+            data = service.column_stats(
+                arguments["concept"], arguments.get("property")
+            )
         elif name == "property_values":
             data = service.property_values(
                 arguments["concept"], arguments.get("property"), arguments.get("limit", 50)

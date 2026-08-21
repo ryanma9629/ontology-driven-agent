@@ -1,4 +1,4 @@
-# ontology-driven-agent — Agent 工具参考（11 个工具契约）
+# ontology-driven-agent — Agent 工具参考（13 个工具契约）
 
 > Agent 与本体交互的全部能力。三通道一致：REST（`POST /tools/<name>`）、
 > MCP（同名工具）、Demo Agent（`TOOL_SPECS`）。错误统一走信封
@@ -20,7 +20,10 @@
 | 7 | `plan_query` | 意图 → 校验过的候选 DSL | 规划 |
 | 8 | `query_ontology` | 执行 DSL 查询 | 执行 |
 | 9 | `verify` | 断言独立验证 | 验证 |
-| 10 | `invoke_action` | 执行动作（审批/审计/幂等/dry-run） | 动作 |
+| 10 | `property_lookup` | 属性反查（哪个概念含该字段） | 探索 |
+| 11 | `list_concepts` | 域下概念全览 | 探索 |
+| 12 | `column_stats` | 数据形状统计（空值/唯一/极值/均值） | 探索 |
+| 13 | `invoke_action` | 执行动作（审批/审计/幂等/dry-run） | 动作 |
 
 ---
 
@@ -306,6 +309,65 @@
 
 ---
 
+## 11. property_lookup — 属性反查
+
+**功能**：T-Box 反向索引——给定属性名，返回所有声明该属性的对象类型（含类型与描述）。回答"哪个概念有 `total` 字段"无需逐个 expand。
+
+**输入**：`property`（✅ string）。
+
+**输出**：`{concepts: [{concept, domain, type, description}]}`
+
+```jsonc
+// 请求
+{"property": "total"}
+// 响应
+{"concepts": [
+  {"concept": "Invoice", "domain": "sales", "type": "decimal",
+   "description": "Total amount billed."}
+]}
+```
+
+---
+
+## 12. list_concepts — 概念全览
+
+**功能**：列出全部对象类型（可按域过滤），每个带一句话描述。补充 `ontology_domains`（域清单 → 域内概念）。
+
+**输入**：`domain`（string，可选）。
+
+**输出**：`{concepts: [{name, domain, description}]}`
+
+```jsonc
+// 请求
+{"domain": "sales"}
+// 响应
+{"concepts": [
+  {"name": "Customer", "domain": "sales", "description": "A person or company that buys music."},
+  {"name": "Invoice", "domain": "sales", "description": "A bill for a customer's purchases."}
+]}
+```
+
+---
+
+## 13. column_stats — 数据形状统计
+
+**功能**：概念属性的形状统计：行数、非空数、唯一值数、空值率，数值列另给 min/max/avg。写过滤/分组前先看字段覆盖与取值范围。
+
+**输入**：`concept`（✅）、`property`（string，可选——省略则统计全部直接属性 + 实例 key）。
+
+**输出**：单属性 `{concept, property, type, rows, non_null, distinct, null_rate, min?, max?, avg?}`；全量 `{concept, rows, columns: [...]}`
+
+```jsonc
+// 请求
+{"concept": "Track", "property": "unit_price"}
+// 响应
+{"concept": "Track", "property": "unit_price", "type": "decimal",
+ "rows": 3503, "non_null": 3503, "distinct": 3, "null_rate": 0.0,
+ "min": 0.99, "max": 1.99, "avg": 1.051}
+```
+
+---
+
 ## 附：常见错误码
 
 | code | 含义 |
@@ -319,4 +381,4 @@
 
 ---
 
-*基于当前实现（`TOOL_SPECS` + `OdaService`，11 个工具），示例为 Chinook 真实输出。*
+*基于当前实现（`TOOL_SPECS` + `OdaService`，13 个工具），示例为 Chinook 真实输出。*

@@ -43,6 +43,9 @@ def test_five_tools_registered(mcp) -> None:
         "sample",
         "plan_query",
         "verify",
+        "property_lookup",
+        "list_concepts",
+        "column_stats",
     }
 
 

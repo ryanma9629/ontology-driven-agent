@@ -370,3 +370,56 @@ def test_query_include_refs_fingerprint_stable_and_distinct(service) -> None:
         c["items"][0]["ref"]["fingerprint"]
         != a["items"][0]["ref"]["fingerprint"]
     )
+
+
+# -- exploration helpers (property_lookup / list_concepts / column_stats) ----
+
+
+def test_property_lookup_finds_concepts_by_property(service) -> None:
+    result = service.property_lookup("total")
+    assert "concepts" in result
+    names = [c["concept"] for c in result["concepts"]]
+    assert "Invoice" in names
+    entry = next(c for c in result["concepts"] if c["concept"] == "Invoice")
+    assert entry["type"] == "decimal"
+    assert entry["description"]
+
+
+def test_property_lookup_unknown_returns_empty(service) -> None:
+    result = service.property_lookup("no_such_field_xyz")
+    assert result["concepts"] == []
+
+
+def test_list_concepts_all_and_by_domain(service) -> None:
+    all_concepts = service.list_concepts()
+    assert len(all_concepts["concepts"]) == 10
+    sales = service.list_concepts(domain="sales")
+    assert {c["name"] for c in sales["concepts"]} == {"Customer", "Invoice", "InvoiceLine"}
+    assert all(c["domain"] == "sales" for c in sales["concepts"])
+    assert all(c["description"] for c in sales["concepts"])
+
+
+def test_column_stats_scalar_property(service) -> None:
+    result = service.column_stats("Genre", "name")
+    assert result["rows"] == 25
+    assert result["non_null"] == 25
+    assert result["distinct"] == 25
+    assert result["concept"] == "Genre"
+    assert result["property"] == "name"
+
+
+def test_column_stats_numeric_min_max_avg(service) -> None:
+    result = service.column_stats("Track", "unit_price")
+    assert result["rows"] > 0
+    assert result["min"] is not None
+    assert result["max"] is not None
+    assert result["avg"] is not None
+    assert float(result["min"]) <= float(result["max"])
+
+
+def test_column_stats_all_properties(service) -> None:
+    result = service.column_stats("Genre")
+    assert len(result["columns"]) >= 2  # name + key
+    stats = {c["property"]: c for c in result["columns"]}
+    assert "name" in stats
+    assert stats["name"]["rows"] == 25

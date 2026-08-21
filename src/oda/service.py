@@ -412,6 +412,137 @@ class OdaService:
         )
         return {"items": result.items}
 
+    # -- exploration helpers ---------------------------------------------
+
+    def property_lookup(self, property: str) -> dict:
+        """Find every object type that declares a property with this name.
+
+        A reverse index over the T-Box: given a field name, which concepts
+        expose it (and as what type). Helps an agent answer "which concept
+        has the `total` field?" without expanding concepts one by one.
+        """
+        concepts = []
+        for name, ot in self.tbox.object_types.items():
+            prop = ot.properties.get(property)
+            if prop is not None:
+                concepts.append(
+                    {
+                        "concept": name,
+                        "domain": ot.domain,
+                        "type": prop.type,
+                        "description": prop.description,
+                    }
+                )
+        return {"concepts": concepts}
+
+    def list_concepts(self, domain: Optional[str] = None) -> dict:
+        """All object types (optionally within one domain) with a one-liner."""
+        concepts = []
+        for name, ot in self.tbox.object_types.items():
+            if domain is not None and ot.domain != domain:
+                continue
+            concepts.append(
+                {
+                    "name": name,
+                    "domain": ot.domain,
+                    "description": ot.description,
+                }
+            )
+        return {"concepts": concepts}
+
+    def column_stats(
+        self, concept: str, property: Optional[str] = None
+    ) -> dict:
+        """Shape statistics for a concept's properties: row count, non-null,
+        distinct, null_rate, and (for numeric) min/max/avg.
+
+        With ``property`` given it returns the single column's stats; without,
+        stats for every direct property plus the instance key.
+        """
+        from .query.rewrite import resolve_path
+
+        ot = self.tbox.object_types.get(concept)
+        if ot is None:
+            raise OdaError("unknown_concept", f"unknown object type {concept!r}")
+        key = ot.key or "id"
+
+        if property is not None:
+            if property not in ot.properties and property != key:
+                raise OdaError(
+                    "unknown_concept",
+                    f"property {property!r} not found on object type {concept!r}",
+                )
+            resolved = [(property, resolve_path(self.tbox, concept, property))]
+        else:
+            # direct properties only (no dotted paths) plus the instance key
+            resolved = [
+                (name, resolve_path(self.tbox, concept, name))
+                for name in list(ot.properties) + [key]
+            ]
+
+        # one aggregate query over the base table (+ each path's joins)
+        selects = [sa.func.count(sa.literal_column("*")).label("__rows")]
+        labels: list[tuple[str, str, bool]] = []  # (name, type, numeric)
+        for name, path in resolved:
+            expr = path.expr
+            numeric = path.ptype in ("int", "float", "decimal")
+            labels.append((name, path.ptype, numeric))
+            selects.append(sa.func.count(expr).label(f"__nn_{len(labels)}"))
+            selects.append(sa.func.count(sa.distinct(expr)).label(f"__di_{len(labels)}"))
+            if numeric:
+                selects.append(sa.func.min(expr).label(f"__min_{len(labels)}"))
+                selects.append(sa.func.max(expr).label(f"__max_{len(labels)}"))
+                selects.append(sa.func.avg(expr).label(f"__avg_{len(labels)}"))
+            else:
+                selects.append(
+                    sa.func.min(sa.cast(expr, sa.String)).label(f"__min_{len(labels)}")
+                )
+                selects.append(
+                    sa.func.max(sa.cast(expr, sa.String)).label(f"__max_{len(labels)}")
+                )
+
+        base = resolved[0][1].base_table
+        stmt = sa.select(*selects).select_from(base)
+        for target, condition in resolved[0][1].joins:
+            stmt = stmt.join(target, condition)
+
+        with self._engine.connect() as conn:
+            row = conn.execute(stmt).one()
+
+        rows = row[0]
+        columns = []
+        idx = 1
+        for name, ptype, numeric in labels:
+            non_null = row[idx]
+            distinct = row[idx + 1]
+            idx += 2
+            col: dict = {
+                "property": name,
+                "type": ptype,
+                "rows": rows,
+                "non_null": non_null,
+                "distinct": distinct,
+                "null_rate": round((rows - non_null) / rows, 4) if rows else None,
+            }
+            if numeric:
+                col["min"] = float(row[idx]) if row[idx] is not None else None
+                col["max"] = float(row[idx + 1]) if row[idx + 1] is not None else None
+                col["avg"] = float(row[idx + 2]) if row[idx + 2] is not None else None
+                idx += 3
+            else:
+                col["min"] = row[idx]
+                col["max"] = row[idx + 1]
+                idx += 2
+            columns.append(col)
+
+        if property is not None:
+            return {
+                "concept": concept,
+                "property": property,
+                **columns[0],
+            }
+        return {"concept": concept, "rows": rows, "columns": columns}
+
     # -- property_values & expand --------------------------------------
 
     def property_values(self, concept: str, property: Optional[str] = None, limit: Optional[int] = None) -> dict:
