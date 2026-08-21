@@ -3,10 +3,12 @@
 let sessionId = newSessionId();
 let level = 2;
 let busy = false;
+let currentEvents = [];   // raw events of the current interaction (trace + answer)
 
 const $ = (sel) => document.querySelector(sel);
 const messagesEl = $("#messages");
 const traceEl = $("#trace");
+const copyBtn = $("#copy-trace");
 const questionEl = $("#question");
 const sendEl = $("#send");
 const statusEl = $("#status");
@@ -160,10 +162,15 @@ function renderUser(question) {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
+function updateCopyState() {
+  copyBtn.disabled = busy || currentEvents.length === 0;
+}
+
 function setBusy(on) {
   busy = on;
   questionEl.disabled = on;
   sendEl.disabled = on;
+  updateCopyState();
   statusEl.innerHTML = on
     ? `<span class="spinner"></span>thinking…`
     : "Ready";
@@ -176,9 +183,10 @@ function connect() {
   es = new EventSource("/events?session_id=" + encodeURIComponent(sessionId));
   es.onmessage = (msg) => {
     const event = JSON.parse(msg.data);
-    if (event.type === "trace") renderTrace(event);
-    else if (event.type === "answer") { renderAnswer(event); setBusy(false); }
+    if (event.type === "trace") { currentEvents.push(event); renderTrace(event); }
+    else if (event.type === "answer") { currentEvents.push(event); renderAnswer(event); setBusy(false); }
     else if (event.type === "error") {
+      currentEvents.push(event);
       setBusy(false);
       statusEl.innerHTML = `<span class="bad" style="color:var(--danger)">${event.message}</span>`;
     }
@@ -192,6 +200,8 @@ $("#ask-form").addEventListener("submit", async (e) => {
   if (!question || busy) return;
   renderUser(question);
   traceEl.innerHTML = "";   // clear the trace pane for the new question
+  currentEvents = [];
+  updateCopyState();
   questionEl.value = "";
   setBusy(true);
   const res = await fetch("/ask", {
@@ -219,6 +229,29 @@ $("#new-session").addEventListener("click", () => {
   traceEl.innerHTML = "";
   setBusy(false);
   connect();
+});
+
+function showToast(text) {
+  let toast = $("#toast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "toast";
+    toast.className = "hidden";
+    document.body.appendChild(toast);
+  }
+  toast.textContent = text;
+  toast.classList.remove("hidden");
+  setTimeout(() => toast.classList.add("hidden"), 1500);
+}
+
+copyBtn.addEventListener("click", async () => {
+  const text = JSON.stringify(currentEvents, null, 2);
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("copied");
+  } catch {
+    showToast("copy failed");
+  }
 });
 
 connect();

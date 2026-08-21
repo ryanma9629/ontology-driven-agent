@@ -177,3 +177,23 @@ body { display: flex; flex-direction: column; }
   border: 1px solid var(--border); border-radius: 5px; padding: 7px 14px; cursor: pointer;
 }
 #cfg-apply { background: var(--primary); color: #fff; border: none; }
+
+/* ---- trace header + copy + toast ---- */
+.trace-header {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 8px; flex-shrink: 0;
+}
+.trace-title { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+.trace-header button {
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; padding: 3px 10px;
+  cursor: pointer; font-size: 12px;
+}
+.trace-header button:disabled { opacity: .4; cursor: default; }
+#toast {
+  position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
+  background: var(--secondary); color: #04140b; font-weight: 600;
+  padding: 6px 14px; border-radius: 6px; z-index: 20;
+  transition: opacity .2s;
+}
+#toast.hidden { opacity: 0; pointer-events: none; }
