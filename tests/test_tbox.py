@@ -49,9 +49,9 @@ def test_minimal_valid() -> None:
 
 
 def test_example_file_is_valid() -> None:
-    tbox = load_tbox("examples/oda.yaml")
-    assert tbox.object_types["Order"].actions["cancel"].effect == "sql"
-    assert tbox.object_types["Order"].links["customer"].target == "Customer"
+    tbox = load_tbox("examples/chinook.yaml")
+    assert tbox.object_types["Invoice"].actions["apply_percent_discount"].effect == "sql"
+    assert tbox.object_types["Track"].links["album"].target == "Album"
     assert tbox.warnings == []
 
 
