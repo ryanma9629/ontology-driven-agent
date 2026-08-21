@@ -110,7 +110,7 @@ body { display: flex; flex-direction: column; }
 .grounding { color: var(--muted); }
 
 /* ---- trace pane ---- */
-#trace { font-family: var(--mono); font-size: 12px; flex: 1; min-height: 0; overflow-y: auto; }
+#trace { font-family: var(--mono); font-size: 12px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .trace-entry { margin-bottom: 10px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
 .trace-head { display: flex; gap: 8px; align-items: baseline; }
 .trace-icon { opacity: .8; }
@@ -119,7 +119,10 @@ body { display: flex; flex-direction: column; }
 .trace-body { margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
 .trace-body pre {
   margin: 4px 0 0; background: var(--panel-2); padding: 8px;
-  border-radius: 5px; overflow-x: auto;
+  border-radius: 5px;
+  white-space: pre-wrap;      /* keep indentation, wrap long lines */
+  overflow-wrap: anywhere;    /* break unbroken tokens (long JSON values) */
+  word-break: break-word;
 }
 .json-key { color: var(--primary); }
 .json-str { color: var(--secondary); }
