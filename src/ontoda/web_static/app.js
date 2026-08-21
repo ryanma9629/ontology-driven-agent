@@ -252,8 +252,21 @@ function showToast(text) {
   setTimeout(() => toast.classList.add("hidden"), 1500);
 }
 
+function enrichForCopy(events) {
+  return events.map((evt) => {
+    if (evt.type === "answer") {
+      return { ...evt, direction: "answer", summary: `answer: ${(evt.answer || "").slice(0, 120)}` };
+    }
+    if (evt.type === "error") {
+      return { ...evt, direction: "error", summary: evt.message };
+    }
+    const dir = directionFor(evt.kind);
+    return { ...evt, direction: dir, summary: summarize(evt.kind, evt.payload) };
+  });
+}
+
 copyBtn.addEventListener("click", async () => {
-  const text = JSON.stringify(currentEvents, null, 2);
+  const text = JSON.stringify(enrichForCopy(currentEvents), null, 2);
   try {
     await navigator.clipboard.writeText(text);
     showToast("copied");
