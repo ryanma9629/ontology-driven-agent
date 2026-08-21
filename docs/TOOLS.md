@@ -208,7 +208,7 @@
 
 ## 8. plan_task — 步骤骨架
 
-**功能**：按目标类型（`analysis` / `assertion` / `lookup` / `unknown`）返回
+**功能**：按目标类型（`analysis` / `assertion` / `lookup` / `action` / `explanation` / `unknown`）返回
 **确定性工具步骤骨架**（如 recall → relate → property_values → plan_query
 → query → verify），每步含参数模板与失败回退说明；Agent 填充后执行。
 

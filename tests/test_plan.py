@@ -123,3 +123,42 @@ def test_plan_task_steps_have_required_fields() -> None:
     result = plan_task("compare A vs B")
     for step in result["steps"]:
         assert {"step", "tool", "args", "description", "on_failure"} <= set(step)
+
+
+def test_classify_action_and_explanation() -> None:
+    from ontoda.plan import _classify
+
+    assert _classify("change track 1 unit price to 1.29") == "action"
+    assert _classify("delete the playlist named 'Road Trip'") == "action"
+    assert _classify("notify the external service about this playlist") == "action"
+    assert _classify("把价格改成 1.29") == "action"
+    assert _classify("why did sales drop last quarter") == "explanation"
+    assert _classify("为什么上季度营收下滑") == "explanation"
+
+
+def test_classify_fixes_misclassification() -> None:
+    from ontoda.plan import _classify
+
+    assert _classify("what are the top 3 genres") == "analysis"  # was: assertion
+    assert _classify("recommend an album for a metal fan") == "analysis"
+
+
+def test_plan_task_action_goal() -> None:
+    from ontoda.plan import plan_task
+
+    result = plan_task("change the unit price of track 1")
+    assert result["goal_type"] == "action"
+    names = _tool_names(result["steps"])
+    assert "expand" in names
+    assert "invoke_action" in names
+    assert names.index("expand") < names.index("invoke_action")
+
+
+def test_plan_task_explanation_goal() -> None:
+    from ontoda.plan import plan_task
+
+    result = plan_task("why did sales drop last quarter")
+    assert result["goal_type"] == "explanation"
+    names = _tool_names(result["steps"])
+    assert "relate" in names
+    assert names.count("query_ontology") >= 2  # baseline + breakdown
