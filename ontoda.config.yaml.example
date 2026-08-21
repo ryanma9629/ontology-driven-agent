@@ -43,11 +43,11 @@ agent:
   chat_timeout: 300
 
 # OpenAI-compatible embedding endpoint — NO code defaults, must be set here
-# or via ONTODA_EMBEDDING_* (provider: hash needs neither model nor url).
+# or via ONTODA_EMBEDDING_*.
 embedding:
-  provider: openai
   # model: qwen3.7-text-embedding
   # base_url: https://your-embedding-endpoint/v1
+  # api_key: your-key-here
 
 # Demo chat model — NO code defaults, must be set here or via ONTODA_CHAT_*.
 chat:

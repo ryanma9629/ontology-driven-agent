@@ -132,11 +132,4 @@ def test_embedder_from_config_values(monkeypatch) -> None:
     assert embedder.base_url == "https://example.com/v1"
 
 
-def test_hash_embedder_needs_no_credentials(monkeypatch) -> None:
-    from ontoda.recall.factory import embedder_from_env
 
-    monkeypatch.delenv("ONTODA_EMBEDDING_MODEL", raising=False)
-    monkeypatch.delenv("ONTODA_EMBEDDING_BASE_URL", raising=False)
-    monkeypatch.delenv("ONTODA_EMBEDDING_API_KEY", raising=False)
-    embedder = embedder_from_env(provider="hash")
-    assert embedder.__class__.__name__ == "HashEmbedder"

@@ -288,18 +288,9 @@ function fillConfig(cfg) {
   $("#cfg-chat-model").value = cfg.chat?.model || "";
   $("#cfg-chat-base").value = cfg.chat?.base_url || "";
   $("#cfg-chat-key").value = cfg.chat?.api_key || "";
-  $("#cfg-emb-provider").value = cfg.embedding?.provider || "openai";
   $("#cfg-emb-model").value = cfg.embedding?.model || "";
   $("#cfg-emb-base").value = cfg.embedding?.base_url || "";
   $("#cfg-emb-key").value = cfg.embedding?.api_key || "";
-  toggleEmbeddingFields();
-}
-
-function toggleEmbeddingFields() {
-  const hash = $("#cfg-emb-provider").value === "hash";
-  document.querySelectorAll(".emb-openai").forEach((el) => {
-    el.style.display = hash ? "none" : "block";
-  });
 }
 
 async function loadConfig() {
@@ -318,7 +309,6 @@ function collectedConfig() {
       api_key: $("#cfg-chat-key").value,
     },
     embedding: {
-      provider: $("#cfg-emb-provider").value,
       model: $("#cfg-emb-model").value.trim(),
       base_url: $("#cfg-emb-base").value.trim(),
       api_key: $("#cfg-emb-key").value,
@@ -332,7 +322,6 @@ $("#settings-btn").addEventListener("click", async () => {
   modal.classList.remove("hidden");
 });
 $("#cfg-cancel").addEventListener("click", () => modal.classList.add("hidden"));
-$("#cfg-emb-provider").addEventListener("change", toggleEmbeddingFields);
 
 $("#cfg-apply").addEventListener("click", async () => {
   cfgError.textContent = "";

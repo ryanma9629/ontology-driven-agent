@@ -97,8 +97,7 @@ file, env vars, or a gitignored `.env` (see [`.env.example`](.env.example)):
 
 | Variable | Default |
 |---|---|
-| `ONTODA_EMBEDDING_PROVIDER` | `openai` (or `hash` for the deterministic local embedder) |
-| `ONTODA_EMBEDDING_MODEL` | — (required for `openai`) |
+| `ONTODA_EMBEDDING_MODEL` | — (required) |
 | `ONTODA_EMBEDDING_BASE_URL` | — (required for `openai`) |
 | `ONTODA_EMBEDDING_API_KEY` | — (required; never commit) |
 

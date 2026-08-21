@@ -70,11 +70,6 @@ def _add_service_args(parser: argparse.ArgumentParser) -> None:
         help="permit write actions without approval (dangerous; default: off)",
     )
     parser.add_argument(
-        "--embedding-provider",
-        default=None,
-        help="embedder: 'openai' (default) or 'hash' (env ONTODA_EMBEDDING_PROVIDER)",
-    )
-    parser.add_argument(
         "--embedding-model",
         default=None,
         help="embedding model name (env ONTODA_EMBEDDING_MODEL)",
@@ -127,7 +122,6 @@ def _make_service(args: argparse.Namespace):
     if not dsn:
         raise SystemExit("error: --abox is required (or set ONTODA_ABOX / config abox)")
     embedder = embedder_from_env(
-        provider=args.embedding_provider,
         model=args.embedding_model,
         base_url=args.embedding_base_url,
         api_key=args.embedding_api_key,
@@ -439,10 +433,9 @@ def _run_web(args: argparse.Namespace) -> int:
             "api_key": args.chat_api_key or os.environ.get("ONTODA_CHAT_API_KEY") or os.environ.get("ONTODA_EMBEDDING_API_KEY") or "",
         },
         "embedding": {
-            "provider": args.embedding_provider or os.environ.get("ONTODA_EMBEDDING_PROVIDER") or config.embedding.provider or "openai",
             "model": args.embedding_model or os.environ.get("ONTODA_EMBEDDING_MODEL") or config.embedding.model or "",
             "base_url": args.embedding_base_url or os.environ.get("ONTODA_EMBEDDING_BASE_URL") or config.embedding.base_url or "",
-            "api_key": args.embedding_api_key or os.environ.get("ONTODA_EMBEDDING_API_KEY") or "",
+            "api_key": args.embedding_api_key or os.environ.get("ONTODA_EMBEDDING_API_KEY") or config.embedding.api_key or "",
         },
     }
     chat_timeout = args.chat_timeout or float(
@@ -453,7 +446,6 @@ def _run_web(args: argparse.Namespace) -> int:
         from .recall.factory import embedder_from_env
 
         embedder = embedder_from_env(
-            provider=embedding_cfg.get("provider"),
             model=embedding_cfg.get("model"),
             base_url=embedding_cfg.get("base_url"),
             api_key=embedding_cfg.get("api_key"),

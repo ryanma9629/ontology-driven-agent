@@ -108,7 +108,6 @@ def test_recall_defaults_flow_from_config(monkeypatch) -> None:
     from ontoda.recall.index import RecallIndex
 
     monkeypatch.setattr(DEFAULT_CONFIG.recall, "hard_cap", 3)
-    monkeypatch.setattr(DEFAULT_CONFIG.recall, "hash_dimension", 64)
     index = RecallIndex.__new__(RecallIndex)  # no engine needed for defaults
     index.__init__(engine=None, embedder=HashEmbedder())
     assert index._hard_cap == 3

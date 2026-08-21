@@ -32,8 +32,6 @@ class RecallConfig(BaseModel):
     token_budget: int = 2000
     top_k: int = 8
     hard_cap: int = 16
-    hash_dimension: int = 128  # deterministic HashEmbedder fallback
-    hash_n_gram: int = 3
 
 
 class QueryConfig(BaseModel):
@@ -71,12 +69,12 @@ class TuiConfig(BaseModel):
 
 
 class EmbeddingConfig(BaseModel):
-    """OpenAI-compatible embedder. No code defaults: model/base_url must be
-    configured (env ONTODA_EMBEDDING_* or this file), or use provider=hash."""
+    """OpenAI-compatible embedder. No code defaults: model / base_url /
+    api_key must be configured (env ONTODA_EMBEDDING_* or this file)."""
 
-    provider: str = "openai"
     model: Optional[str] = None
     base_url: Optional[str] = None
+    api_key: Optional[str] = None
 
 
 class ChatConfig(BaseModel):

@@ -52,7 +52,7 @@ class OntodaService:
         self._executor = QueryExecutor(engine)
         self._recall = RecallIndex(
             engine,
-            embedder or HashEmbedder(dimension=rc.hash_dimension, n_gram=rc.hash_n_gram),
+            embedder or HashEmbedder(),
             threshold=rc.threshold,
             token_budget=rc.token_budget,
             hard_cap=rc.hard_cap,

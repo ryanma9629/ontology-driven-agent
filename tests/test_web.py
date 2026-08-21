@@ -24,7 +24,7 @@ def _defaults() -> dict:
         "tbox": "examples/chinook.yaml",
         "abox": "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook",
         "chat": {"model": "qwen-test", "base_url": "https://example.com/v1", "api_key": "sk-test"},
-        "embedding": {"provider": "hash", "model": "", "base_url": "", "api_key": ""},
+        "embedding": {"model": "", "base_url": "", "api_key": ""},
     }
 
 

@@ -31,16 +31,12 @@ class HashEmbedder:
     Character n-grams plus words are hashed with blake2b into a
     fixed-dimension bag; the vector is L2-normalized. Identical text
     always produces an identical vector (stable across processes).
+
+    This is a test/local utility, not a production embedder: the product
+    uses the OpenAI-compatible HTTP embedder only.
     """
 
-    def __init__(self, dimension: Optional[int] = None, n_gram: Optional[int] = None) -> None:
-        from ..config import DEFAULT_CONFIG
-
-        rc = DEFAULT_CONFIG.recall
-        if dimension is None:
-            dimension = rc.hash_dimension
-        if n_gram is None:
-            n_gram = rc.hash_n_gram
+    def __init__(self, dimension: int = 128, n_gram: int = 3) -> None:
         if dimension <= 0:
             raise ValueError("dimension must be positive")
         if n_gram <= 0:
