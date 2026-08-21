@@ -22,7 +22,7 @@ def _content_response(text: str) -> dict:
 def _defaults() -> dict:
     return {
         "tbox": "examples/chinook.yaml",
-        "abox": "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook",
+        "abox": "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
         "chat": {"model": "qwen-test", "base_url": "https://example.com/v1", "api_key": "sk-test"},
         "embedding": {"model": "", "base_url": "", "api_key": ""},
     }

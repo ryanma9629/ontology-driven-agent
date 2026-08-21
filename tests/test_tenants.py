@@ -11,7 +11,7 @@ from oda.service import OdaService
 from oda.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
 
-TEST_DSN_URL = "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook"
+TEST_DSN_URL = "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
 
 
 def _tenant_service(tenant_id: str, engine, **kwargs) -> OdaService:

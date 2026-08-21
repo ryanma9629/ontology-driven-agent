@@ -7,7 +7,7 @@ Ontology-driven agent service. Agent tool reference: [`docs/TOOLS.md`](docs/TOOL
 ```bash
 # 1. Run the agent demo against the Chinook test data (local Postgres on :55433)
 uv run oda demo --tbox examples/chinook.yaml \
-  --dsn "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook" -v
+  --dsn "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook" -v
 
 # 2. Or run the REST API + MCP server
 uv run oda serve --tbox examples/chinook.yaml --dsn <same> --api-key dev
@@ -112,7 +112,7 @@ A dedicated PostgreSQL container holds the Chinook sample database (11 tables, ~
 |---|---|
 | Container | `oda-pg` (image `pgvector/pgvector:pg18`, volume `oda_pg_data`) |
 | Host port | `127.0.0.1:55433` |
-| Connection | `postgresql://postgres:ontoda@127.0.0.1:55433/chinook` |
+| Connection | `postgresql://postgres:oda@127.0.0.1:55433/chinook` |
 | Data source | https://github.com/lerocha/chinook-database (`Chinook_PostgreSql.sql`) |
 
 Reset the database:

@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 TEST_DSN = os.environ.get(
     "ODA_TEST_DSN",
-    "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook",
+    "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
 )
 
 

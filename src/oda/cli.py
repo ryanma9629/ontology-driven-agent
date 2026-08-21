@@ -425,7 +425,7 @@ def _run_web(args: argparse.Namespace) -> int:
         "abox": (
             args.abox or args.dsn or config.effective_abox
             or os.environ.get("ODA_ABOX") or os.environ.get("ODA_DSN")
-            or "postgresql+psycopg://postgres:ontoda@127.0.0.1:55433/chinook"
+            or "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
         ),
         "chat": {
             "model": args.chat_model or os.environ.get("ODA_CHAT_MODEL") or config.chat.model or "",

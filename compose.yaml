@@ -8,7 +8,7 @@ services:
       - "8000:8000"
     environment:
       ODA_TBOX: examples/chinook.yaml
-      ODA_DSN: postgresql+psycopg://postgres:ontoda@host.docker.internal:55433/chinook
+      ODA_DSN: postgresql+psycopg://postgres:oda@host.docker.internal:55433/chinook
       ODA_API_KEY: dev
       # Embedding endpoint (required; no hash fallback):
       # ODA_EMBEDDING_MODEL: qwen3.7-text-embedding
