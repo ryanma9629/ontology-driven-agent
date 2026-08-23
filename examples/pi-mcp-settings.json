@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "oda": {
+      "type": "local",
+      "command": [
+        "uv", "run", "oda", "mcp",
+        "--tbox", "examples/chinook.yaml",
+        "--abox", "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
+      ]
+    }
+  }
+}

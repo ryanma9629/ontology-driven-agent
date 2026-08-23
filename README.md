@@ -2,6 +2,38 @@
 
 Ontology-driven agent service. Agent tool reference: [`docs/TOOLS.md`](docs/TOOLS.md) (11 tools, inputs/outputs/examples). Capabilities & implementation path: [`docs/CAPABILITIES.md`](docs/CAPABILITIES.md) ([中文版](docs/CAPABILITIES.zh-CN.md)). Spec and decisions live in [`docs/SPEC.md`](docs/SPEC.md) and [`docs/adr/`](docs/adr/); the domain glossary is in [`CONTEXT.md`](CONTEXT.md).
 
+## The primary integration: MCP (agents consume the tools)
+
+Oda is an **agent-agnostic capability backend**: the 13 tools are consumed
+by other agents over MCP. `oda mcp` exposes them as an MCP server (stdio or
+streamable-http). The bundled demo agent / web UI are reference front-ends
+only; the product line is "any agent mounts Oda's MCP server".
+
+Minimal MCP client check (tools visible over both transports):
+
+```bash
+uv run oda mcp --tbox examples/chinook.yaml --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"   # stdio
+uv run oda mcp --tbox examples/chinook.yaml --abox <same> --transport streamable-http --host 127.0.0.1 --port 8001
+```
+
+### Mounting in pi (AI coding assistant)
+
+pi loads MCP servers through a universal MCP extension
+([`@zhafron/pi-mcp-tools`](https://github.com/tickernelz/pi-mcp-tools)):
+
+```bash
+pi install @zhafron/pi-mcp-tools
+```
+
+then merge the server entry from
+[`examples/pi-mcp-settings.json`](examples/pi-mcp-settings.json) into
+`~/.pi/agent/settings.json` (or use a remote entry pointing at the
+streamable-http endpoint). The 13 tools then appear in pi's toolset.
+
+Any other MCP-capable agent/desktop (Claude Desktop, Cursor, frameworks
+with an MCP client) mounts the same endpoint; a REST fallback remains at
+`oda serve` (`POST /tools/<name>`).
+
 ## Quick start
 
 ```bash
