@@ -10,6 +10,21 @@ import threading
 from typing import Optional
 
 _default_metrics: Optional["Metrics"] = None
+_FORBIDDEN_LABEL_NAMES = frozenset(
+    {
+        "api_key",
+        "concept",
+        "dsl",
+        "object_id",
+        "query",
+        "request_id",
+        "row_key",
+        "sql",
+        "tenant",
+        "tenant_id",
+        "value",
+    }
+)
 
 
 class Metrics:
@@ -19,6 +34,9 @@ class Metrics:
         self._lock = threading.Lock()  # parallel tool calls mutate counters
 
     def _labels(self, labels: dict) -> tuple[tuple[str, str], ...]:
+        forbidden = sorted(set(labels) & _FORBIDDEN_LABEL_NAMES)
+        if forbidden:
+            raise ValueError(f"sensitive Prometheus label names are forbidden: {', '.join(forbidden)}")
         return tuple(sorted(labels.items()))
 
     def inc(self, name: str, value: float = 1.0, **labels) -> None:

@@ -111,3 +111,16 @@ class TenantRegistry:
         service = factory()
         self._services[api_key] = service
         return service
+
+    def readiness(self) -> dict:
+        """Aggregate readiness across every configured tenant without secrets."""
+        keys = list(dict.fromkeys([*self._services, *self._factories]))
+        results: list[dict] = []
+        for key in keys:
+            try:
+                service = self.resolve(key)
+                result = service.readiness() if service is not None else {"ok": False, "checks": {}}
+            except Exception:
+                result = {"ok": False, "checks": {"tbox": "failed", "database": "failed", "pgvector": "failed"}}
+            results.append(result["checks"])
+        return {"ok": bool(results) and all(all(value == "ok" for value in checks.values()) for checks in results), "checks": {"tenants": results}}

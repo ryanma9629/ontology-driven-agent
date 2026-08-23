@@ -1,0 +1,1060 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "recall_ontology",
+      "summary": "Discover relevant T-Box concepts using hybrid exact and semantic recall.",
+      "when_to_use": "Start when the task mentions unfamiliar business terms or you need to find the relevant object types.",
+      "input_schema": {
+        "properties": {
+          "query": {
+            "title": "Query",
+            "type": "string"
+          },
+          "top_k": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Top K"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Domain"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Threshold"
+          },
+          "token_budget": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Token Budget"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "RecallRequest",
+        "type": "object"
+      },
+      "output_description": "Ranked concept cards with enough context to decide what to expand next.",
+      "error_codes": [
+        "validation_error",
+        "query_too_expensive",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/recall_ontology"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "expand",
+      "summary": "Return the complete definition of one object type.",
+      "when_to_use": "Use after recall, or before querying a known concept, to inspect its properties, links, actions, and bindings.",
+      "input_schema": {
+        "properties": {
+          "concept": {
+            "title": "Concept",
+            "type": "string"
+          }
+        },
+        "required": [
+          "concept"
+        ],
+        "title": "ExpandRequest",
+        "type": "object"
+      },
+      "output_description": "The object's T-Box definition and data-shape metadata.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/expand"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "query_ontology",
+      "summary": "Read A-Box instances with the validated structured query DSL; date ranges use operators such as invoice_date: {$gte: YYYY-MM-DD}.",
+      "when_to_use": "Use only after identifying the concept and fields; enable refs when the answer needs data attribution.",
+      "input_schema": {
+        "$defs": {
+          "AggregateSpec": {
+            "additionalProperties": false,
+            "description": "One aggregate measure in an aggregation query (SPEC §6).",
+            "properties": {
+              "function": {
+                "enum": [
+                  "sum",
+                  "avg",
+                  "count",
+                  "min",
+                  "max",
+                  "median"
+                ],
+                "title": "Function",
+                "type": "string"
+              },
+              "property": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "property path; optional only for count",
+                "title": "Property"
+              },
+              "distinct": {
+                "default": false,
+                "title": "Distinct",
+                "type": "boolean"
+              },
+              "alias": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Alias"
+              }
+            },
+            "required": [
+              "function"
+            ],
+            "title": "AggregateSpec",
+            "type": "object"
+          },
+          "OrderBy": {
+            "additionalProperties": false,
+            "properties": {
+              "property": {
+                "title": "Property",
+                "type": "string"
+              },
+              "direction": {
+                "default": "asc",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "title": "Direction",
+                "type": "string"
+              }
+            },
+            "required": [
+              "property"
+            ],
+            "title": "OrderBy",
+            "type": "object"
+          },
+          "Query": {
+            "additionalProperties": false,
+            "properties": {
+              "select": {
+                "title": "Select",
+                "type": "string"
+              },
+              "where": {
+                "additionalProperties": true,
+                "title": "Where",
+                "type": "object"
+              },
+              "traverse": {
+                "items": {
+                  "$ref": "#/$defs/TraverseSpec"
+                },
+                "title": "Traverse",
+                "type": "array"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project"
+              },
+              "group_by": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Group By",
+                "type": "array"
+              },
+              "aggregate": {
+                "items": {
+                  "$ref": "#/$defs/AggregateSpec"
+                },
+                "title": "Aggregate",
+                "type": "array"
+              },
+              "having": {
+                "additionalProperties": true,
+                "title": "Having",
+                "type": "object"
+              },
+              "top_n": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TopNSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "order_by": {
+                "items": {
+                  "$ref": "#/$defs/OrderBy"
+                },
+                "title": "Order By",
+                "type": "array"
+              },
+              "limit": {
+                "default": 100,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "minimum": 0,
+                "title": "Offset",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "select"
+            ],
+            "title": "Query",
+            "type": "object"
+          },
+          "TopNSpec": {
+            "additionalProperties": false,
+            "description": "Top-N per group (window function) in an aggregation query (SPEC §6).",
+            "properties": {
+              "partition_by": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Partition By",
+                "type": "array"
+              },
+              "order_by": {
+                "items": {
+                  "$ref": "#/$defs/OrderBy"
+                },
+                "title": "Order By",
+                "type": "array"
+              },
+              "per_group": {
+                "minimum": 1,
+                "title": "Per Group",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "per_group"
+            ],
+            "title": "TopNSpec",
+            "type": "object"
+          },
+          "TraverseSpec": {
+            "additionalProperties": false,
+            "properties": {
+              "link": {
+                "title": "Link",
+                "type": "string"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project"
+              },
+              "select": {
+                "anyOf": [
+                  {},
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Select"
+              }
+            },
+            "required": [
+              "link"
+            ],
+            "title": "TraverseSpec",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "query": {
+            "$ref": "#/$defs/Query"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "digest": {
+            "default": true,
+            "title": "Digest",
+            "type": "boolean"
+          },
+          "include_refs": {
+            "default": false,
+            "title": "Include Refs",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "QueryRequest",
+        "type": "object"
+      },
+      "output_description": "Rows, pagination information, optional digest, and optional attribution references.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "query_too_expensive",
+        "schema_drift",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/query_ontology"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "invoke_action",
+      "summary": "Run a permissioned action on an ontology instance.",
+      "when_to_use": "Use for an explicitly defined read or write action after expanding the target concept; dry-run before consequential writes.",
+      "input_schema": {
+        "properties": {
+          "concept": {
+            "title": "Concept",
+            "type": "string"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key"
+          },
+          "args": {
+            "additionalProperties": true,
+            "title": "Args",
+            "type": "object"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idempotency Key"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "approval_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Id"
+          }
+        },
+        "required": [
+          "concept",
+          "action",
+          "key"
+        ],
+        "title": "InvokeActionRequest",
+        "type": "object"
+      },
+      "output_description": "Action result, or an approval / idempotency outcome for protected operations.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "action_needs_approval",
+        "not_found",
+        "permission_denied",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/invoke_action"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "ontology_domains",
+      "summary": "List the opt-in ontology domain index.",
+      "when_to_use": "Use to orient a task across multiple domains before recalling concepts within one of them.",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "output_description": "Domain names and descriptions available to the current tenant.",
+      "error_codes": [
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/ontology_domains"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "relate",
+      "summary": "Find ontology link paths between two object types.",
+      "when_to_use": "Use when a task spans two concepts and you need the valid semantic join path.",
+      "input_schema": {
+        "properties": {
+          "concept_a": {
+            "title": "Concept A",
+            "type": "string"
+          },
+          "concept_b": {
+            "title": "Concept B",
+            "type": "string"
+          }
+        },
+        "required": [
+          "concept_a",
+          "concept_b"
+        ],
+        "title": "RelateRequest",
+        "type": "object"
+      },
+      "output_description": "Relationship paths and their metadata between the requested concepts.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/relate"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "property_values",
+      "summary": "Inspect distinct scalar values and their counts.",
+      "when_to_use": "Use before filtering or grouping by categorical values; never assume an enum's actual data values.",
+      "input_schema": {
+        "properties": {
+          "concept": {
+            "title": "Concept",
+            "type": "string"
+          },
+          "property": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Property"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "concept"
+        ],
+        "title": "PropertyValuesRequest",
+        "type": "object"
+      },
+      "output_description": "Requested property values with counts, or values for available scalar properties.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "query_too_expensive",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/property_values"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "sample",
+      "summary": "Return a small set of real instances for one object type.",
+      "when_to_use": "Use to inspect actual data shape and example values before formulating a precise query.",
+      "input_schema": {
+        "properties": {
+          "concept": {
+            "title": "Concept",
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "concept"
+        ],
+        "title": "SampleRequest",
+        "type": "object"
+      },
+      "output_description": "Representative instance rows for the requested concept.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "query_too_expensive",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/sample"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "plan_query",
+      "summary": "Compile an analytical intent into validated candidate query DSLs.",
+      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution.",
+      "input_schema": {
+        "properties": {
+          "intent": {
+            "title": "Intent",
+            "type": "string"
+          },
+          "hints": {
+            "additionalProperties": true,
+            "title": "Hints",
+            "type": "object"
+          }
+        },
+        "required": [
+          "intent"
+        ],
+        "title": "PlanQueryRequest",
+        "type": "object"
+      },
+      "output_description": "Candidate DSL queries, grounding context, and notes about unresolved ambiguity.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "query_too_expensive",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/plan_query"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "verify",
+      "summary": "Re-run a query and check asserted claims against its result.",
+      "when_to_use": "Use immediately before reporting key quantities or factual claims derived from A-Box data.",
+      "input_schema": {
+        "$defs": {
+          "AggregateSpec": {
+            "additionalProperties": false,
+            "description": "One aggregate measure in an aggregation query (SPEC §6).",
+            "properties": {
+              "function": {
+                "enum": [
+                  "sum",
+                  "avg",
+                  "count",
+                  "min",
+                  "max",
+                  "median"
+                ],
+                "title": "Function",
+                "type": "string"
+              },
+              "property": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "property path; optional only for count",
+                "title": "Property"
+              },
+              "distinct": {
+                "default": false,
+                "title": "Distinct",
+                "type": "boolean"
+              },
+              "alias": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Alias"
+              }
+            },
+            "required": [
+              "function"
+            ],
+            "title": "AggregateSpec",
+            "type": "object"
+          },
+          "OrderBy": {
+            "additionalProperties": false,
+            "properties": {
+              "property": {
+                "title": "Property",
+                "type": "string"
+              },
+              "direction": {
+                "default": "asc",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "title": "Direction",
+                "type": "string"
+              }
+            },
+            "required": [
+              "property"
+            ],
+            "title": "OrderBy",
+            "type": "object"
+          },
+          "Query": {
+            "additionalProperties": false,
+            "properties": {
+              "select": {
+                "title": "Select",
+                "type": "string"
+              },
+              "where": {
+                "additionalProperties": true,
+                "title": "Where",
+                "type": "object"
+              },
+              "traverse": {
+                "items": {
+                  "$ref": "#/$defs/TraverseSpec"
+                },
+                "title": "Traverse",
+                "type": "array"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project"
+              },
+              "group_by": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Group By",
+                "type": "array"
+              },
+              "aggregate": {
+                "items": {
+                  "$ref": "#/$defs/AggregateSpec"
+                },
+                "title": "Aggregate",
+                "type": "array"
+              },
+              "having": {
+                "additionalProperties": true,
+                "title": "Having",
+                "type": "object"
+              },
+              "top_n": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TopNSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "order_by": {
+                "items": {
+                  "$ref": "#/$defs/OrderBy"
+                },
+                "title": "Order By",
+                "type": "array"
+              },
+              "limit": {
+                "default": 100,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "minimum": 0,
+                "title": "Offset",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "select"
+            ],
+            "title": "Query",
+            "type": "object"
+          },
+          "TopNSpec": {
+            "additionalProperties": false,
+            "description": "Top-N per group (window function) in an aggregation query (SPEC §6).",
+            "properties": {
+              "partition_by": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Partition By",
+                "type": "array"
+              },
+              "order_by": {
+                "items": {
+                  "$ref": "#/$defs/OrderBy"
+                },
+                "title": "Order By",
+                "type": "array"
+              },
+              "per_group": {
+                "minimum": 1,
+                "title": "Per Group",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "per_group"
+            ],
+            "title": "TopNSpec",
+            "type": "object"
+          },
+          "TraverseSpec": {
+            "additionalProperties": false,
+            "properties": {
+              "link": {
+                "title": "Link",
+                "type": "string"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project"
+              },
+              "select": {
+                "anyOf": [
+                  {},
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Select"
+              }
+            },
+            "required": [
+              "link"
+            ],
+            "title": "TraverseSpec",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "query": {
+            "$ref": "#/$defs/Query"
+          },
+          "claims": {
+            "items": {},
+            "title": "Claims",
+            "type": "array"
+          }
+        },
+        "required": [
+          "query",
+          "claims"
+        ],
+        "title": "VerifyRequest",
+        "type": "object"
+      },
+      "output_description": "Claim-by-claim verification against a freshly executed query result.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "query_too_expensive",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/verify"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "property_lookup",
+      "summary": "Find object types that declare a named property.",
+      "when_to_use": "Use when you know a business field but not the concept that owns it.",
+      "input_schema": {
+        "properties": {
+          "property": {
+            "title": "Property",
+            "type": "string"
+          }
+        },
+        "required": [
+          "property"
+        ],
+        "title": "PropertyLookupRequest",
+        "type": "object"
+      },
+      "output_description": "Matching object types and property metadata.",
+      "error_codes": [
+        "validation_error",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/property_lookup"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "list_concepts",
+      "summary": "List object types, optionally constrained to one domain.",
+      "when_to_use": "Use to browse a known domain when semantic recall is not the right starting point.",
+      "input_schema": {
+        "properties": {
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Domain"
+          }
+        },
+        "title": "ListConceptsRequest",
+        "type": "object"
+      },
+      "output_description": "Concept names and concise descriptions.",
+      "error_codes": [
+        "validation_error",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/list_concepts"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "column_stats",
+      "summary": "Compute data-shape statistics for a concept property.",
+      "when_to_use": "Use before filtering, grouping, or interpreting a numeric/date field to check coverage and range.",
+      "input_schema": {
+        "properties": {
+          "concept": {
+            "title": "Concept",
+            "type": "string"
+          },
+          "property": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Property"
+          }
+        },
+        "required": [
+          "concept"
+        ],
+        "title": "ColumnStatsRequest",
+        "type": "object"
+      },
+      "output_description": "Row, null, distinct, and applicable range or aggregate statistics.",
+      "error_codes": [
+        "validation_error",
+        "unknown_concept",
+        "query_too_expensive",
+        "db_error"
+      ],
+      "transports": {
+        "rest": {
+          "path": "/tools/column_stats"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    }
+  ]
+}

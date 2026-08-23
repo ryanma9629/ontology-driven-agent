@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..errors import OdaError
+from ..query.dsl import Query
 from ..service import OdaService
 from ..tenants import TenantRegistry
 from .envelope import err, guard, ok
@@ -34,7 +35,7 @@ class ExpandRequest(BaseModel):
 
 
 class QueryRequest(BaseModel):
-    query: dict
+    query: Query
     cursor: Optional[str] = None
     digest: bool = True
     include_refs: bool = False
@@ -91,7 +92,7 @@ class PlanQueryRequest(BaseModel):
 
 
 class VerifyRequest(BaseModel):
-    query: dict
+    query: Query
     claims: list
 
 
@@ -111,25 +112,52 @@ def create_app(registry: TenantRegistry) -> FastAPI:
         import json
         import logging
         import time
+        import uuid
 
+        from ..metrics import get_metrics
         from ..tracing import get_tracer
 
         start = time.perf_counter()
+        request_id = uuid.uuid4().hex
+        request.state.request_id = request_id
+        response = None
+        status = 500
         with get_tracer().start_as_current_span("http_request") as span:
-            response = await call_next(request)
-            span.set_attribute("method", request.method)
-            span.set_attribute("path", request.url.path)
-            span.set_attribute("status", response.status_code)
-        logging.getLogger("oda.http").info(
-            json.dumps(
-                {
-                    "method": request.method,
-                    "path": request.url.path,
-                    "status": response.status_code,
-                    "latency_ms": round((time.perf_counter() - start) * 1000, 2),
-                }
-            )
-        )
+            try:
+                response = await call_next(request)
+                status = response.status_code
+            finally:
+                route = getattr(request.scope.get("route"), "path", request.url.path)
+                latency = time.perf_counter() - start
+                span.set_attribute("method", request.method)
+                span.set_attribute("path", route)
+                span.set_attribute("status", status)
+                span.set_attribute("oda.request_id", request_id)
+                get_metrics().inc(
+                    "oda_http_requests_total",
+                    method=request.method,
+                    route=route,
+                    status=str(status),
+                )
+                get_metrics().observe(
+                    "oda_http_request_latency_seconds",
+                    latency,
+                    method=request.method,
+                    route=route,
+                )
+                logging.getLogger("oda.http").info(
+                    json.dumps(
+                        {
+                            "method": request.method,
+                            "path": route,
+                            "status": status,
+                            "latency_ms": round(latency * 1000, 2),
+                            "request_id": request_id,
+                        }
+                    )
+                )
+        if response is not None:
+            response.headers["X-Request-ID"] = request_id
         return response
 
     def service_for(request: Request) -> OdaService:
@@ -142,6 +170,11 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             )
         return service
 
+    def invoke_tool(request: Request, tool: str, callback):
+        service = service_for(request)
+        with service.admit_tool(tool):
+            return callback(service)
+
     @app.exception_handler(RequestValidationError)
     async def _request_validation(request: Any, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(status_code=200, content=err("validation_error", str(exc)))
@@ -149,6 +182,11 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.get("/health")
     def health() -> dict:
         return {"ok": True}
+
+    @app.get("/ready")
+    def ready() -> JSONResponse:
+        result = registry.readiness()
+        return JSONResponse(status_code=200 if result["ok"] else 503, content=result)
 
     @app.get("/metrics")
     def metrics() -> JSONResponse:
@@ -164,42 +202,49 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/ontology_domains")
     @guard
     def ontology_domains(request: Request) -> dict:
-        return service_for(request).domains()
+        return invoke_tool(request, "ontology_domains", lambda service: service.domains())
 
     @app.post("/tools/recall_ontology")
     @guard
     def recall_ontology(request: Request, req: RecallRequest) -> dict:
-        return service_for(request).recall(
-            req.query,
-            top_k=req.top_k,
-            domain=req.domain,
-            threshold=req.threshold,
-            token_budget=req.token_budget,
+        return invoke_tool(
+            request,
+            "recall_ontology",
+            lambda service: service.recall(
+                req.query, top_k=req.top_k, domain=req.domain,
+                threshold=req.threshold, token_budget=req.token_budget,
+            ),
         )
 
     @app.post("/tools/expand")
     @guard
     def expand(request: Request, req: ExpandRequest) -> dict:
-        return service_for(request).expand(req.concept)
+        return invoke_tool(request, "expand", lambda service: service.expand(req.concept))
 
     @app.post("/tools/query_ontology")
     @guard
     def query_ontology(request: Request, req: QueryRequest) -> dict:
-        return service_for(request).query(
-            req.query, cursor=req.cursor, digest=req.digest, include_refs=req.include_refs
+        return invoke_tool(
+            request,
+            "query_ontology",
+            lambda service: service.query(
+                req.query.model_dump(by_alias=True, exclude_none=True),
+                cursor=req.cursor,
+                digest=req.digest,
+                include_refs=req.include_refs,
+            ),
         )
 
     @app.post("/tools/invoke_action")
     @guard
     def invoke_action(request: Request, req: InvokeActionRequest) -> dict:
-        return service_for(request).invoke_action(
-            req.concept,
-            req.action,
-            req.key,
-            req.args,
-            req.idempotency_key,
-            req.approval_id,
-            dry_run=req.dry_run,
+        return invoke_tool(
+            request,
+            "invoke_action",
+            lambda service: service.invoke_action(
+                req.concept, req.action, req.key, req.args, req.idempotency_key,
+                req.approval_id, dry_run=req.dry_run,
+            ),
         )
 
     @app.post("/feedback/recall")
@@ -210,41 +255,47 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/relate")
     @guard
     def relate(request: Request, req: RelateRequest) -> dict:
-        return service_for(request).relate(req.concept_a, req.concept_b)
+        return invoke_tool(request, "relate", lambda service: service.relate(req.concept_a, req.concept_b))
 
     @app.post("/tools/property_values")
     @guard
     def property_values(request: Request, req: PropertyValuesRequest) -> dict:
-        return service_for(request).property_values(req.concept, req.property, req.limit)
+        return invoke_tool(request, "property_values", lambda service: service.property_values(req.concept, req.property, req.limit))
 
     @app.post("/tools/sample")
     @guard
     def sample(request: Request, req: SampleRequest) -> dict:
-        return service_for(request).sample(req.concept, req.limit)
+        return invoke_tool(request, "sample", lambda service: service.sample(req.concept, req.limit))
 
     @app.post("/tools/plan_query")
     @guard
     def plan_query(request: Request, req: PlanQueryRequest) -> dict:
-        return service_for(request).plan_query(req.intent, req.hints)
+        return invoke_tool(request, "plan_query", lambda service: service.plan_query(req.intent, req.hints))
 
     @app.post("/tools/verify")
     @guard
     def verify(request: Request, req: VerifyRequest) -> dict:
-        return service_for(request).verify(req.query, req.claims)
+        return invoke_tool(
+            request,
+            "verify",
+            lambda service: service.verify(
+                req.query.model_dump(by_alias=True, exclude_none=True), req.claims
+            ),
+        )
 
     @app.post("/tools/property_lookup")
     @guard
     def property_lookup(request: Request, req: PropertyLookupRequest) -> dict:
-        return service_for(request).property_lookup(req.property)
+        return invoke_tool(request, "property_lookup", lambda service: service.property_lookup(req.property))
 
     @app.post("/tools/list_concepts")
     @guard
     def list_concepts(request: Request, req: ListConceptsRequest) -> dict:
-        return service_for(request).list_concepts(req.domain)
+        return invoke_tool(request, "list_concepts", lambda service: service.list_concepts(req.domain))
 
     @app.post("/tools/column_stats")
     @guard
     def column_stats(request: Request, req: ColumnStatsRequest) -> dict:
-        return service_for(request).column_stats(req.concept, req.property)
+        return invoke_tool(request, "column_stats", lambda service: service.column_stats(req.concept, req.property))
 
     return app

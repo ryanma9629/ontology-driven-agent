@@ -22,9 +22,9 @@ TBOX_RAW = {
             "source": "customers",
             "key": "id",
             "properties": {
-                "name": {"type": "string", "source": "full_name"},
-                "tier": {"type": "enum", "values": ["regular", "gold", "vip"], "source": "meta.tier"},
-                "total_spend": {"type": "decimal", "source": "SUM(orders.total)"},
+                "name": {"type": "string", "source": "full_name", "description": "Display name."},
+                "tier": {"type": "enum", "values": ["regular", "gold", "vip"], "source": "meta.tier", "description": "Customer tier."},
+                "total_spend": {"type": "decimal", "source": "SUM(orders.total)", "description": "Total spend."},
             },
         },
         "Order": {
@@ -32,9 +32,9 @@ TBOX_RAW = {
             "source": "orders",
             "key": "id",
             "properties": {
-                "amount": {"type": "decimal", "source": "total"},
-                "status": {"type": "enum", "values": ["pending", "paid", "shipped", "cancelled"]},
-                "created_at": {"type": "datetime"},
+                "amount": {"type": "decimal", "source": "total", "description": "Order amount."},
+                "status": {"type": "enum", "values": ["pending", "paid", "shipped", "cancelled"], "description": "Order status."},
+                "created_at": {"type": "datetime", "description": "Creation time."},
             },
             "links": {
                 "customer": {
@@ -67,19 +67,19 @@ TBOX_RAW = {
             "description": "A line on an order.",
             "source": "order_items",
             "key": "id",
-            "properties": {"qty": {"type": "int"}},
+            "properties": {"qty": {"type": "int", "description": "Quantity."}},
         },
         "Tag": {
             "description": "A label.",
             "source": "tags",
             "key": "id",
-            "properties": {"label": {"type": "string"}},
+            "properties": {"label": {"type": "string", "description": "Label."}},
         },
         "Organization": {
             "description": "An organization.",
             "source": "orgs",
             "key": "id",
-            "properties": {"name": {"type": "string"}},
+            "properties": {"name": {"type": "string", "description": "Name."}},
             "links": {
                 "owner": {
                     "target": "Organization",
@@ -92,14 +92,104 @@ TBOX_RAW = {
         "Note": {
             "description": "A free-form note (no key declared).",
             "source": "notes",
-            "properties": {"text": {"type": "string"}},
+            "properties": {"text": {"type": "string", "description": "Text."}},
         },
         "Derived": {
             "description": "Inline query source, must be rejected in v1.",
             "source": "SELECT * FROM orders WHERE active",
-            "properties": {"amount": {"type": "decimal"}},
+            "properties": {"amount": {"type": "decimal", "description": "Amount."}},
         },
     }
+}
+
+
+V2_TBOX_RAW = {
+    "version": 2,
+    "object_types": {
+        "Customer": {
+            "description": "A buyer.",
+            "source": "customers",
+            "properties": {
+                "tenant_id": {"type": "uuid", "description": "Tenant."},
+                "customer_number": {"type": "string", "description": "Business number."},
+                "name": {"type": "string", "description": "Display name."},
+            },
+            "key": {"parts": ["tenant_id", "customer_number"]},
+            "title": "name",
+        },
+        "Order": {
+            "description": "An order.",
+            "source": "orders",
+            "properties": {
+                "tenant_id": {"type": "uuid", "description": "Tenant."},
+                "order_number": {"type": "string", "description": "Business number."},
+                "customer_number": {"type": "string", "description": "Buyer number."},
+                "label": {"type": "string", "description": "Display label."},
+            },
+            "key": {"parts": ["tenant_id", "order_number"]},
+            "title": "label",
+            "links": {
+                "customer": {
+                    "target": "Customer",
+                    "cardinality": "N:1",
+                    "description": "Buyer that placed the order.",
+                    "source": {
+                        "pairs": [
+                            {"source_property": "tenant_id", "target_property": "tenant_id"},
+                            {
+                                "source_property": "customer_number",
+                                "target_property": "customer_number",
+                            },
+                        ]
+                    },
+                },
+                "tags": {
+                    "target": "Tag",
+                    "cardinality": "M:N",
+                    "description": "Labels attached to the order.",
+                    "source": {
+                        "join_table": "order_tags",
+                        "left": ["order_tenant_id", "order_number"],
+                        "right": ["tag_tenant_id", "tag_code"],
+                    },
+                },
+                "lines": {
+                    "target": "OrderLine",
+                    "cardinality": "1:N",
+                    "description": "Line items on the order.",
+                    "source": {
+                        "pairs": [
+                            {"source_property": "tenant_id", "target_property": "tenant_id"},
+                            {"source_property": "order_number", "target_property": "order_number"},
+                        ]
+                    },
+                },
+            },
+        },
+        "Tag": {
+            "description": "A label.",
+            "source": "tags",
+            "properties": {
+                "tenant_id": {"type": "uuid", "description": "Tenant."},
+                "code": {"type": "string", "description": "Label code."},
+                "label": {"type": "string", "description": "Display label."},
+            },
+            "key": {"parts": ["tenant_id", "code"]},
+            "title": "label",
+        },
+        "OrderLine": {
+            "description": "A line on an order.",
+            "source": "order_lines",
+            "properties": {
+                "tenant_id": {"type": "uuid", "description": "Tenant."},
+                "order_number": {"type": "string", "description": "Parent order number."},
+                "line_number": {"type": "int", "description": "Line position."},
+                "amount": {"type": "decimal", "description": "Line amount."},
+            },
+            "key": {"parts": ["tenant_id", "order_number", "line_number"]},
+            "title": "line_number",
+        },
+    },
 }
 
 
@@ -108,10 +198,38 @@ def tbox():
     return parse_tbox(TBOX_RAW)
 
 
+@pytest.fixture(scope="module")
+def v2_tbox():
+    return parse_tbox(V2_TBOX_RAW)
+
+
 def sql(cq) -> str:
     # Compile for the target dialect (PostgreSQL) with literal binds so
     # tests assert the real SQL text, not bound-parameter placeholders.
     return str(cq.statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+def test_v2_composite_link_compiles_every_property_pair(v2_tbox) -> None:
+    compiled = build_query(v2_tbox, Query(select="Order", where={"customer.name": "Acme"}))
+    text = sql(compiled)
+    assert "orders.tenant_id = customers.tenant_id" in text
+    assert "orders.customer_number = customers.customer_number" in text
+
+
+def test_v2_composite_many_to_many_link_joins_every_key_part(v2_tbox) -> None:
+    compiled = build_query(v2_tbox, Query(select="Order", where={"tags.label": "urgent"}))
+    text = sql(compiled)
+    assert "orders.tenant_id = order_tags.order_tenant_id" in text
+    assert "orders.order_number = order_tags.order_number" in text
+    assert "order_tags.tag_tenant_id = tags.tenant_id" in text
+    assert "order_tags.tag_code = tags.code" in text
+
+
+def test_v2_deferred_traverse_matches_by_all_source_properties(v2_tbox) -> None:
+    compiled = build_query(v2_tbox, Query(select="Order", traverse=[{"link": "lines"}]))
+    assert compiled.key_paths == ["tenant_id", "order_number"]
+    assert compiled.traverse_plans[0].base_paths == ["tenant_id", "order_number"]
+    assert compiled.traverse_plans[0].group_key_count == 2
 
 
 def test_select_default_projection(tbox) -> None:
@@ -244,6 +362,41 @@ def test_limit_capped_at_100(tbox) -> None:
     assert cq.effective_limit == 100
     assert cq.truncated is True
     assert "LIMIT 100" in sql(cq)
+
+
+def test_static_query_budgets_reject_expensive_shapes(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", offset=11), max_offset=10)
+    assert exc.value.code == "query_too_expensive"
+
+
+def test_offset_budget_error_identifies_the_budget(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", offset=11), max_offset=10)
+
+    assert exc.value.details == {"budget": "max_offset"}
+
+    with pytest.raises(QueryError) as exc:
+        build_query(
+            tbox,
+            Query(select="Order", project=["id", "amount"]),
+            max_projection_columns=1,
+        )
+    assert exc.value.code == "query_too_expensive"
+
+    with pytest.raises(QueryError) as exc:
+        build_query(
+            tbox,
+            Query(
+                select="Order",
+                traverse=[
+                    {"link": "customer", "project": ["name"]},
+                    {"link": "items", "project": ["qty"]},
+                ],
+            ),
+            max_traverse_links=1,
+        )
+    assert exc.value.code == "query_too_expensive"
 
 
 def test_unknown_select_type(tbox) -> None:

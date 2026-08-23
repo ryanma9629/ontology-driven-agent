@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (PostgreSQL + pgvector)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: oda
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      ODA_REQUIRE_TEST_DB: "1"
+      ODA_TEST_DSN: postgresql+psycopg://postgres:oda@127.0.0.1:5432/chinook
+      PGPASSWORD: oda
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Check generated agent tool contracts
+        run: uv run --locked oda docs check
+
+      - name: Seed Chinook and enable pgvector
+        run: bash .github/scripts/load_chinook.sh
+
+      - name: Run complete test suite with required database integration
+        run: uv run --locked pytest -q

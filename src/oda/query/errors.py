@@ -12,5 +12,6 @@ class QueryError(OdaError):
     ``validation_error``, ``unknown_concept``, or ``query_too_expensive``.
     """
 
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(code, message)
+    def __init__(self, code: str, message: str, budget: str | None = None) -> None:
+        super().__init__(code, message, details={"budget": budget} if budget else None)
+        self.budget = budget

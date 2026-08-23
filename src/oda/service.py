@@ -17,6 +17,7 @@ import httpx
 import sqlalchemy as sa
 
 from .errors import OdaError
+from .admission import AdmissionController
 from .query.dsl import Query
 from .query.executor import QueryExecutor
 from .query.rewrite import build_query
@@ -25,7 +26,54 @@ from .config import DEFAULT_CONFIG, OdaConfig
 from .recall.embed import Embedder
 from .query.rewrite import _JSONPATH_RE, _SIMPLE_IDENT_RE
 from .tbox.loader import load_tbox
-from .tbox.model import TBox
+from .tbox.model import KeyDef, ObjectType, TBox
+
+
+def _action_key_params(ot: ObjectType, key: Any) -> dict[str, Any]:
+    """Bind an instance identity to a SQL action without losing key parts.
+
+    Legacy actions retain their ``:id`` parameter.  For a v2 key, each
+    identity Property is additionally exposed as ``:key_<property>``.  This
+    lets an action on a composite-key Object Type bind its physical identity
+    explicitly, while the complete ordered mapping remains the audit key.
+    """
+    parts = ot.key_parts
+    is_v2_key = isinstance(ot.key, KeyDef)
+    if len(parts) == 1:
+        part = parts[0]
+        if isinstance(key, dict):
+            expected = {part}
+            actual = set(key)
+            if actual != expected:
+                raise OdaError(
+                    "validation_error",
+                    f"key for {ot.description!r} must contain exactly {sorted(expected)!r}",
+                )
+            value = key[part]
+        else:
+            value = key
+        params: dict[str, Any] = {"id": value}
+        if is_v2_key:
+            params[f"key_{part}"] = value
+        return params
+
+    if not isinstance(key, dict):
+        raise OdaError(
+            "validation_error",
+            f"composite key for {ot.description!r} must be an object with parts {parts!r}",
+        )
+    expected = set(parts)
+    actual = set(key)
+    if actual != expected:
+        raise OdaError(
+            "validation_error",
+            f"composite key for {ot.description!r} must contain exactly {parts!r}",
+        )
+    instance_key = {part: key[part] for part in parts}
+    return {
+        "id": instance_key,
+        **{f"key_{part}": key[part] for part in parts},
+    }
 
 
 class OdaService:
@@ -48,6 +96,7 @@ class OdaService:
         self._tenant = tenant
         self._engine = engine
         self._config = config or DEFAULT_CONFIG
+        self._admission = AdmissionController(self._config.rate_limit)
         rc = self._config.recall
         self._executor = QueryExecutor(engine)
         self._recall = RecallIndex(
@@ -99,6 +148,11 @@ class OdaService:
         engine = sa.create_engine(
             dsn,
             connect_args={"options": f"-c statement_timeout={statement_timeout_ms}"},
+            pool_size=(config or DEFAULT_CONFIG).engine.pool_size,
+            max_overflow=(config or DEFAULT_CONFIG).engine.max_overflow,
+            pool_timeout=(config or DEFAULT_CONFIG).engine.pool_timeout_seconds,
+            pool_recycle=(config or DEFAULT_CONFIG).engine.pool_recycle_seconds,
+            pool_pre_ping=(config or DEFAULT_CONFIG).engine.pool_pre_ping,
         )
         return cls(
             tbox,
@@ -113,6 +167,70 @@ class OdaService:
             http_secrets=http_secrets,
             config=config,
         )
+
+    def admit_tool(self, tool: str):
+        """Acquire the per-tenant transport admission lease for one tool call."""
+        return self._admission.admit(tool)
+
+    def readiness(self) -> dict:
+        """Check dependencies that must be available before serving tools.
+
+        T-Box validation has already happened during construction. This method
+        deliberately avoids recall indexing, schema drift scans, and provider
+        calls so a readiness probe is cheap and side-effect free.
+        """
+        import time
+
+        from .metrics import get_metrics
+
+        checks = {"tbox": "failed", "database": "failed", "pgvector": "failed"}
+        metrics = get_metrics()
+
+        def record(check: str, operation) -> bool:
+            start = time.perf_counter()
+            try:
+                operation()
+            except Exception:
+                ok = False
+            else:
+                ok = True
+            metrics.inc("oda_readiness_checks_total", check=check, ok=str(ok).lower())
+            metrics.observe(
+                "oda_readiness_check_latency_seconds",
+                time.perf_counter() - start,
+                check=check,
+            )
+            checks[check] = "ok" if ok else "failed"
+            return ok
+
+        # Construction validates the T-Box; checking the loaded instance is
+        # deliberately zero-I/O and keeps readiness probes side-effect free.
+        record("tbox", lambda: self.tbox)
+        connection = None
+
+        def checkout_and_ping() -> None:
+            nonlocal connection
+            connection = self._engine.connect()
+            connection.execute(sa.text("SELECT 1"))
+
+        try:
+            database_ready = record("database", checkout_and_ping)
+            if database_ready and connection is not None:
+                def check_pgvector() -> None:
+                    vector_ready = connection.execute(
+                        sa.text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
+                    ).scalar_one()
+                    if not vector_ready:
+                        raise RuntimeError("pgvector extension unavailable")
+
+                record("pgvector", check_pgvector)
+            else:
+                metrics.inc("oda_readiness_checks_total", check="pgvector", ok="false")
+                metrics.observe("oda_readiness_check_latency_seconds", 0.0, check="pgvector")
+        finally:
+            if connection is not None:
+                connection.close()
+        return {"ok": all(value == "ok" for value in checks.values()), "checks": checks}
 
     # -- recall ---------------------------------------------------------
 
@@ -464,10 +582,10 @@ class OdaService:
         ot = self.tbox.object_types.get(concept)
         if ot is None:
             raise OdaError("unknown_concept", f"unknown object type {concept!r}")
-        key = ot.key or "id"
+        key_parts = ot.key_parts
 
         if property is not None:
-            if property not in ot.properties and property != key:
+            if property not in ot.properties and property not in key_parts:
                 raise OdaError(
                     "unknown_concept",
                     f"property {property!r} not found on object type {concept!r}",
@@ -475,9 +593,10 @@ class OdaService:
             resolved = [(property, resolve_path(self.tbox, concept, property))]
         else:
             # direct properties only (no dotted paths) plus the instance key
+            direct_names = list(dict.fromkeys([*ot.properties, *key_parts]))
             resolved = [
                 (name, resolve_path(self.tbox, concept, name))
-                for name in list(ot.properties) + [key]
+                for name in direct_names
             ]
 
         # one aggregate query over the base table (+ each path's joins)
@@ -693,7 +812,13 @@ class OdaService:
         qc = self._config.query
         compiled = build_query(
             self.tbox, parsed, include_refs=include_refs,
-            max_depth=qc.max_depth, max_rows=qc.max_rows,
+            max_depth=qc.max_depth,
+            max_rows=qc.max_rows,
+            max_offset=qc.max_offset,
+            max_projection_columns=qc.max_projection_columns,
+            max_traverse_links=qc.max_traverse_links,
+            max_deferred_traverse_rows=qc.max_deferred_traverse_rows,
+            max_response_bytes=qc.max_response_bytes,
         )
         result = self._executor.execute(compiled, cursor=cursor)
         from .metrics import get_metrics
@@ -702,6 +827,10 @@ class OdaService:
         get_metrics().inc(
             "oda_query_rows_total", value=len(result.items), tool="query_ontology"
         )
+        for reason in result.truncation_reasons:
+            get_metrics().inc(
+                "oda_query_truncations_total", reason=reason.partition(":")[0]
+            )
         from sqlalchemy.dialects import postgresql
 
         sql_literal = None
@@ -723,11 +852,16 @@ class OdaService:
         with get_tracer().start_as_current_span("service:query") as span:
             span.set_attribute("rows", len(result.items))
             span.set_attribute("truncated", result.truncated)
+            span.set_attribute("oda.rows", len(result.items))
+            span.set_attribute("oda.truncated", result.truncated)
+            span.set_attribute("oda.truncation_reasons", result.truncation_reasons)
             response = {
                 "items": result.items,
                 "truncated": result.truncated,
                 "next_cursor": result.next_cursor,
             }
+            if result.truncation_reasons:
+                response["truncation_reasons"] = result.truncation_reasons
             if include_refs:
                 # answer-level attribution: query fingerprint + schema version,
                 # with per-row instance keys for row-level results
@@ -789,7 +923,7 @@ class OdaService:
                     "validation_error",
                     f"missing required input {pname!r} for action {action_name!r}",
                 )
-        params: dict = {"id": key, **args}
+        params = {**_action_key_params(ot, key), **args}
         arg_hash = actions.args_hash(args)
         is_http = action.effect == "http"
         is_write = (action.http.write if is_http else action.sql.write)

@@ -15,6 +15,9 @@ def test_defaults_without_file_or_env(monkeypatch) -> None:
     assert config.recall.token_budget == 2000
     assert config.query.max_depth == 4
     assert config.query.max_rows == 100
+    assert config.query.max_offset == 10000
+    assert config.engine.pool_size == 5
+    assert config.rate_limit.requests_per_minute == 120
     assert config.agent.max_parallel_tools == 4
     assert config.agent.max_clarifications == 2
     assert config.tui.trace_max_lines == 2000
@@ -30,6 +33,9 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
         "  top_k: 12\n"
         "query:\n"
         "  max_depth: 6\n"
+        "  max_response_bytes: 2048\n"
+        "rate_limit:\n"
+        "  max_concurrent_queries: 2\n"
         "agent:\n"
         "  max_parallel_tools: 8\n"
     )
@@ -39,6 +45,8 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
     assert config.recall.top_k == 12
     assert config.recall.token_budget == 2000  # untouched default
     assert config.query.max_depth == 6
+    assert config.query.max_response_bytes == 2048
+    assert config.rate_limit.max_concurrent_queries == 2
     assert config.agent.max_parallel_tools == 8
 
 
@@ -54,10 +62,16 @@ def test_env_uses_section_key_names(monkeypatch) -> None:
     monkeypatch.setenv("ODA_QUERY_MAX_DEPTH", "8")
     monkeypatch.setenv("ODA_SERVICE_SAMPLE_LIMIT", "9")
     monkeypatch.setenv("ODA_AGENT_CHAT_TIMEOUT", "60")
+    monkeypatch.setenv("ODA_ENGINE_POOL_SIZE", "7")
+    monkeypatch.setenv("ODA_QUERY_MAX_OFFSET", "123")
+    monkeypatch.setenv("ODA_RATE_LIMIT_ENABLED", "false")
     config = load_config(path="/nonexistent.yaml")
     assert config.query.max_depth == 8
     assert config.service.sample_limit == 9
     assert config.agent.chat_timeout == 60.0
+    assert config.engine.pool_size == 7
+    assert config.query.max_offset == 123
+    assert config.rate_limit.enabled is False
 
 
 def test_legacy_tbox_dsn_env(monkeypatch) -> None:

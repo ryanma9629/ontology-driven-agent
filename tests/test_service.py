@@ -7,8 +7,8 @@ import sqlalchemy as sa
 
 from oda.errors import OdaError
 from oda.query.errors import QueryError
-from oda.service import OdaService
-from oda.tbox.loader import load_tbox
+from oda.service import OdaService, _action_key_params
+from oda.tbox.loader import load_tbox, parse_tbox
 
 
 @pytest.fixture(scope="module")
@@ -48,6 +48,54 @@ def test_query_unknown_select(service) -> None:
     assert exc.value.code == "unknown_concept"
 
 
+def test_from_config_applies_explicit_pool_settings(monkeypatch) -> None:
+    from oda.config import OdaConfig
+
+    calls = []
+
+    class DummyEngine:
+        pass
+
+    def fake_create_engine(*args, **kwargs):
+        calls.append((args, kwargs))
+        return DummyEngine()
+
+    monkeypatch.setattr(sa, "create_engine", fake_create_engine)
+    monkeypatch.setattr("oda.service.load_tbox", lambda _path: object())
+    monkeypatch.setattr("oda.service.embedder_from_env", lambda **_kwargs: object(), raising=False)
+    config = OdaConfig.model_validate(
+        {
+            "engine": {
+                "pool_size": 7,
+                "max_overflow": 3,
+                "pool_timeout_seconds": 9,
+                "pool_recycle_seconds": 60,
+                "pool_pre_ping": False,
+            }
+        }
+    )
+
+    # Patch construction at the class boundary; the test only verifies engine arguments.
+    monkeypatch.setattr(OdaService, "__init__", lambda self, *args, **kwargs: None)
+    OdaService.from_config(
+        "tbox.yaml", "postgresql+psycopg://db", config=config, embedder=object()
+    )
+
+    assert calls == [
+        (
+            ("postgresql+psycopg://db",),
+            {
+                "connect_args": {"options": "-c statement_timeout=5000"},
+                "pool_size": 7,
+                "max_overflow": 3,
+                "pool_timeout": 9,
+                "pool_recycle": 60,
+                "pool_pre_ping": False,
+            },
+        )
+    ]
+
+
 def test_domains(service) -> None:
     result = service.domains()
     assert {d["name"] for d in result["domains"]} == {"catalog", "sales", "support"}
@@ -57,6 +105,59 @@ def test_invoke_read_action(service) -> None:
     result = service.invoke_action("Customer", "lookup_invoices", key=1)
     assert len(result["rows"]) > 0
     assert "invoice_id" in result["rows"][0]
+
+
+def test_action_key_params_expose_each_v2_identity_part() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Order": {
+                    "description": "tenant-scoped order",
+                    "source": "orders",
+                    "key": {"parts": ["tenant_id", "order_number"]},
+                    "title": "order_number",
+                    "properties": {
+                        "tenant_id": {"type": "uuid", "description": "tenant"},
+                        "order_number": {"type": "string", "description": "number"},
+                    },
+                }
+            },
+        }
+    )
+
+    params = _action_key_params(
+        tbox.object_types["Order"], {"tenant_id": "t-1", "order_number": "A-42"}
+    )
+
+    assert params == {
+        "id": {"tenant_id": "t-1", "order_number": "A-42"},
+        "key_tenant_id": "t-1",
+        "key_order_number": "A-42",
+    }
+
+
+def test_action_key_params_reject_incomplete_composite_key() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Order": {
+                    "description": "tenant-scoped order",
+                    "source": "orders",
+                    "key": {"parts": ["tenant_id", "order_number"]},
+                    "title": "order_number",
+                    "properties": {
+                        "tenant_id": {"type": "uuid", "description": "tenant"},
+                        "order_number": {"type": "string", "description": "number"},
+                    },
+                }
+            },
+        }
+    )
+
+    with pytest.raises(OdaError, match="composite key"):
+        _action_key_params(tbox.object_types["Order"], {"tenant_id": "t-1"})
 
 
 def test_invoke_write_blocked_by_default(service) -> None:

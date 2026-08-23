@@ -2,7 +2,7 @@
 # Covers every table (11, incl. the playlist_track join), every column
 # (all 43 scalars), all foreign keys, expression properties, aliases,
 # and a mix of read/write/idempotent/http actions.
-version: 1
+version: 2
 
 domains:
   catalog: "The music catalog: artists, albums, tracks, genres, formats."
@@ -16,8 +16,12 @@ object_types:
     domain: catalog
     aliases: [band, musician, performer]
     source: artist
-    key: artist_id
+    key: { parts: [artist_id] }
+    title: name
     properties:
+      artist_id:
+        type: int
+        description: "Stable artist identity."
       name:
         type: string
         description: "The artist's name."
@@ -34,8 +38,12 @@ object_types:
     domain: catalog
     aliases: [record, release]
     source: album
-    key: album_id
+    key: { parts: [album_id] }
+    title: title
     properties:
+      album_id:
+        type: int
+        description: "Stable album identity."
       title:
         type: string
         description: "The album title."
@@ -58,8 +66,12 @@ object_types:
     domain: catalog
     aliases: [song]
     source: track
-    key: track_id
+    key: { parts: [track_id] }
+    title: name
     properties:
+      track_id:
+        type: int
+        description: "Stable track identity."
       name:
         type: string
         description: "The track name."
@@ -147,8 +159,12 @@ object_types:
     domain: catalog
     aliases: [style, category]
     source: genre
-    key: genre_id
+    key: { parts: [genre_id] }
+    title: name
     properties:
+      genre_id:
+        type: int
+        description: "Stable genre identity."
       name:
         type: string
         description: "The genre name."
@@ -165,8 +181,12 @@ object_types:
     domain: catalog
     aliases: [format]
     source: media_type
-    key: media_type_id
+    key: { parts: [media_type_id] }
+    title: name
     properties:
+      media_type_id:
+        type: int
+        description: "Stable media-type identity."
       name:
         type: string
         description: "The format name."
@@ -183,8 +203,12 @@ object_types:
     domain: catalog
     aliases: [mix, set]
     source: playlist
-    key: playlist_id
+    key: { parts: [playlist_id] }
+    title: name
     properties:
+      playlist_id:
+        type: int
+        description: "Stable playlist identity."
       name:
         type: string
         description: "The playlist name."
@@ -232,8 +256,12 @@ object_types:
     domain: sales
     aliases: [client, buyer]
     source: customer
-    key: customer_id
+    key: { parts: [customer_id] }
+    title: full_name
     properties:
+      customer_id:
+        type: int
+        description: "Stable customer identity."
       first_name:
         type: string
         description: "Given name."
@@ -309,8 +337,12 @@ object_types:
     domain: sales
     aliases: [bill, statement]
     source: invoice
-    key: invoice_id
+    key: { parts: [invoice_id] }
+    title: invoice_id
     properties:
+      invoice_id:
+        type: int
+        description: "Stable invoice identity."
       invoice_date:
         type: datetime
         description: "When the invoice was issued."
@@ -370,8 +402,12 @@ object_types:
     domain: sales
     aliases: [line_item, item]
     source: invoice_line
-    key: invoice_line_id
+    key: { parts: [invoice_line_id] }
+    title: invoice_line_id
     properties:
+      invoice_line_id:
+        type: int
+        description: "Stable invoice-line identity."
       unit_price:
         type: decimal
         description: "Price charged for this line."
@@ -398,8 +434,12 @@ object_types:
     domain: support
     aliases: [staff, representative]
     source: employee
-    key: employee_id
+    key: { parts: [employee_id] }
+    title: full_name
     properties:
+      employee_id:
+        type: int
+        description: "Stable employee identity."
       first_name:
         type: string
         description: "Given name."

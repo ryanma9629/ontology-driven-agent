@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
@@ -10,7 +12,9 @@ from oda.api.app import create_app
 from oda.service import OdaService
 from oda.tbox.loader import load_tbox
 
-TEST_DSN_URL = "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
+TEST_DSN_URL = os.environ.get(
+    "ODA_TEST_DSN", "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
+)
 
 
 API_KEY = "test-key"
@@ -38,6 +42,17 @@ def client(engine):
 
 def test_health(client) -> None:
     assert client.get("/health").json() == {"ok": True}
+
+
+def test_ready_checks_tbox_database_and_pgvector(client) -> None:
+    response = client.get("/ready")
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "checks": {
+            "tenants": [{"tbox": "ok", "database": "ok", "pgvector": "ok"}]
+        },
+    }
 
 
 def test_recall_ok_envelope(client) -> None:
@@ -94,7 +109,7 @@ def test_schema_drift_mapped_from_missing_table(tmp_path, engine) -> None:
         "    description: maps to a missing table\n"
         "    source: missing_table\n"
         "    properties:\n"
-        "      a: { type: string }\n",
+            "      a: { type: string, description: value }\n",
         encoding="utf-8",
     )
     client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))
@@ -115,9 +130,10 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
         "    source: track\n"
         "    key: track_id\n"
         "    properties:\n"
-        "      slow:\n"
-        "        type: int\n"
-        "        source: \"pg_sleep(1)\"\n",
+            "      slow:\n"
+            "        type: int\n"
+            "        description: Delayed test expression.\n"
+            "        source: \"pg_sleep(1)\"\n",
         encoding="utf-8",
     )
     timeout_engine = sa.create_engine(
@@ -145,9 +161,10 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
         "    source: track\n"
         "    key: track_id\n"
         "    properties:\n"
-        "      oops:\n"
-        "        type: decimal\n"
-        "        source: \"1/0\"\n",
+            "      oops:\n"
+            "        type: decimal\n"
+            "        description: Failing test expression.\n"
+            "        source: \"1/0\"\n",
         encoding="utf-8",
     )
     client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))

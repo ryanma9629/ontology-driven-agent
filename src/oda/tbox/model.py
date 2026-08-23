@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 ScalarType = Literal[
     "string",
@@ -55,6 +55,16 @@ class ParamDef(BaseModel):
         return self
 
 
+class EnumValueDef(BaseModel):
+    """One allowed enum literal and its agent-facing meaning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    value: str
+    description: Optional[str] = None
+    aliases: list[str] = Field(default_factory=list)
+
+
 class PropertyDef(BaseModel):
     """A scalar attribute of an Object Type."""
 
@@ -62,9 +72,24 @@ class PropertyDef(BaseModel):
 
     type: ScalarType
     source: Optional[str] = None
-    description: Optional[str] = None
+    description: str
     aliases: list[str] = Field(default_factory=list)
-    values: Optional[list[str]] = None
+    values: Optional[list[EnumValueDef]] = None
+
+    @field_validator("values", mode="before")
+    @classmethod
+    def _normalize_enum_values(cls, value: object) -> object:
+        """Accept v1 literal lists and v2 mappings, storing one canonical form."""
+        if isinstance(value, dict):
+            normalized: list[dict[str, object]] = []
+            for literal, metadata in value.items():
+                if not isinstance(metadata, dict):
+                    raise ValueError("enum value metadata must be a mapping")
+                normalized.append({"value": literal, **metadata})
+            return normalized
+        if isinstance(value, list):
+            return [{"value": item} if isinstance(item, str) else item for item in value]
+        return value
 
     @model_validator(mode="after")
     def _enum_values(self) -> "PropertyDef":
@@ -75,6 +100,23 @@ class PropertyDef(BaseModel):
         return self
 
 
+class KeyDef(BaseModel):
+    """An ordered, property-based identity for one Object Type instance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parts: list[str] = Field(min_length=1)
+
+
+class LinkPair(BaseModel):
+    """One source-to-target Property equality used to materialize a Link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_property: str
+    target_property: str
+
+
 class LinkSource(BaseModel):
     """The physical binding of a Link (SPEC §5) — exactly one form."""
 
@@ -82,17 +124,24 @@ class LinkSource(BaseModel):
 
     via: Optional[str] = None  # FK column on the source object's table
     join_table: Optional[str] = None  # M:N join table
-    left: Optional[str] = None  # join-table column joining to the source side
-    right: Optional[str] = None  # join-table column joining to the target side
+    left: Optional[str | list[str]] = None  # join-table column(s) joining to the source side
+    right: Optional[str | list[str]] = None  # join-table column(s) joining to the target side
     condition: Optional[str] = None  # explicit join condition (escape hatch)
+    pairs: Optional[list[LinkPair]] = None  # Property pairs for a composite direct Link
 
     @model_validator(mode="after")
     def _exactly_one(self) -> "LinkSource":
-        forms = sum(v is not None for v in (self.via, self.join_table, self.condition))
+        forms = sum(v is not None for v in (self.via, self.join_table, self.condition, self.pairs))
         if forms != 1:
-            raise ValueError("link source must be exactly one of: via, join_table, condition")
+            raise ValueError("link source must be exactly one of: via, join_table, condition, pairs")
         if self.join_table is not None and (self.left is None or self.right is None):
             raise ValueError("join_table source requires 'left' and 'right' columns")
+        if self.pairs is not None and not self.pairs:
+            raise ValueError("pairs source requires at least one property pair")
+        if isinstance(self.left, list) != isinstance(self.right, list):
+            raise ValueError("join_table 'left' and 'right' must both be scalars or both be lists")
+        if isinstance(self.left, list) and isinstance(self.right, list) and len(self.left) != len(self.right):
+            raise ValueError("join_table 'left' and 'right' lists must have equal lengths")
         return self
 
 
@@ -189,7 +238,8 @@ class ObjectType(BaseModel):
     domain: Optional[str] = None
     aliases: list[str] = Field(default_factory=list)
     source: str
-    key: Optional[str] = None
+    key: Optional[str | KeyDef] = None
+    title: Optional[str] = None
     properties: dict[str, PropertyDef] = Field(default_factory=dict)
     links: dict[str, LinkDef] = Field(default_factory=dict)
     actions: dict[str, ActionDef] = Field(default_factory=dict)
@@ -205,13 +255,20 @@ class ObjectType(BaseModel):
                 _check_snake(name, what)
         return self
 
+    @property
+    def key_parts(self) -> list[str]:
+        """Identity Property names, with v1's scalar-key shorthand preserved."""
+        if isinstance(self.key, KeyDef):
+            return list(self.key.parts)
+        return [self.key or "id"]
+
 
 class TBox(BaseModel):
     """The whole T-Box: the ontology's schema layer."""
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 1
     domains: dict[str, str] = Field(default_factory=dict)
     object_types: dict[str, ObjectType]
 
@@ -233,21 +290,62 @@ class TBox(BaseModel):
                 self._warnings.append(
                     f"object_types.{name}: domain {ot.domain!r} is not declared in 'domains'"
                 )
-            for pname, prop in ot.properties.items():
-                if prop.description is None:
-                    self._warnings.append(
-                        f"object_types.{name}.properties.{pname}: missing 'description' (recommended)"
-                    )
             for lname, link in ot.links.items():
                 if link.target not in self.object_types:
                     raise ValueError(
                         f"object_types.{name}.links.{lname}: unknown target object type {link.target!r}"
                     )
+                target = self.object_types[link.target]
                 if link.inverse is not None:
-                    target = self.object_types[link.target]
                     if link.inverse not in target.links:
                         raise ValueError(
                             f"object_types.{name}.links.{lname}: inverse {link.inverse!r} "
                             f"is not a link of target {link.target!r}"
                         )
+                if link.source.pairs is not None:
+                    for pair in link.source.pairs:
+                        source_prop = ot.properties.get(pair.source_property)
+                        target_prop = target.properties.get(pair.target_property)
+                        if source_prop is None:
+                            raise ValueError(
+                                f"object_types.{name}.links.{lname}: source property "
+                                f"{pair.source_property!r} is not declared"
+                            )
+                        if target_prop is None:
+                            raise ValueError(
+                                f"object_types.{name}.links.{lname}: target property "
+                                f"{pair.target_property!r} is not declared on {link.target!r}"
+                            )
+                        if source_prop.type != target_prop.type:
+                            raise ValueError(
+                                f"object_types.{name}.links.{lname}: property pair "
+                                f"{pair.source_property!r}/{pair.target_property!r} has incompatible types"
+                            )
+
+            if self.version != 2:
+                continue
+            if not isinstance(ot.key, KeyDef):
+                raise ValueError(
+                    f"object_types.{name}: version 2 requires key.parts referencing Properties"
+                )
+            for part in ot.key.parts:
+                if part not in ot.properties:
+                    raise ValueError(
+                        f"object_types.{name}: key part {part!r} is not a declared property"
+                    )
+            if ot.title is None:
+                raise ValueError(f"object_types.{name}: version 2 requires a title property")
+            if ot.title not in ot.properties:
+                raise ValueError(
+                    f"object_types.{name}: title {ot.title!r} is not a declared property"
+                )
+            for pname, prop in ot.properties.items():
+                if prop.type == "enum":
+                    assert prop.values is not None  # guaranteed by PropertyDef
+                    for value in prop.values:
+                        if value.description is None:
+                            raise ValueError(
+                                f"object_types.{name}.properties.{pname}: version 2 enum value "
+                                f"{value.value!r} requires a description"
+                            )
         return self

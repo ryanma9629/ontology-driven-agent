@@ -124,7 +124,7 @@ ontology-driven-agent does not host its own agent. It is an agent-agnostic servi
 Source of truth, versioned in git. Names: **Object Type = PascalCase; Property / Link / Action = snake_case.**
 
 ```yaml
-version: 1
+version: 2
 
 domains:                          # optional; powers the opt-in domain index
   order_management: "Receiving and fulfilling orders."
@@ -135,19 +135,33 @@ object_types:
     description: "A customer's request for goods."   # REQUIRED (embedding + context)
     domain: order_management                         # optional
     aliases: [purchase, sale_order]                  # optional, exact-match recall
-    source: orders                                    # REQUIRED: table | view | inline SQL
-    key: id                                          # identity expr; default = primary key
+    source: orders                                    # REQUIRED: table | view
+    key:                                             # REQUIRED in v2: ordered Property references
+      parts: [tenant_id, order_number]
+    title: order_number                              # REQUIRED in v2: human-readable Property
     properties:
+      tenant_id:
+        type: uuid
+        description: "Tenant that owns the order."
+      order_number:
+        type: string
+        description: "Business order number within a tenant."
       amount:
         type: decimal
-        description: "Total order value in base currency."   # recommended
+        description: "Total order value in base currency."
         aliases: [total, price]
         source: total                                  # column | JSON path | SQL expr; default = name
       status:
         type: enum
-        values: [pending, paid, shipped, cancelled]
+        description: "Current fulfillment state."
+        values:
+          pending: { description: "Accepted but not yet paid." }
+          paid: { description: "Payment was accepted." }
+          shipped: { description: "Handed to the carrier." }
+          cancelled: { description: "Cancelled before fulfillment." }
       meta:
         type: json
+        description: "Unmodeled source-system metadata."
         source: metadata
     links:
       customer:
@@ -160,6 +174,7 @@ object_types:
         target: OrderItem
         cardinality: "1:N"
         inverse: order
+        description: "Items included in this order."
         source: { via: order_id }
     actions:
       cancel:
@@ -182,11 +197,11 @@ object_types:
 
 ### Field reference
 
-**Object Type**: `description` (required), `domain`, `aliases`, `source` (required), `key`, `properties`, `links`, `actions`.
+**Object Type**: `description` (required), `domain`, `aliases`, `source` (required), `key`, `title`, `properties`, `links`, `actions`. In v2, `key.parts` is a non-empty ordered list of local Property names, and `title` is a local Property name. The v1 scalar `key: column_name` remains accepted only for compatibility.
 
-**Property**: `type` (required), `source`, `description`, `aliases`, `values` (when `type: enum`).
+**Property**: `type` (required), `source`, `description` (required), `aliases`, `values` (when `type: enum`). In v2, enum `values` is a mapping from literal to `{description, aliases?}`; the v1 list syntax remains accepted for compatibility.
 
-**Link**: `target` (required), `cardinality` (required), `source` (required), `inverse`, `description`, `aliases`.
+**Link**: `target` (required), `cardinality` (required), `source` (required), `inverse`, `description`, `aliases`. A direct composite Link uses `source.pairs`, an ordered list of `{source_property, target_property}` pairs. An M:N composite Link uses equally sized `left` and `right` join-column lists, ordered to the source and target key parts.
 
 **Action**: `description` (required), `inputs`, `outputs`, `effect` (required), `idempotent`, plus exactly one of `sql` (`write`, `statement` or `procedure`) or `http` (`method`, `url`, `auth`).
 
@@ -205,11 +220,29 @@ A business concept is not assumed to equal a table. Every mapping is a projectio
 
 | Element | `source` forms |
 |---|---|
-| Object Type | table name · view name · inline SQL query |
+| Object Type | table name · view name |
 | Property | column name · JSON path (`meta.tier`) · SQL expression (`SUM(orders.total)`) |
-| Link | foreign key `{via: col}` · join table · join condition |
+| Link | foreign key `{via: col}` · join table · property pairs · join condition |
 
 Simple cases degrade to syntax sugar (`source: <table>`, `source: <column>`, `source: {via: <fk>}`). The escape hatch is a customer-maintained SQL view. Rationale: [`0004-projection-mapping.md`](./adr/0004-projection-mapping.md).
+
+### Identity and relationship mappings in v2
+
+`key.parts` is semantic identity, not a list of physical columns: every part names a local Property, whose own `source` decides how it reaches PostgreSQL. A composite direct relationship therefore makes its business equality explicit:
+
+```yaml
+links:
+  customer:
+    target: Customer
+    cardinality: "N:1"
+    description: "Customer that placed this order."
+    source:
+      pairs:
+        - { source_property: tenant_id, target_property: tenant_id }
+        - { source_property: customer_number, target_property: customer_number }
+```
+
+Each pair must reference declared Properties with the same scalar type. This is the generic alternative to relationship attributes: model a relationship that needs attributes as its own Object Type and link to it.
 
 ## 6. Query DSL
 

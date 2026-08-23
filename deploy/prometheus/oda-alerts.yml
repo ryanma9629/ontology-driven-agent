@@ -1,0 +1,53 @@
+groups:
+  - name: oda.rules
+    rules:
+      - alert: OdaReadinessFailed
+        expr: increase(oda_readiness_checks_total{ok="false"}[10m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: ODA readiness checks are failing
+          runbook: Check /ready, database reachability, and the pgvector extension.
+
+      - alert: OdaToolServerErrorRateHigh
+        expr: |
+          sum(rate(oda_errors_total{code=~"db_error|internal_error|timeout|schema_drift"}[10m]))
+          / clamp_min(sum(rate(oda_tool_calls_total[10m])), 0.001) > 0.02
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: ODA server-side tool error rate exceeds 2%
+          runbook: Inspect error-code and tool breakdowns; check traces with the request ID.
+
+      - alert: OdaToolLatencyHigh
+        expr: |
+          sum(rate(oda_tool_latency_seconds_sum{tool="query_ontology"}[10m]))
+          / clamp_min(sum(rate(oda_tool_latency_seconds_count{tool="query_ontology"}[10m])), 0.001) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Mean query_ontology latency exceeds two seconds
+          runbook: Inspect database health, query-budget rejections, and query truncations.
+
+      - alert: OdaSchemaDriftDetected
+        expr: increase(oda_errors_total{code="schema_drift"}[10m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: ODA detected T-Box to database schema drift
+          runbook: Run oda drift-check and update the T-Box mapping or database schema.
+
+      - alert: OdaAdmissionRejectionsHigh
+        expr: |
+          sum(rate(oda_rate_limited_total[10m]))
+          / clamp_min(sum(rate(oda_tool_calls_total[10m])), 0.001) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: ODA admission rejections exceed 5% of tool calls
+          runbook: Check tenant traffic, agent parallelism, and configured rate/concurrency limits.

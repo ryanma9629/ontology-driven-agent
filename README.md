@@ -159,3 +159,57 @@ docker exec -i oda-pg psql -U postgres -v ON_ERROR_STOP=1 < Chinook_PostgreSql.s
 ```
 
 The Chinook schema is deliberately snake_case with FK columns on the many side (`invoice_line.invoice_id → invoice`, `customer.support_rep_id → employee`), which exercises the projection mapping forms in SPEC §5. `examples/chinook.yaml` covers the whole schema: all 11 tables (incl. the `playlist_track` join), all 43 scalar columns, every foreign key (incl. the self-referential `employee.reports_to`), expression properties, aliases, and read/write/idempotent/HTTP actions.
+
+GitHub Actions starts a fresh PostgreSQL + pgvector service, seeds the pinned
+Chinook v1.4.5 data set, and runs the complete suite with
+`ODA_REQUIRE_TEST_DB=1`. In that mode, an unavailable database or missing
+pgvector extension fails pytest before collection; database integration tests
+cannot silently skip. Local runs keep the existing convenient behavior:
+database-dependent tests skip unless `ODA_REQUIRE_TEST_DB=1` is set.
+
+## Runtime guards
+
+`GET /health` is a process liveness check. `GET /ready` validates every
+configured tenant's loaded T-Box, database checkout, and pgvector extension;
+it returns HTTP 503 until all are ready.
+
+Runtime thresholds belong in `oda.config.yaml` (or their corresponding
+`ODA_<SECTION>_<KEY>` environment variables):
+
+```yaml
+engine:
+  statement_timeout_ms: 5000
+  pool_size: 5
+  max_overflow: 5
+  pool_timeout_seconds: 10
+  pool_recycle_seconds: 1800
+  pool_pre_ping: true
+rate_limit:
+  requests_per_minute: 120
+  burst: 30
+  max_concurrent_requests: 16
+  max_concurrent_queries: 4
+  max_concurrent_actions: 2
+query:
+  max_depth: 4
+  max_rows: 100
+  max_offset: 10000
+  max_projection_columns: 30
+  max_traverse_links: 4
+  max_deferred_traverse_rows: 500
+  max_response_bytes: 1048576
+```
+
+Rate limits are per-tenant and in-process in this version. `query_ontology`
+returns `query_too_expensive` for static budget excesses. When a result must
+be trimmed at execution time it sets `truncated: true` and includes
+`truncation_reasons`.
+
+## Operations
+
+ODA exports Prometheus-compatible metrics at `GET /metrics`. The repository
+includes an importable [Grafana dashboard](deploy/grafana/oda-overview.json),
+[Prometheus alert rules](deploy/prometheus/oda-alerts.yml), a
+[metric dictionary](docs/operations/metrics.md), and the
+[SLO/alert response guide](docs/operations/slo.md). These are deployment
+assets only: ODA does not bundle Prometheus, Grafana, or a notification system.

@@ -1,8 +1,8 @@
-"""Cross-surface consistency: demo TOOL_SPECS vs MCP tool input schemas.
+"""Cross-surface consistency smoke test for Demo and MCP input names.
 
-The demo agent's tool specs are the one hand-written copy; this test locks
-them to the MCP server's introspected schemas so the three surfaces
-(REST / MCP / demo) cannot drift.
+The authoritative schema comparison is in ``test_tool_contracts``. This
+legacy transport test keeps exercising FastMCP introspection alongside the
+Demo Agent's registry-derived function specs.
 """
 
 from __future__ import annotations

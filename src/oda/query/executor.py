@@ -17,7 +17,8 @@ Only 1:1 / N:1 links may be traversed inline (enforced at rewrite time);
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import sqlalchemy as sa
@@ -32,6 +33,7 @@ class ExecutedQuery:
     truncated: bool
     next_cursor: Optional[str]
     keys: Optional[list[Any]] = None  # per-item instance keys (row-level refs)
+    truncation_reasons: list[str] = field(default_factory=list)
 
 
 def _shape(row: Any, columns: list[OutputColumn]) -> dict[str, Any]:
@@ -76,8 +78,10 @@ class QueryExecutor:
         with self._engine.connect() as conn:
             rows = conn.execute(stmt).all()
 
-            truncated = len(rows) > compiled.effective_limit
-            if truncated:
+            top_level_truncated = len(rows) > compiled.effective_limit
+            truncated = top_level_truncated
+            reasons: list[str] = ["row_limit"] if top_level_truncated else []
+            if top_level_truncated:
                 rows = rows[: compiled.effective_limit]
 
             if compiled.flat:
@@ -90,19 +94,58 @@ class QueryExecutor:
                 items = [_shape(row, compiled.output_columns) for row in rows]
 
             if compiled.traverse_plans and rows:
-                items = self._attach_traverses(conn, compiled, items, rows)
+                items, traverse_reasons = self._attach_traverses(conn, compiled, items, rows)
+                if traverse_reasons:
+                    truncated = True
+                    reasons.extend(traverse_reasons)
+
+            items, kept = self._truncate_response(items, compiled.max_response_bytes)
+            response_truncated = kept < len(rows)
+            if kept < len(rows):
+                rows = rows[:kept]
+                truncated = True
+                reasons.append("response_bytes")
 
             keys = None
-            if not compiled.flat and compiled.key_path is not None:
-                key_index = next(
-                    i
-                    for i, c in enumerate(compiled.output_columns)
-                    if c.path == compiled.key_path
-                )
-                keys = [row[key_index] for row in rows]
+            if not compiled.flat and compiled.key_paths:
+                key_rows = self._values_for_paths(rows, compiled.output_columns, compiled.key_paths)
+                keys = [
+                    values[0] if len(values) == 1 else dict(zip(compiled.key_paths, values))
+                    for values in key_rows
+                ]
 
-        next_cursor = str(offset + compiled.effective_limit) if truncated else None
-        return ExecutedQuery(items, truncated, next_cursor, keys)
+        next_cursor = (
+            str(offset + len(items))
+            if (top_level_truncated or response_truncated) and items
+            else None
+        )
+        return ExecutedQuery(items, truncated, next_cursor, keys, reasons)
+
+    @staticmethod
+    def _truncate_response(items: list[dict], max_bytes: Optional[int]) -> tuple[list[dict], int]:
+        """Keep complete top-level items within the rendered JSON byte budget."""
+        if max_bytes is None:
+            return items, len(items)
+        size = 2  # JSON array brackets
+        kept: list[dict] = []
+        for item in items:
+            encoded = json.dumps(item, default=str, ensure_ascii=False, separators=(",", ":")).encode()
+            extra = len(encoded) + (1 if kept else 0)
+            if size + extra > max_bytes:
+                break
+            kept.append(item)
+            size += extra
+        return kept, len(kept)
+
+    @staticmethod
+    def _values_for_paths(
+        rows: list[Any], columns: list[OutputColumn], paths: list[str]
+    ) -> list[tuple[Any, ...]]:
+        indices = [
+            next(i for i, column in enumerate(columns) if column.path == path)
+            for path in paths
+        ]
+        return [tuple(row[index] for index in indices) for row in rows]
 
     def _attach_traverses(
         self,
@@ -110,26 +153,26 @@ class QueryExecutor:
         compiled: CompiledQuery,
         items: list[dict],
         rows: list[Any],
-    ) -> list[dict]:
+    ) -> tuple[list[dict], list[str]]:
         """Run one follow-up query per deferred (1:N / M:N) traverse link.
 
         Each follow-up selects ``[group_key, *projected]`` filtered by
         ``group_key IN (base keys)``; linked objects are grouped by the
         matching base key and attached as a list under the link name.
         """
-        key_index = next(
-            i
-            for i, c in enumerate(compiled.output_columns)
-            if c.path == compiled.key_path
-        )
-        base_keys = [row[key_index] for row in rows]
-
+        reasons: list[str] = []
         for plan in compiled.traverse_plans:
-            linked = conn.execute(plan.statement, {"keys": base_keys}).all()
-            groups: dict[Any, list[dict]] = {}
+            base_keys = self._values_for_paths(rows, compiled.output_columns, plan.base_paths)
+            bind_keys: list[Any] = [key[0] for key in base_keys] if plan.group_key_count == 1 else base_keys
+            linked = conn.execute(plan.statement.limit(plan.max_rows + 1), {"keys": bind_keys}).all()
+            if len(linked) > plan.max_rows:
+                linked = linked[: plan.max_rows]
+                reasons.append(f"deferred_traverse_rows:{plan.link_name}")
+            groups: dict[tuple[Any, ...], list[dict]] = {}
             for linked_row in linked:
-                obj = dict(zip(plan.output_names, linked_row[1:]))
-                groups.setdefault(linked_row[0], []).append(obj)
+                group_key = tuple(linked_row[: plan.group_key_count])
+                obj = dict(zip(plan.output_names, linked_row[plan.group_key_count :]))
+                groups.setdefault(group_key, []).append(obj)
             for item, key in zip(items, base_keys):
                 item[plan.link_name] = groups.get(key, [])
-        return items
+        return items, reasons

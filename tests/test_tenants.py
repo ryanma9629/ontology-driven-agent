@@ -64,7 +64,7 @@ def test_tenants_have_isolated_services(tmp_path, engine) -> None:
         "    source: track\n"
         "    key: track_id\n"
         "    properties:\n"
-        "      name: { type: string }\n",
+        "      name: { type: string, description: gadget name }\n",
         encoding="utf-8",
     )
     registry = TenantRegistry()

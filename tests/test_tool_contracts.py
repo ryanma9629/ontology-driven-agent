@@ -1,0 +1,120 @@
+"""Canonical agent-facing tool contract tests."""
+
+from __future__ import annotations
+
+import json
+import asyncio
+from pathlib import Path
+from typing import get_type_hints
+
+
+def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
+    from oda.api.contracts import TOOL_CONTRACTS, validate_contracts
+
+    validate_contracts()
+
+    names = [contract.name for contract in TOOL_CONTRACTS]
+    assert names == [
+        "recall_ontology", "expand", "query_ontology", "invoke_action",
+        "ontology_domains", "relate", "property_values", "sample",
+        "plan_query", "verify", "property_lookup", "list_concepts", "column_stats",
+    ]
+    for contract in TOOL_CONTRACTS:
+        assert contract.rest_path == f"/tools/{contract.name}"
+        assert contract.summary and contract.when_to_use and contract.output_description
+        assert contract.error_codes and contract.mcp_exposed and contract.demo_exposed
+
+
+def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
+    from oda.api.contracts import TOOL_CONTRACTS, contract_input_schema
+
+    recall = next(contract for contract in TOOL_CONTRACTS if contract.name == "recall_ontology")
+    schema = contract_input_schema(recall)
+    assert schema["required"] == ["query"]
+    assert schema["properties"]["top_k"]["anyOf"][0]["type"] == "integer"
+
+
+def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
+    from oda.api.contracts import (
+        TOOL_CONTRACTS,
+        render_tool_contracts_json,
+        render_tools_markdown,
+    )
+
+    markdown = render_tools_markdown()
+    encoded = render_tool_contracts_json()
+    payload = json.loads(encoded)
+
+    assert markdown.startswith("# ODA agent tool reference")
+    assert encoded == render_tool_contracts_json()
+    assert payload["version"] == 1
+    assert [item["name"] for item in payload["tools"]] == [
+        contract.name for contract in TOOL_CONTRACTS
+    ]
+    assert "postgresql" not in encoded.lower()
+
+
+def test_demo_tool_specs_are_derived_from_every_demo_contract() -> None:
+    from oda.api.contracts import TOOL_CONTRACTS, demo_tool_specs
+    from oda.demo import TOOL_SPECS
+
+    assert TOOL_SPECS == demo_tool_specs()
+    assert [item["function"]["name"] for item in TOOL_SPECS] == [
+        contract.name for contract in TOOL_CONTRACTS if contract.demo_exposed
+    ]
+
+
+def test_docs_sync_then_check_generates_both_contract_artifacts(tmp_path: Path) -> None:
+    from oda.api.contracts import check_artifacts, sync_artifacts
+    from oda.cli import main
+
+    assert main(["docs", "sync", "--root", str(tmp_path)]) == 0
+    assert (tmp_path / "docs/TOOLS.md").exists()
+    assert (tmp_path / "docs/generated/tool-contracts.json").exists()
+    assert check_artifacts(tmp_path) == []
+    assert main(["docs", "check", "--root", str(tmp_path)]) == 0
+    assert len(sync_artifacts(tmp_path)) == 2
+
+
+def test_docs_check_reports_a_manually_stale_artifact(tmp_path: Path, capsys) -> None:
+    from oda.api.contracts import sync_artifacts
+    from oda.cli import main
+
+    sync_artifacts(tmp_path)
+    (tmp_path / "docs/TOOLS.md").write_text("manual edit\n", encoding="utf-8")
+
+    assert main(["docs", "check", "--root", str(tmp_path)]) == 1
+    assert "docs/TOOLS.md" in capsys.readouterr().err
+
+
+def test_registry_matches_rest_request_models_and_public_routes() -> None:
+    from fastapi.routing import APIRoute
+
+    from oda.api.app import create_app
+    from oda.api.contracts import TOOL_CONTRACTS
+    from oda.tenants import TenantRegistry
+
+    routes = {
+        route.path: route
+        for route in create_app(TenantRegistry()).routes
+        if isinstance(route, APIRoute) and route.path.startswith("/tools/")
+    }
+    assert set(routes) == {contract.rest_path for contract in TOOL_CONTRACTS}
+    for contract in TOOL_CONTRACTS:
+        hints = get_type_hints(routes[contract.rest_path].endpoint)
+        request_models = [
+            annotation
+            for annotation in hints.values()
+            if isinstance(annotation, type) and hasattr(annotation, "model_json_schema")
+        ]
+        assert request_models == ([] if contract.input_model is None else [contract.input_model])
+
+
+def test_registry_matches_mcp_public_tool_names() -> None:
+    from oda.api.contracts import TOOL_CONTRACTS
+    from oda.api.mcp import create_mcp
+
+    tools = asyncio.run(create_mcp(None).list_tools())
+    assert {tool.name for tool in tools} == {
+        contract.name for contract in TOOL_CONTRACTS if contract.mcp_exposed
+    }

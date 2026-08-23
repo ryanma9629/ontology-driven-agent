@@ -17,7 +17,7 @@ The instance layer of an ontology — the actual objects and the links between t
 _Avoid_: data, records
 
 **Virtual mapping**:
-The binding from a T-Box to an existing PostgreSQL schema so that A-Box instances are existing rows and no data is migrated. Projection-style: an Object Type's `source` is a table, view, or query; a Property's source is a column, JSON path, or SQL expression; a Link's source is a foreign key, join table, or join condition. Ontology queries are rewritten into SQL.
+The binding from a T-Box to an existing PostgreSQL schema so that A-Box instances are existing rows and no data is migrated. Projection-style: an Object Type's `source` is a table or view; a Property's source is a column, JSON path, or SQL expression; a Link's source is a foreign key, join table, property pairs, or join condition. Ontology queries are rewritten into SQL.
 _Avoid_: ETL, ingestion, materialization
 
 **Typed object model**:
@@ -37,8 +37,12 @@ A named relationship between two object types, e.g. an order and its customer.
 _Avoid_: relation, edge, association
 
 **Key**:
-The expression that identifies a single A-Box instance of an Object Type — a primary key by default, but may be a composite key, natural key, or expression.
+The ordered local Properties that identify a single A-Box instance of an Object Type. In T-Box v2, every key part is a declared Property, so semantic identity is distinct from its physical PostgreSQL mapping; a key may be composite or natural.
 _Avoid_: id, identifier, primary key
+
+**Title**:
+The local Property used as a compact human-readable label for an A-Box instance. It is distinct from the Key and required for T-Box v2 Object Types.
+_Avoid_: display column, name field
 
 **Action**:
 A named, permissioned operation on an object type with typed inputs and outputs, executable against the mapped database (a parameterized SQL write) or an external HTTP endpoint.

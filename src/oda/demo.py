@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional, Sequence
 import httpx
 
 from .errors import OdaError
+from .api.contracts import demo_tool_specs
 from .query.dsl import Query
 from .config import DEFAULT_CONFIG, AgentConfig
 from .service import OdaService
@@ -374,6 +375,10 @@ TOOL_SPECS: list[dict] = [
     },
 ]
 
+# Keep the exported name stable for existing OpenAI-compatible clients, but
+# derive the actual function surface from the canonical tool-contract registry.
+TOOL_SPECS = demo_tool_specs()
+
 
 @dataclass
 class ChatResult:
@@ -453,6 +458,8 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
                 arguments["key"],
                 arguments.get("args"),
                 arguments.get("idempotency_key"),
+                arguments.get("approval_id"),
+                dry_run=arguments.get("dry_run", False),
             )
         elif name == "ontology_domains":
             data = service.domains()

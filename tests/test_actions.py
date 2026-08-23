@@ -162,11 +162,24 @@ def test_sql_update_dry_run_does_not_change_data(engine) -> None:
 def test_sql_insert_dry_run_rolls_back(engine) -> None:
     service = OdaService(load_tbox("examples/chinook.yaml"), engine)
     with engine.connect() as conn:
+        track_id = conn.execute(
+            sa.text(
+                """
+                SELECT track_id FROM track
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM playlist_track
+                    WHERE playlist_id = 1 AND playlist_track.track_id = track.track_id
+                )
+                ORDER BY track_id
+                LIMIT 1
+                """
+            )
+        ).scalar_one()
         before = conn.execute(
             sa.text("SELECT count(*) FROM playlist_track WHERE playlist_id = 1")
         ).scalar_one()
     result = service.invoke_action(
-        "Playlist", "add_track", key=1, args={"track_id": 100}, dry_run=True
+        "Playlist", "add_track", key=1, args={"track_id": track_id}, dry_run=True
     )
     assert result["dry_run"] is True
     assert result["rowcount"] == 1

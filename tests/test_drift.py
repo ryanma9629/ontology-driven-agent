@@ -21,7 +21,7 @@ def test_missing_table_reported(engine, tmp_path) -> None:
                 "Ghost": {
                     "description": "maps to a missing table",
                     "source": "missing_table",
-                    "properties": {"a": {"type": "string"}},
+                    "properties": {"a": {"type": "string", "description": "value"}},
                 }
             }
         }
@@ -60,8 +60,8 @@ def test_jsonpath_base_column_checked(engine, tmp_path) -> None:
                     "source": "oda_meta_demo",
                     "key": "id",
                     "properties": {
-                        "tier": {"type": "string", "source": "meta.tier"},
-                        "oops": {"type": "string", "source": "missing_base.tier"},
+                        "tier": {"type": "string", "source": "meta.tier", "description": "tier"},
+                        "oops": {"type": "string", "source": "missing_base.tier", "description": "invalid"},
                     },
                 }
             }
@@ -85,3 +85,57 @@ def test_missing_join_table_reported(engine, tmp_path) -> None:
     tbox.object_types["Playlist"].links["tracks"].source.join_table = "no_join_table"
     issues = check_mapping(engine, tbox)
     assert "object_types.Playlist.links.tracks" in [i.path for i in issues]
+
+
+def test_v2_composite_key_and_join_columns_checked(engine) -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Order": {
+                    "description": "tenant-scoped order",
+                    "source": "oda_drift_orders",
+                    "key": {"parts": ["tenant_id", "order_number"]},
+                    "title": "order_number",
+                    "properties": {
+                        "tenant_id": {"type": "string", "description": "tenant"},
+                        "order_number": {"type": "string", "description": "number"},
+                    },
+                    "links": {
+                        "lines": {
+                            "description": "order lines",
+                            "target": "OrderLine",
+                            "cardinality": "1:N",
+                            "source": {
+                                "pairs": [
+                                    {"source_property": "tenant_id", "target_property": "tenant_id"},
+                                    {"source_property": "order_number", "target_property": "order_number"},
+                                ]
+                            },
+                        }
+                    },
+                },
+                "OrderLine": {
+                    "description": "line",
+                    "source": "oda_drift_lines",
+                    "key": {"parts": ["line_id"]},
+                    "title": "line_id",
+                    "properties": {
+                        "line_id": {"type": "int", "description": "identifier"},
+                        "tenant_id": {"type": "string", "description": "tenant"},
+                        "order_number": {"type": "string", "description": "number"},
+                    },
+                },
+            },
+        }
+    )
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE IF NOT EXISTS oda_drift_orders (tenant_id TEXT)"))
+        conn.execute(sa.text("CREATE TABLE IF NOT EXISTS oda_drift_lines (line_id INT, tenant_id TEXT)"))
+
+    issues = check_mapping(engine, tbox)
+    paths = {issue.path for issue in issues}
+
+    assert "object_types.Order" in paths
+    assert "object_types.Order.properties.order_number" in paths
+    assert "object_types.OrderLine.properties.order_number" in paths

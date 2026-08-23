@@ -1,0 +1,86 @@
+{
+  "title": "ODA Overview",
+  "uid": "oda-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {"list": []},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Readiness",
+      "type": "stat",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(oda_readiness_checks_total{ok=\"false\"}[10m]))",
+          "legendFormat": "failed checks"
+        }
+      ],
+      "gridPos": {"x": 0, "y": 0, "w": 8, "h": 8}
+    },
+    {
+      "id": 2,
+      "title": "Tool traffic and errors",
+      "type": "timeseries",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (tool, ok) (rate(oda_tool_calls_total[5m]))",
+          "legendFormat": "{{tool}} ok={{ok}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (tool, code) (rate(oda_errors_total[5m]))",
+          "legendFormat": "{{tool}} {{code}}"
+        }
+      ],
+      "gridPos": {"x": 8, "y": 0, "w": 16, "h": 8}
+    },
+    {
+      "id": 3,
+      "title": "Mean tool latency",
+      "type": "timeseries",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (tool) (rate(oda_tool_latency_seconds_sum[5m])) / clamp_min(sum by (tool) (rate(oda_tool_latency_seconds_count[5m])), 0.001)",
+          "legendFormat": "{{tool}}"
+        }
+      ],
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}
+    },
+    {
+      "id": 4,
+      "title": "Query protection",
+      "type": "timeseries",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (budget) (rate(oda_query_budget_rejections_total[5m]))",
+          "legendFormat": "rejected: {{budget}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (reason) (rate(oda_query_truncations_total[5m]))",
+          "legendFormat": "truncated: {{reason}}"
+        }
+      ],
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8}
+    },
+    {
+      "id": 5,
+      "title": "Admission rejections",
+      "type": "timeseries",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (tool, reason) (rate(oda_rate_limited_total[5m]))",
+          "legendFormat": "{{tool}} {{reason}}"
+        }
+      ],
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8}
+    }
+  ]
+}

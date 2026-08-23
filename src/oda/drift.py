@@ -88,15 +88,20 @@ def check_mapping(engine: sa.Engine, tbox: TBox) -> list[MappingIssue]:
                 )
                 continue  # nothing else is checkable without the relation
 
-            key = ot.key or "id"
-            if not _column_exists(conn, ot.source, key):
-                issues.append(
-                    MappingIssue(
-                        base,
-                        "missing_column",
-                        f"key column {key!r} not found on {ot.source!r}",
-                    )
+            for key_part in ot.key_parts:
+                key_prop = ot.properties.get(key_part)
+                key_column = _property_column(
+                    key_prop.source if key_prop is not None else None, key_part
                 )
+                if key_column is not None and not _column_exists(conn, ot.source, key_column):
+                    issues.append(
+                        MappingIssue(
+                            base,
+                            "missing_column",
+                            f"key part {key_part!r} maps to missing column "
+                            f"{key_column!r} on {ot.source!r}",
+                        )
+                    )
 
             for pname, prop in ot.properties.items():
                 column = _property_column(prop.source, pname)
@@ -135,8 +140,11 @@ def check_mapping(engine: sa.Engine, tbox: TBox) -> list[MappingIssue]:
                             )
                         )
                     else:
-                        for side, col in (("left", source.left), ("right", source.right)):
-                            if not _column_exists(conn, source.join_table, col):
+                        for side, columns in (("left", source.left), ("right", source.right)):
+                            for col in columns if isinstance(columns, list) else [columns]:
+                                assert col is not None  # LinkSource validates both sides
+                                if _column_exists(conn, source.join_table, col):
+                                    continue
                                 issues.append(
                                     MappingIssue(
                                         f"{base}.links.{lname}",

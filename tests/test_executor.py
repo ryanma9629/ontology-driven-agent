@@ -51,6 +51,38 @@ def test_execute_not_truncated_when_exhausted(executor, tbox) -> None:
     assert result.next_cursor is None
 
 
+def test_response_budget_truncates_with_a_machine_readable_reason(executor, tbox) -> None:
+    result = executor.execute(
+        build_query(
+            tbox,
+            Query(select="Invoice", project=["billing_address"], limit=5),
+            max_response_bytes=150,
+        )
+    )
+    assert result.truncated is True
+    assert "response_bytes" in result.truncation_reasons
+    assert len(result.items) < 5
+
+
+def test_deferred_traverse_budget_truncates_linked_rows(executor, tbox) -> None:
+    result = executor.execute(
+        build_query(
+            tbox,
+            Query(
+                select="Invoice",
+                where={"invoice_id": 1},
+                traverse=[{"link": "lines", "project": ["quantity"]}],
+            ),
+            max_deferred_traverse_rows=1,
+        )
+    )
+    assert len(result.items) == 1
+    assert len(result.items[0]["lines"]) == 1
+    assert result.truncated is True
+    assert result.truncation_reasons == ["deferred_traverse_rows:lines"]
+    assert result.next_cursor is None
+
+
 def test_where_equality_filters_rows(executor, tbox) -> None:
     cq = build_query(tbox, Query(select="Customer", where={"country": "USA"}, limit=100))
     result = executor.execute(cq)
@@ -148,7 +180,13 @@ def test_jsonpath_property_extraction(engine, executor) -> None:
                     "description": "jsonb demo",
                     "source": "oda_meta_demo",
                     "key": "id",
-                    "properties": {"tier": {"type": "string", "source": "meta.tier"}},
+                    "properties": {
+                        "tier": {
+                            "type": "string",
+                            "source": "meta.tier",
+                            "description": "Customer tier in JSON metadata.",
+                        }
+                    },
                 }
             }
         }

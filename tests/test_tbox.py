@@ -62,6 +62,104 @@ def test_missing_object_type_description() -> None:
     assert any("description" in e for e in exc.value.errors)
 
 
+def test_property_description_is_required() -> None:
+    """A missing Property description would leave agent context ungrounded."""
+    raw = {
+        "object_types": {
+            "Order": {
+                "description": "An order.",
+                "source": "orders",
+                "properties": {"amount": {"type": "decimal"}},
+            }
+        }
+    }
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(raw)
+    assert any("amount.description" in error for error in exc.value.errors)
+
+
+def test_v2_key_title_and_enum_values_reference_described_properties() -> None:
+    raw = {
+        "version": 2,
+        "object_types": {
+            "Order": {
+                "description": "An order.",
+                "source": "orders",
+                "properties": {
+                    "tenant_id": {"type": "uuid", "description": "Owning tenant."},
+                    "order_number": {"type": "string", "description": "Business number."},
+                    "status": {
+                        "type": "enum",
+                        "description": "Current lifecycle state.",
+                        "values": {
+                            "pending": {
+                                "description": "Accepted but not yet paid.",
+                                "aliases": ["awaiting_payment"],
+                            },
+                            "paid": {"description": "Payment accepted."},
+                        },
+                    },
+                },
+                "key": {"parts": ["tenant_id", "order_number"]},
+                "title": "order_number",
+            }
+        },
+    }
+    order = parse_tbox(raw).object_types["Order"]
+    assert order.key.parts == ["tenant_id", "order_number"]
+    assert order.title == "order_number"
+    assert order.properties["status"].values[0].value == "pending"
+    assert order.properties["status"].values[0].aliases == ["awaiting_payment"]
+
+
+def test_v2_link_pairs_reference_compatible_properties() -> None:
+    raw = {
+        "version": 2,
+        "object_types": {
+            "Customer": {
+                "description": "A buyer.",
+                "source": "customers",
+                "properties": {
+                    "tenant_id": {"type": "uuid", "description": "Tenant."},
+                    "customer_number": {"type": "string", "description": "Business number."},
+                    "name": {"type": "string", "description": "Display name."},
+                },
+                "key": {"parts": ["tenant_id", "customer_number"]},
+                "title": "name",
+            },
+            "Order": {
+                "description": "An order.",
+                "source": "orders",
+                "properties": {
+                    "tenant_id": {"type": "uuid", "description": "Tenant."},
+                    "customer_number": {"type": "string", "description": "Buyer number."},
+                    "order_number": {"type": "string", "description": "Business number."},
+                },
+                "key": {"parts": ["tenant_id", "order_number"]},
+                "title": "order_number",
+                "links": {
+                    "customer": {
+                        "target": "Customer",
+                        "cardinality": "N:1",
+                        "description": "Buyer that placed the order.",
+                        "source": {
+                            "pairs": [
+                                {"source_property": "tenant_id", "target_property": "tenant_id"},
+                                {
+                                    "source_property": "customer_number",
+                                    "target_property": "customer_number",
+                                },
+                            ]
+                        },
+                    }
+                },
+            },
+        },
+    }
+    link = parse_tbox(raw).object_types["Order"].links["customer"]
+    assert [pair.target_property for pair in link.source.pairs] == ["tenant_id", "customer_number"]
+
+
 def test_unknown_field_rejected() -> None:
     raw = {"object_types": {"Order": {"description": "x", "source": "orders", "tablle": "typo"}}}
     with pytest.raises(TBoxError) as exc:
@@ -90,7 +188,7 @@ def test_enum_requires_values() -> None:
             "Order": {
                 "description": "x",
                 "source": "orders",
-                "properties": {"status": {"type": "enum"}},
+                "properties": {"status": {"type": "enum", "description": "Status."}},
             }
         }
     }
@@ -158,7 +256,7 @@ def test_snake_case_names_enforced() -> None:
             "Order": {
                 "description": "x",
                 "source": "orders",
-                "properties": {"totalAmount": {"type": "decimal"}},
+                "properties": {"totalAmount": {"type": "decimal", "description": "Amount."}},
             }
         }
     }
@@ -197,7 +295,7 @@ def test_http_effect_requires_http_config() -> None:
     assert any("http" in e for e in exc.value.errors)
 
 
-def test_version_must_be_1() -> None:
+def test_v2_requires_property_key_and_title() -> None:
     raw = {"version": 2, "object_types": {"Order": {"description": "x", "source": "orders"}}}
     with pytest.raises(TBoxError):
         parse_tbox(raw)
@@ -224,21 +322,20 @@ def test_link_source_exactly_one_form() -> None:
         parse_tbox(raw)
 
 
-def test_warnings_for_missing_property_description_and_domain() -> None:
+def test_warnings_for_undeclared_domain() -> None:
     raw = {
         "object_types": {
             "Order": {
                 "description": "x",
                 "domain": "sales",
                 "source": "orders",
-                "properties": {"amount": {"type": "decimal"}},
+                "properties": {"amount": {"type": "decimal", "description": "Amount."}},
             }
         }
     }
     tbox = parse_tbox(raw)
     assert tbox.warnings
     assert any("domain 'sales'" in w for w in tbox.warnings)
-    assert any("amount" in w for w in tbox.warnings)
 
 
 def test_mixed_field_and_semantic_errors_reported_together() -> None:

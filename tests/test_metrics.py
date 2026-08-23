@@ -16,7 +16,7 @@ from oda.tbox.loader import load_tbox
 API_KEY = "test-key"
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def client(engine):
     from oda.metrics import reset_metrics
 
@@ -49,7 +49,7 @@ def test_tool_calls_and_errors_recorded(client) -> None:
     rendered = client.get("/metrics").text
     assert 'oda_tool_calls_total{ok="true",tool="recall_ontology"} 1' in rendered
     assert 'oda_tool_calls_total{ok="false",tool="query_ontology"} 1' in rendered
-    assert 'oda_errors_total{code="unknown_concept"} 1' in rendered
+    assert 'oda_errors_total{code="unknown_concept",tool="query_ontology"} 1' in rendered
     assert 'oda_recall_cards_total{tool="recall_ontology"} 1' in rendered
     assert 'oda_recall_exact_total{tool="recall_ontology"} 1' in rendered
     assert 'oda_tool_latency_seconds_count{tool="recall_ontology"} 1' in rendered
@@ -60,9 +60,76 @@ def test_query_rows_metric(client) -> None:
     assert 'oda_query_rows_total{tool="query_ontology"} 8' in client.get("/metrics").text
 
 
+def test_ready_emits_one_metric_per_check(client) -> None:
+    assert client.get("/ready").status_code == 200
+
+    rendered = client.get("/metrics").text
+    assert 'oda_readiness_checks_total{check="database",ok="true"} 1' in rendered
+    assert 'oda_readiness_check_latency_seconds_count{check="pgvector"} 1' in rendered
+
+
+def test_runtime_truncation_is_counted_by_reason(engine) -> None:
+    from oda.config import OdaConfig
+    from oda.metrics import reset_metrics
+
+    reset_metrics()
+    registry = TenantRegistry()
+    registry.register_service(
+        API_KEY,
+        OdaService(
+            load_tbox("examples/chinook.yaml"),
+            engine,
+            config=OdaConfig(query={"max_response_bytes": 150}),
+        ),
+    )
+    client = TestClient(create_app(registry))
+
+    body = _post(
+        client,
+        "/tools/query_ontology",
+        {"query": {"select": "Invoice", "project": ["billing_address"], "limit": 5}},
+    ).json()
+
+    assert "response_bytes" in body["data"]["truncation_reasons"]
+    assert 'oda_query_truncations_total{reason="response_bytes"} 1' in client.get("/metrics").text
+
+
+def test_deferred_traverse_metric_does_not_export_a_tbox_link_name(engine) -> None:
+    from oda.config import OdaConfig
+    from oda.metrics import reset_metrics
+
+    reset_metrics()
+    registry = TenantRegistry()
+    registry.register_service(
+        API_KEY,
+        OdaService(
+            load_tbox("examples/chinook.yaml"),
+            engine,
+            config=OdaConfig(query={"max_deferred_traverse_rows": 1}),
+        ),
+    )
+    client = TestClient(create_app(registry))
+
+    _post(
+        client,
+        "/tools/query_ontology",
+        {
+            "query": {
+                "select": "Invoice",
+                "where": {"invoice_id": 1},
+                "traverse": [{"link": "lines", "project": ["quantity"]}],
+            }
+        },
+    )
+
+    rendered = client.get("/metrics").text
+    assert 'oda_query_truncations_total{reason="deferred_traverse_rows"} 1' in rendered
+    assert "deferred_traverse_rows:lines" not in rendered
+
+
 def test_request_logging_is_structured_json(client, caplog) -> None:
     with caplog.at_level(logging.INFO, logger="oda.http"):
-        _post(client, "/tools/expand", {"concept": "Track"})
+        response = _post(client, "/tools/expand", {"concept": "Track"})
     records = [r for r in caplog.records if r.name == "oda.http"]
     assert records
     import json
@@ -72,6 +139,21 @@ def test_request_logging_is_structured_json(client, caplog) -> None:
     assert payload["path"] == "/tools/expand"
     assert payload["status"] == 200
     assert "latency_ms" in payload
+    request_id = response.headers.get("X-Request-ID")
+    assert request_id is not None
+    assert payload["request_id"] == request_id
+
+
+def test_http_metrics_use_normalized_route_and_no_request_id_label(client) -> None:
+    response = _post(client, "/tools/expand", {"concept": "Track"})
+    request_id = response.headers.get("X-Request-ID")
+    assert request_id is not None
+
+    rendered = client.get("/metrics").text
+    assert 'oda_http_requests_total{method="POST",route="/tools/expand",status="200"} 1' in rendered
+    assert 'oda_http_request_latency_seconds_count{method="POST",route="/tools/expand"} 1' in rendered
+    assert "request_id" not in rendered
+    assert request_id not in rendered
 
 
 def test_metrics_inc_thread_safe() -> None:
@@ -92,3 +174,27 @@ def test_metrics_inc_thread_safe() -> None:
     for thread in threads:
         thread.join()
     assert 'x{tool="t"} 1000' in metrics.render()
+
+
+def test_metrics_reject_sensitive_label_names() -> None:
+    metrics = Metrics()
+
+    with pytest.raises(ValueError, match="tenant_id"):
+        metrics.inc("oda_example_total", tenant_id="acme")
+
+    with pytest.raises(ValueError, match="request_id"):
+        metrics.observe("oda_example_seconds", 0.1, request_id="abc")
+
+
+def test_query_budget_rejection_metric_has_only_budget_label(client) -> None:
+    body = _post(
+        client,
+        "/tools/query_ontology",
+        {"query": {"select": "Invoice", "offset": 10001}},
+    ).json()
+
+    assert body["error"]["code"] == "query_too_expensive"
+    assert body["error"]["details"] == {"budget": "max_offset"}
+    rendered = client.get("/metrics").text
+    assert 'oda_query_budget_rejections_total{budget="max_offset"} 1' in rendered
+    assert 'oda_errors_total{code="query_too_expensive",tool="query_ontology"} 1' in rendered

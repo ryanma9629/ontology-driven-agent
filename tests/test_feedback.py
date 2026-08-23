@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from oda.api.app import create_app
-from oda.feedback import report
+from oda.feedback import ensure_table, report
 from oda.service import OdaService
 from oda.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
@@ -17,6 +17,7 @@ API_KEY = "test-key"
 
 @pytest.fixture(scope="module")
 def service(engine):
+    ensure_table(engine)
     return OdaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
 
 

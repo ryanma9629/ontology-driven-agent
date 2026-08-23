@@ -20,11 +20,16 @@ from typing import Optional, Type
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter
 
-_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "agent", "tui", "embedding", "chat")
+_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "rate_limit", "agent", "tui", "embedding", "chat")
 
 
 class EngineConfig(BaseModel):
-    statement_timeout_ms: int = 5000
+    statement_timeout_ms: int = Field(default=5000, ge=1)
+    pool_size: int = Field(default=5, ge=1)
+    max_overflow: int = Field(default=5, ge=0)
+    pool_timeout_seconds: float = Field(default=10.0, gt=0)
+    pool_recycle_seconds: int = Field(default=1800, ge=-1)
+    pool_pre_ping: bool = True
 
 
 class RecallConfig(BaseModel):
@@ -35,8 +40,13 @@ class RecallConfig(BaseModel):
 
 
 class QueryConfig(BaseModel):
-    max_depth: int = 4
-    max_rows: int = 100
+    max_depth: int = Field(default=4, ge=0)
+    max_rows: int = Field(default=100, ge=1)
+    max_offset: int = Field(default=10000, ge=0)
+    max_projection_columns: int = Field(default=30, ge=1)
+    max_traverse_links: int = Field(default=4, ge=0)
+    max_deferred_traverse_rows: int = Field(default=500, ge=1)
+    max_response_bytes: int = Field(default=1048576, ge=1)
 
 
 class RelateConfig(BaseModel):
@@ -55,6 +65,17 @@ class ServiceConfig(BaseModel):
     feedback_min_downvotes: int = 1
     question_min_failures: int = 2
     error_min_failures: int = 1
+
+
+class RateLimitConfig(BaseModel):
+    """Per-tenant, in-process admission controls for transport tool calls."""
+
+    enabled: bool = True
+    requests_per_minute: int = Field(default=120, ge=1)
+    burst: int = Field(default=30, ge=1)
+    max_concurrent_requests: int = Field(default=16, ge=1)
+    max_concurrent_queries: int = Field(default=4, ge=1)
+    max_concurrent_actions: int = Field(default=2, ge=1)
 
 
 class AgentConfig(BaseModel):
@@ -95,6 +116,7 @@ class OdaConfig(BaseModel):
     relate: RelateConfig = Field(default_factory=RelateConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
     service: ServiceConfig = Field(default_factory=ServiceConfig)
+    rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     tui: TuiConfig = Field(default_factory=TuiConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)

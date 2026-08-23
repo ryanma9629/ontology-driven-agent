@@ -13,7 +13,8 @@ Mapping rules (SPEC §5):
 - Link source: ``via`` (FK; N:1/1:1 keeps the FK on the source side,
   1:N on the target side), ``join_table`` (M:N, two joins), or raw
   ``condition`` with ``{self}``/``{target}`` placeholders.
-- Instance identity: the declared ``key``, defaulting to ``id``.
+- Instance identity: ordered key Properties in v2, or the legacy scalar
+  ``key`` (defaulting to ``id``) in v1.
 """
 
 from __future__ import annotations
@@ -52,6 +53,9 @@ class TraversePlan:
     cardinality: str
     statement: sa.Select  # selects [group_key, *projected]; WHERE group_key IN :keys
     output_names: list[str]
+    base_paths: list[str]
+    group_key_count: int
+    max_rows: int
 
 
 @dataclass
@@ -74,8 +78,14 @@ class CompiledQuery:
     offset: int
     flat: bool = False  # True for aggregation: results are flat key/value rows
     traverse_plans: list[TraversePlan] = field(default_factory=list)
-    key_path: Optional[str] = None  # base instance key column path (N+1 matching)
+    key_paths: list[str] = field(default_factory=list)  # ordered base identity properties
     include_refs: bool = False  # row-level attribution refs requested (answer grounding)
+    max_response_bytes: int | None = None
+
+    @property
+    def key_path(self) -> Optional[str]:
+        """Legacy scalar-key accessor retained for v1 callers."""
+        return self.key_paths[0] if len(self.key_paths) == 1 else None
 
 
 class _Builder:
@@ -84,6 +94,9 @@ class _Builder:
         tbox: TBox,
         max_depth: Optional[int] = None,
         max_rows: Optional[int] = None,
+        max_projection_columns: Optional[int] = None,
+        max_deferred_traverse_rows: Optional[int] = None,
+        max_response_bytes: Optional[int] = None,
     ) -> None:
         from ..config import DEFAULT_CONFIG
 
@@ -94,11 +107,25 @@ class _Builder:
         self.where: list[Any] = []
         self.output: list[OutputColumn] = []
         self.select_columns: list[Any] = []
+        self._projected_columns = 0
         self.traverse_plans: list[TraversePlan] = []
-        self.key_path: Optional[str] = None
+        self.key_paths: list[str] = []
         self._table_uses: dict[str, int] = {}
         self._max_depth = qc.max_depth if max_depth is None else max_depth
         self._max_rows = qc.max_rows if max_rows is None else max_rows
+        self._max_projection_columns = (
+            qc.max_projection_columns
+            if max_projection_columns is None
+            else max_projection_columns
+        )
+        self._max_deferred_traverse_rows = (
+            qc.max_deferred_traverse_rows
+            if max_deferred_traverse_rows is None
+            else max_deferred_traverse_rows
+        )
+        self._max_response_bytes = (
+            qc.max_response_bytes if max_response_bytes is None else max_response_bytes
+        )
 
     # -- tables ---------------------------------------------------------
 
@@ -124,11 +151,27 @@ class _Builder:
         """A column reference prefixed by the table's (or alias's) name."""
         return sa.literal_column(f"{table.name}.{name}")
 
+    def key_columns(self, ot: ObjectType, table: sa.FromClause) -> list[Any]:
+        """Resolve every identity part to its physical SQL expression."""
+        columns: list[Any] = []
+        for part in ot.key_parts:
+            if part in ot.properties:
+                columns.append(self.prop_expr(part, ot, table, "<key>")[0])
+                continue
+            if not _SIMPLE_IDENT_RE.match(part):
+                raise QueryError("validation_error", f"key part {part!r} must be a column name")
+            columns.append(self.col(table, part))
+        return columns
+
     def key_col(self, ot: ObjectType, table: sa.FromClause) -> Any:
-        key = ot.key or "id"
-        if not _SIMPLE_IDENT_RE.match(key):
-            raise QueryError("validation_error", f"key {key!r} must be a column name")
-        return self.col(table, key)
+        """Return a scalar key for legacy forms that cannot express tuples."""
+        columns = self.key_columns(ot, table)
+        if len(columns) != 1:
+            raise QueryError(
+                "validation_error",
+                "this legacy link form requires Object Types with single-part keys; use source.pairs",
+            )
+        return columns[0]
 
     # -- link chains ----------------------------------------------------
 
@@ -142,6 +185,7 @@ class _Builder:
             raise QueryError(
                 "query_too_expensive",
                 f"link chain {'.'.join(chain)!r} exceeds the maximum depth of {self._max_depth}",
+                budget="max_depth",
             )
         link = parent_ot.links.get(link_name)
         if link is None:
@@ -173,17 +217,35 @@ class _Builder:
         M:N ``join_table`` link produces two joins (source -> join table ->
         target) so the join table actually appears in the FROM clause.
         """
-        src_key = self.key_col(src_ot, src_table)
-        dst_key = self.key_col(dst_ot, dst_table)
         source = link.source
-        if source.via is not None:
-            if link.cardinality in ("1:1", "N:1"):
-                # the FK lives on the source side
-                return [(dst_table, self.col(src_table, source.via) == dst_key)]
-            # "1:N": the FK lives on the target side
-            return [(dst_table, src_key == self.col(dst_table, source.via))]
+        if source.pairs is not None:
+            predicates = []
+            for pair in source.pairs:
+                src_col, _ = self.prop_expr(pair.source_property, src_ot, src_table, "<link>")
+                dst_col, _ = self.prop_expr(pair.target_property, dst_ot, dst_table, "<link>")
+                predicates.append(src_col == dst_col)
+            return [(dst_table, sa.and_(*predicates))]
         if source.join_table is not None:
             join_table = self.table_for(source.join_table)
+            if isinstance(source.left, list):
+                src_keys = self.key_columns(src_ot, src_table)
+                dst_keys = self.key_columns(dst_ot, dst_table)
+                if len(src_keys) != len(source.left) or len(dst_keys) != len(source.right):
+                    raise QueryError(
+                        "validation_error",
+                        "composite join_table columns must match the corresponding Object Type key parts",
+                    )
+                src_join = sa.and_(*(
+                    key == self.col(join_table, column)
+                    for key, column in zip(src_keys, source.left)
+                ))
+                dst_join = sa.and_(*(
+                    self.col(join_table, column) == key
+                    for column, key in zip(source.right, dst_keys)
+                ))
+                return [(join_table, src_join), (dst_table, dst_join)]
+            src_key = self.key_col(src_ot, src_table)
+            dst_key = self.key_col(dst_ot, dst_table)
             return [
                 (join_table, src_key == self.col(join_table, source.left)),
                 (dst_table, self.col(join_table, source.right) == dst_key),
@@ -191,6 +253,14 @@ class _Builder:
         if source.condition is not None:
             text = source.condition.replace("{self}", src_table.name).replace("{target}", dst_table.name)
             return [(dst_table, sa.text(text))]
+        src_key = self.key_col(src_ot, src_table)
+        dst_key = self.key_col(dst_ot, dst_table)
+        if source.via is not None:
+            if link.cardinality in ("1:1", "N:1"):
+                # the FK lives on the source side
+                return [(dst_table, self.col(src_table, source.via) == dst_key)]
+            # "1:N": the FK lives on the target side
+            return [(dst_table, src_key == self.col(dst_table, source.via))]
         raise QueryError("validation_error", "link has no usable source")  # unreachable
 
     # -- properties -----------------------------------------------------
@@ -217,7 +287,7 @@ class _Builder:
         """Resolve a projected name: a declared property, or the key column."""
         if name in ot.properties:
             return self.prop_expr(name, ot, table, ot_name)
-        if name == (ot.key or "id"):
+        if name in ot.key_parts:
             return self.key_col(ot, table), "key"
         raise QueryError(
             "unknown_concept", f"property {name!r} not found on object type {ot_name!r}"
@@ -287,7 +357,7 @@ class _Builder:
             )
         if leaf in ot.properties:
             return self.prop_expr(leaf, ot, table, name)
-        if leaf == (ot.key or "id"):
+        if leaf in ot.key_parts:
             # the instance key is always addressable
             return self.key_col(ot, table), "key"
         raise QueryError(
@@ -361,6 +431,7 @@ class _Builder:
             raise QueryError(
                 "query_too_expensive",
                 f"query uses {len(self.nodes) - 1} joins, exceeding the limit of {self._max_depth}",
+                budget="max_depth",
             )
 
         columns = group + agg
@@ -391,7 +462,7 @@ class _Builder:
         stmt = stmt.limit(effective_limit).offset(query.offset)
         return CompiledQuery(
             stmt, output, truncated, effective_limit, query.offset, flat=True,
-            include_refs=include_refs,
+            include_refs=include_refs, max_response_bytes=self._max_response_bytes,
         )
 
     def _finish_top_n(
@@ -463,16 +534,16 @@ class _Builder:
         outer = outer.limit(effective_limit).offset(query.offset)
         return CompiledQuery(
             outer, output, truncated, effective_limit, query.offset, flat=True,
-            include_refs=include_refs,
+            include_refs=include_refs, max_response_bytes=self._max_response_bytes,
         )
 
     # -- projection -----------------------------------------------------
 
     def _default_props(self, ot: ObjectType) -> list[str]:
-        key = ot.key or "id"
         props = list(ot.properties)
-        if key not in props:
-            props = [key, *props]
+        missing_key_parts = [part for part in ot.key_parts if part not in props]
+        if missing_key_parts:
+            props = [*missing_key_parts, *props]
         return props
 
     def add_projection(self, query: Query) -> None:
@@ -482,6 +553,7 @@ class _Builder:
             col, ptype = self.projection_expr(prop, ot, table, name)
             self.output.append(OutputColumn(prop, ptype))
             self.select_columns.append(col)
+            self._projected_columns += 1
         for traverse in query.traverse:
             if traverse.link not in ot.links:
                 raise QueryError(
@@ -497,6 +569,8 @@ class _Builder:
                 col, ptype = self.projection_expr(prop, t_ot, t_table, t_name)
                 self.output.append(OutputColumn(f"{traverse.link}.{prop}", ptype))
                 self.select_columns.append(col)
+                self._projected_columns += 1
+        self._check_projection_budget()
 
     def _defer_traverse(
         self,
@@ -514,8 +588,6 @@ class _Builder:
         """
         target_ot = self.tbox.object_types[link.target]
         target_table = self.table_for(target_ot.source)
-        target_key = self.col(target_table, target_ot.key or "id")
-
         t_props = list(traverse.project) if traverse.project is not None else self._default_props(target_ot)
         selected = []
         names = []
@@ -523,26 +595,57 @@ class _Builder:
             col, ptype = self.projection_expr(prop, target_ot, target_table, link.target)
             selected.append(col)
             names.append(prop)
+            self._projected_columns += 1
 
         keys_param = sa.bindparam("keys", expanding=True)
         source = link.source
-        if source.via is not None:  # 1:N: the FK lives on the target's table
-            group_key = self.col(target_table, source.via)
-            stmt: sa.Select = sa.select(group_key, *selected).select_from(target_table)
-            stmt = stmt.where(group_key.in_(keys_param))
-        else:  # M:N through a join table
+        if source.pairs is not None:
+            base_paths = [pair.source_property for pair in source.pairs]
+            base_columns = [
+                self.prop_expr(pair.source_property, base_ot, base_table, base_name)[0]
+                for pair in source.pairs
+            ]
+            group_columns = [
+                self.prop_expr(pair.target_property, target_ot, target_table, link.target)[0]
+                for pair in source.pairs
+            ]
+            stmt = sa.select(*group_columns, *selected).select_from(target_table)
+        elif source.via is not None:  # legacy 1:N: the FK lives on the target side
+            base_paths = list(base_ot.key_parts)
+            base_columns = self.key_columns(base_ot, base_table)
+            group_columns = [self.col(target_table, source.via)]
+            stmt = sa.select(*group_columns, *selected).select_from(target_table)
+        elif source.join_table is not None:  # M:N through a join table
             join_table = self.table_for(source.join_table)
-            group_key = self.col(join_table, source.left)
-            stmt = sa.select(group_key, *selected).select_from(target_table)
-            stmt = stmt.join(
-                join_table,
-                target_key == self.col(join_table, source.right),
-            )
-            stmt = stmt.where(group_key.in_(keys_param))
+            base_paths = list(base_ot.key_parts)
+            base_columns = self.key_columns(base_ot, base_table)
+            target_keys = self.key_columns(target_ot, target_table)
+            if isinstance(source.left, list):
+                if len(base_columns) != len(source.left) or len(target_keys) != len(source.right):
+                    raise QueryError(
+                        "validation_error",
+                        "composite join_table columns must match the corresponding Object Type key parts",
+                    )
+                group_columns = [self.col(join_table, column) for column in source.left]
+                join_condition = sa.and_(*(
+                    key == self.col(join_table, column)
+                    for key, column in zip(target_keys, source.right)
+                ))
+            else:
+                group_columns = [self.col(join_table, source.left)]
+                join_condition = target_keys[0] == self.col(join_table, source.right)
+            stmt = sa.select(*group_columns, *selected).select_from(target_table)
+            stmt = stmt.join(join_table, join_condition)
+        else:  # unreachable: LinkSource validates one source form
+            raise QueryError("validation_error", "link has no usable source")
 
-        # ensure the base key is selected for matching: reuse it when already
-        # projected, otherwise synthesize an internal column
-        self.ensure_key_column(base_ot, base_table)
+        if len(group_columns) == 1:
+            stmt = stmt.where(group_columns[0].in_(keys_param))
+        else:
+            stmt = stmt.where(sa.tuple_(*group_columns).in_(keys_param))
+
+        self.ensure_base_columns(base_paths, base_columns)
+        self.ensure_key_columns(base_ot, base_table)
 
         self.traverse_plans.append(
             TraversePlan(
@@ -550,23 +653,38 @@ class _Builder:
                 cardinality=link.cardinality,
                 statement=stmt,
                 output_names=names,
+                base_paths=base_paths,
+                group_key_count=len(group_columns),
+                max_rows=self._max_deferred_traverse_rows,
             )
         )
 
-    def ensure_key_column(self, ot: ObjectType, table: sa.FromClause) -> None:
-        """Select the base instance key, as an internal column when needed.
+    def _check_projection_budget(self) -> None:
+        if self._projected_columns > self._max_projection_columns:
+            raise QueryError(
+                "query_too_expensive",
+                f"query projects {self._projected_columns} columns, exceeding the limit of {self._max_projection_columns}",
+                budget="max_projection_columns",
+            )
+
+    def ensure_base_columns(self, paths: list[str], columns: list[Any]) -> None:
+        """Select base matching columns, adding internal projections as needed."""
+        for path, column in zip(paths, columns):
+            if not any(c.path == path for c in self.output):
+                self.output.append(OutputColumn(path, "key", internal=True))
+                self.select_columns.append(column)
+
+    def ensure_key_columns(self, ot: ObjectType, table: sa.FromClause) -> None:
+        """Select every base instance key part for refs and legacy traversal.
 
         Used by N+1 traverses (row matching) and by row-level attribution
         refs (answer grounding). Reuses a user-projected key column when
         present; otherwise appends an internal key column that the executor
         strips from visible results.
         """
-        key_name = ot.key or "id"
-        if self.key_path is None:
-            self.key_path = key_name
-            if not any(c.path == key_name and not c.internal for c in self.output):
-                self.output.append(OutputColumn(key_name, "key", internal=True))
-                self.select_columns.append(self.key_col(ot, table))
+        if not self.key_paths:
+            self.key_paths = list(ot.key_parts)
+        self.ensure_base_columns(self.key_paths, self.key_columns(ot, table))
 
     # -- finish ---------------------------------------------------------
 
@@ -601,8 +719,9 @@ class _Builder:
             effective_limit,
             query.offset,
             traverse_plans=self.traverse_plans,
-            key_path=self.key_path,
+            key_paths=self.key_paths,
             include_refs=include_refs,
+            max_response_bytes=self._max_response_bytes,
         )
 
 
@@ -612,25 +731,61 @@ def build_query(
     include_refs: bool = False,
     max_depth: Optional[int] = None,
     max_rows: Optional[int] = None,
+    max_offset: Optional[int] = None,
+    max_projection_columns: Optional[int] = None,
+    max_traverse_links: Optional[int] = None,
+    max_deferred_traverse_rows: Optional[int] = None,
+    max_response_bytes: Optional[int] = None,
 ) -> CompiledQuery:
     """Compile a DSL query into a CompiledQuery (SQL + output column map)."""
     base_ot = tbox.object_types.get(query.select)
     if base_ot is None:
         raise QueryError("unknown_concept", f"unknown object type {query.select!r}")
 
-    builder = _Builder(tbox, max_depth=max_depth, max_rows=max_rows)
+    from ..config import DEFAULT_CONFIG
+
+    qc = DEFAULT_CONFIG.query
+    max_offset = qc.max_offset if max_offset is None else max_offset
+    max_traverse_links = qc.max_traverse_links if max_traverse_links is None else max_traverse_links
+    if query.offset > max_offset:
+        raise QueryError(
+            "query_too_expensive",
+            f"query offset {query.offset} exceeds the limit of {max_offset}",
+            budget="max_offset",
+        )
+    if len(query.traverse) > max_traverse_links:
+        raise QueryError(
+            "query_too_expensive",
+            f"query traverses {len(query.traverse)} links, exceeding the limit of {max_traverse_links}",
+            budget="max_traverse_links",
+        )
+
+    builder = _Builder(
+        tbox,
+        max_depth=max_depth,
+        max_rows=max_rows,
+        max_projection_columns=max_projection_columns,
+        max_deferred_traverse_rows=max_deferred_traverse_rows,
+        max_response_bytes=max_response_bytes,
+    )
     builder.nodes[()] = (query.select, base_ot, builder.table_for(base_ot.source))
 
     if max_depth is None:
-        from ..config import DEFAULT_CONFIG
-
         max_depth = DEFAULT_CONFIG.query.max_depth
 
     for path, cond in query.where.items():
         builder.where.append(builder.filter_condition(path, cond))
 
     if query.group_by or query.aggregate:
-        return builder.finish_aggregate(query, include_refs=include_refs)
+        compiled = builder.finish_aggregate(query, include_refs=include_refs)
+        visible = len(compiled.output_columns)
+        if visible > builder._max_projection_columns:
+            raise QueryError(
+                "query_too_expensive",
+                f"query projects {visible} columns, exceeding the limit of {builder._max_projection_columns}",
+                budget="max_projection_columns",
+            )
+        return compiled
 
     builder.add_projection(query)
 
@@ -639,11 +794,12 @@ def build_query(
         raise QueryError(
             "query_too_expensive",
             f"query uses {joins} joins, exceeding the limit of {max_depth}",
+            budget="max_depth",
         )
 
     if include_refs:
         # row-level attribution needs the instance key even when not projected
-        builder.ensure_key_column(base_ot, builder.nodes[()][2])
+        builder.ensure_key_columns(base_ot, builder.nodes[()][2])
 
     return builder.finish(query, include_refs=include_refs)
 
@@ -682,7 +838,7 @@ def resolve_path(tbox: TBox, select: str, path: str) -> ResolvedPath:
         else:
             form = "expression"
         expr, ptype = builder.prop_expr(leaf, ot, table, name)
-    elif leaf == (ot.key or "id"):
+    elif leaf in ot.key_parts:
         expr, ptype = builder.key_col(ot, table), "key"
         form = "key"
     else:

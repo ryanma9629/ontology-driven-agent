@@ -28,6 +28,10 @@ INSTRUCTIONS = (
 def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -> FastMCP:
     mcp = FastMCP("oda", instructions=INSTRUCTIONS, host=host, port=port)
 
+    def invoke_tool(tool: str, callback):
+        with service.admit_tool(tool):
+            return callback()
+
     @mcp.tool()
     @guard
     def recall_ontology(
@@ -38,19 +42,19 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         token_budget: Optional[int] = None,
     ) -> dict:
         """Discover relevant T-Box concepts (exact + semantic, hybrid)."""
-        return service.recall(
-            query,
-            top_k=top_k,
-            domain=domain,
-            threshold=threshold,
-            token_budget=token_budget,
+        return invoke_tool(
+            "recall_ontology",
+            lambda: service.recall(
+                query, top_k=top_k, domain=domain,
+                threshold=threshold, token_budget=token_budget,
+            ),
         )
 
     @mcp.tool()
     @guard
     def expand(concept: str) -> dict:
         """Return the full definition of an object type."""
-        return service.expand(concept)
+        return invoke_tool("expand", lambda: service.expand(concept))
 
     @mcp.tool()
     @guard
@@ -62,8 +66,9 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
     ) -> dict:
         """Fetch A-Box instances with a structured JSON query (optional digest
         and answer-level attribution refs)."""
-        return service.query(
-            query, cursor=cursor, digest=digest, include_refs=include_refs
+        return invoke_tool(
+            "query_ontology",
+            lambda: service.query(query, cursor=cursor, digest=digest, include_refs=include_refs),
         )
 
     @mcp.tool()
@@ -75,67 +80,76 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         args: Optional[dict] = None,
         idempotency_key: Optional[str] = None,
         dry_run: bool = False,
+        approval_id: Optional[int] = None,
     ) -> dict:
         """Run a permissioned action on an instance (write actions gated).
         dry_run previews SQL effects (rolled back) or the HTTP request,
         without executing or approving."""
-        return service.invoke_action(
-            concept, action, key, args,
-            idempotency_key=idempotency_key, dry_run=dry_run,
+        return invoke_tool(
+            "invoke_action",
+            lambda: service.invoke_action(
+                concept,
+                action,
+                key,
+                args,
+                idempotency_key=idempotency_key,
+                approval_id=approval_id,
+                dry_run=dry_run,
+            ),
         )
 
     @mcp.tool()
     @guard
     def ontology_domains() -> dict:
         """Return the opt-in domain index (domain names and descriptions)."""
-        return service.domains()
+        return invoke_tool("ontology_domains", service.domains)
 
     @mcp.tool()
     @guard
     def relate(concept_a: str, concept_b: str) -> dict:
         """Find the link paths between two T-Box concepts (with instance counts)."""
-        return service.relate(concept_a, concept_b)
+        return invoke_tool("relate", lambda: service.relate(concept_a, concept_b))
 
     @mcp.tool()
     @guard
     def property_values(concept: str, property: Optional[str] = None, limit: int = 50) -> dict:
         """Distinct values of a property (or all scalar properties) with counts."""
-        return service.property_values(concept, property, limit)
+        return invoke_tool("property_values", lambda: service.property_values(concept, property, limit))
 
     @mcp.tool()
     @guard
     def sample(concept: str, limit: int = 5) -> dict:
         """Return a few real instances of a concept (data shape and example values)."""
-        return service.sample(concept, limit)
+        return invoke_tool("sample", lambda: service.sample(concept, limit))
 
     @mcp.tool()
     @guard
     def plan_query(intent: str, hints: Optional[dict] = None) -> dict:
         """Compile an intent (+ optional anchors) into validated candidate DSLs."""
-        return service.plan_query(intent, hints)
+        return invoke_tool("plan_query", lambda: service.plan_query(intent, hints))
 
     @mcp.tool()
     @guard
     def verify(query: dict, claims: list) -> dict:
         """Re-run a query and check asserted claims against the result."""
-        return service.verify(query, claims)
+        return invoke_tool("verify", lambda: service.verify(query, claims))
 
     @mcp.tool()
     @guard
     def property_lookup(property: str) -> dict:
         """Reverse T-Box index: which object types declare this property."""
-        return service.property_lookup(property)
+        return invoke_tool("property_lookup", lambda: service.property_lookup(property))
 
     @mcp.tool()
     @guard
     def list_concepts(domain: Optional[str] = None) -> dict:
         """All object types (optionally within one domain) with one-liners."""
-        return service.list_concepts(domain)
+        return invoke_tool("list_concepts", lambda: service.list_concepts(domain))
 
     @mcp.tool()
     @guard
     def column_stats(concept: str, property: Optional[str] = None) -> dict:
         """Data-shape statistics (rows/non-null/distinct/min/max/avg)."""
-        return service.column_stats(concept, property)
+        return invoke_tool("column_stats", lambda: service.column_stats(concept, property))
 
     return mcp

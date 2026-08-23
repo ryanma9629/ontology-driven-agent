@@ -300,6 +300,36 @@ def test_query_tool_schema_mentions_date_ranges() -> None:
     assert "invoice_date" in description
 
 
+def test_demo_action_dispatch_forwards_approval_and_dry_run() -> None:
+    from oda.demo import _run_tool
+
+    captured: dict = {}
+
+    class Service:
+        def invoke_action(self, *args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return {"dry_run": True}
+
+    result = _run_tool(
+        Service(),
+        "invoke_action",
+        {
+            "concept": "Track",
+            "action": "set_unit_price",
+            "key": 1,
+            "args": {"unit_price": 1.29},
+            "idempotency_key": "request-1",
+            "approval_id": 42,
+            "dry_run": True,
+        },
+    )
+
+    assert result == {"ok": True, "data": {"dry_run": True}}
+    assert captured["args"] == ("Track", "set_unit_price", 1, {"unit_price": 1.29}, "request-1", 42)
+    assert captured["kwargs"] == {"dry_run": True}
+
+
 def test_conversation_reports_outcome_and_attempts(service) -> None:
     from oda.demo import Conversation
 

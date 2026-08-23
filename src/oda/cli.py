@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Optional, Sequence
 
 from .tbox.loader import TBoxError, load_tbox
@@ -40,6 +41,25 @@ def _run_validate(path: str, as_json: bool) -> int:
         for warning in tbox.warnings:
             print(f"  \u26a0 {warning}")
     return 0
+
+
+def _run_docs(args: argparse.Namespace) -> int:
+    """Synchronize or verify generated agent-facing tool contracts."""
+    from .api.contracts import check_artifacts, sync_artifacts
+
+    root = args.root.resolve()
+    if args.docs_command == "sync":
+        for path in sync_artifacts(root):
+            print(path.relative_to(root))
+        return 0
+    stale = check_artifacts(root)
+    if not stale:
+        print("✓ generated agent tool contracts are current")
+        return 0
+    for path in stale:
+        print(f"✗ stale generated artifact: {path}", file=sys.stderr)
+    print("run `oda docs sync` to regenerate them", file=sys.stderr)
+    return 1
 
 
 def _add_service_args(parser: argparse.ArgumentParser) -> None:
@@ -596,6 +616,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     pv.add_argument("--json", action="store_true", help="emit machine-readable JSON")
 
+    pdocs = sub.add_parser("docs", help="generate or check agent-facing tool contracts")
+    pdocs_sub = pdocs.add_subparsers(dest="docs_command", required=True)
+    for docs_command in ("sync", "check"):
+        pdocs_child = pdocs_sub.add_parser(docs_command)
+        pdocs_child.add_argument(
+            "--root", type=Path, default=Path.cwd(),
+            help="repository root containing docs/ (default: current directory)",
+        )
+
     ps = sub.add_parser("serve", help="run the REST API (the five tools over HTTP)")
     _add_service_args(ps)
     ps.add_argument("--host", default="127.0.0.1")
@@ -726,6 +755,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.command == "validate":
         return _run_validate(args.path, args.json)
+    if args.command == "docs":
+        return _run_docs(args)
     try:
         if args.command == "serve":
             return _run_serve(args)
