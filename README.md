@@ -18,21 +18,26 @@ uv run oda mcp --tbox examples/chinook.yaml --abox <same> --transport streamable
 
 ### Mounting in pi (AI coding assistant)
 
-pi loads MCP servers through a universal MCP extension
-([`@zhafron/pi-mcp-tools`](https://github.com/tickernelz/pi-mcp-tools)):
+pi loads MCP servers through the
+[`pi-mcp-adapter`](https://pi.dev/packages/pi-mcp-adapter) extension
+(lazy-loaded: tools only connect when used, so no context-window burn):
 
 ```bash
-pi install @zhafron/pi-mcp-tools
+pi install npm:pi-mcp-adapter
 ```
 
-then merge the server entry from
-[`examples/pi-mcp-settings.json`](examples/pi-mcp-settings.json) into
-`~/.pi/agent/settings.json` (or use a remote entry pointing at the
-streamable-http endpoint). The 13 tools then appear in pi's toolset.
+then register the Oda server in a standard MCP file — project-level
+`.mcp.json` or user-global `~/.config/mcp/mcp.json` — using the entry from
+[`examples/oda-mcp.json`](examples/oda-mcp.json):
 
-Any other MCP-capable agent/desktop (Claude Desktop, Cursor, frameworks
-with an MCP client) mounts the same endpoint; a REST fallback remains at
-`oda serve` (`POST /tools/<name>`).
+```json
+{ "mcpServers": { "oda": { "command": "uv", "args": ["run", "oda", "mcp", "--tbox", "examples/chinook.yaml", "--abox", "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"] } } }
+```
+
+The 13 tools then appear in pi's toolset (query them via the adapter's
+`mcp({ search: ... })` proxy). Any other MCP-capable agent/desktop
+(Claude Desktop, Cursor, frameworks with an MCP client) mounts the same
+endpoint; a REST fallback remains at `oda serve` (`POST /tools/<name>`).
 
 ## Quick start
 
