@@ -54,7 +54,7 @@ def _content_response(text: str) -> dict:
     return {"choices": [{"message": {"content": text, "tool_calls": None}}]}
 
 
-def test_five_tool_specs_registered() -> None:
+def test_public_tool_specs_registered() -> None:
     names = {t["function"]["name"] for t in TOOL_SPECS}
     assert names == {
         "recall_ontology",
@@ -66,18 +66,18 @@ def test_five_tool_specs_registered() -> None:
         "property_values",
         "sample",
         "plan_query",
-        "verify",
         "property_lookup",
         "list_concepts",
         "column_stats",
     }
 
 
-def test_prompt_says_workflow_steps_must_be_verified_individually() -> None:
+def test_prompt_does_not_expose_verify_tool() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
 
-    assert "Do not pass a plan_query workflow object to verify" in SYSTEM_PROMPT
-    assert "verify individual workflow step DSLs" in SYSTEM_PROMPT
+    assert "verify" not in {t["function"]["name"] for t in TOOL_SPECS}
+    assert "call verify" not in SYSTEM_PROMPT
+    assert "verify individual workflow step DSLs" not in SYSTEM_PROMPT
 
 
 def test_prompt_explains_plan_query_hint_and_having_boundaries() -> None:
@@ -91,22 +91,52 @@ def test_prompt_explains_plan_query_hint_and_having_boundaries() -> None:
     assert "raw field filters belong in where" in SYSTEM_PROMPT
 
 
-def test_verify_validation_error_explains_single_query_contract(service) -> None:
-    from oda.agent.tool_runner import _run_tool
+def test_prompt_requires_multi_question_answers_to_cover_each_subgoal() -> None:
+    from oda.agent.prompts import SYSTEM_PROMPT
 
-    result = _run_tool(
-        service,
-        "verify",
-        {
-            "query": {"workflow": {"steps": []}},
-            "claims": [{"path": "count", "op": "=", "value": 1}],
-        },
-    )
+    assert "Sub-goals" in SYSTEM_PROMPT
+    assert "Do not answer only the first sub-goal" in SYSTEM_PROMPT
+    assert "cover every sub-goal" in SYSTEM_PROMPT
 
-    assert result["ok"] is False
-    assert result["error"]["code"] == "validation_error"
-    assert "single query DSL" in result["error"]["hint"]
-    assert "workflow step" in result["error"]["hint"]
+
+def test_multi_question_splitter_extracts_ordered_objectives() -> None:
+    from oda.agent.objectives import split_objectives
+
+    assert split_objectives("卖的最好的唱片是哪个？主要购买客群是什么？") == [
+        "卖的最好的唱片是哪个",
+        "主要购买客群是什么",
+    ]
+    assert split_objectives("Which genre sells most, and who buys it?") == [
+        "Which genre sells most",
+        "who buys it",
+    ]
+    assert split_objectives("Does track duration appear to affect sales?") == []
+
+
+def test_multi_question_turn_adds_subgoal_checklist_instruction(service) -> None:
+    from oda.agent import Conversation
+
+    seen_messages: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_messages.append(body["messages"])
+        return httpx.Response(200, json=_content_response("answered both"))
+
+    conversation = Conversation(service, _chat_client(handler))
+    answer = conversation.ask("卖的最好的唱片是哪个？主要购买客群是什么？")
+
+    assert answer == "answered both"
+    guidance = [
+        message["content"]
+        for message in seen_messages[0]
+        if message["role"] == "system"
+        and "the user's request contains multiple sub-goals" in message["content"]
+    ]
+    assert guidance
+    assert "1. 卖的最好的唱片是哪个" in guidance[0]
+    assert "2. 主要购买客群是什么" in guidance[0]
+    assert "Do not answer only the first sub-goal" in guidance[0]
 
 
 def test_plan_query_validation_error_explains_supported_hint_fields(service) -> None:
@@ -180,6 +210,43 @@ def test_query_having_validation_error_explains_aggregate_aliases(service) -> No
     assert "Use where for raw field filters" in result["error"]["hint"]
 
 
+def test_query_ontology_lifts_misplaced_include_refs_from_query_dsl(service) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    result = _run_tool(
+        service,
+        "query_ontology",
+        {
+            "query": {
+                "select": "Invoice",
+                "aggregate": [{"function": "count", "alias": "invoice_count"}],
+                "include_refs": True,
+            }
+        },
+    )
+
+    assert result["ok"] is True
+    assert list(result["data"]["items"][0]) == ["invoice_count"]
+    assert result["data"]["items"][0]["invoice_count"] >= 0
+
+
+def test_query_ontology_top_level_include_refs_wins_over_misplaced_value(service) -> None:
+    from oda.agent.tool_runner import _normalize_query_arguments
+
+    query, include_refs = _normalize_query_arguments(
+        {
+            "include_refs": True,
+            "query": {
+                "select": "Invoice",
+                "include_refs": False,
+            },
+        }
+    )
+
+    assert query == {"select": "Invoice"}
+    assert include_refs is True
+
+
 def test_agent_recalls_then_answers(service) -> None:
     calls: list[dict] = []
 
@@ -241,6 +308,58 @@ def test_raw_recall_type_error_is_a_structured_validation_error(service) -> None
     )
     assert outcome["ok"] is False
     assert outcome["error"]["code"] == "validation_error"
+    assert "Retry recall_ontology" in outcome["error"]["hint"]
+    assert "top_k" in outcome["error"]["hint"]
+    assert "integer" in outcome["error"]["hint"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "expected_hint_parts"),
+    [
+        (
+            "sample",
+            {"concept": "Customer", "limit": "many"},
+            ["Retry sample", "limit", "integer"],
+        ),
+        (
+            "property_values",
+            {"concept": "Customer", "property": "country", "limit": "many"},
+            ["Retry property_values", "limit", "integer"],
+        ),
+        (
+            "query_ontology",
+            {
+                "query": {
+                    "select": "Invoice",
+                    "group_by": ["customer.country"],
+                    "aggregate": [{"function": "sum", "property": "total"}],
+                    "having": {"customer.country": "USA"},
+                }
+            },
+            ["having keys must be aggregate aliases", "Use where"],
+        ),
+        (
+            "plan_query",
+            {
+                "intent": "sales by country",
+                "hints": {"concepts": ["Invoice"], "include_properties": ["total"]},
+            },
+            ["plan_query hints support only", "expand, column_stats, or sample"],
+        ),
+    ],
+)
+def test_validation_errors_include_actionable_repair_hints(
+    service, tool, arguments, expected_hint_parts
+) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    outcome = _run_tool(service, tool, arguments)
+
+    assert outcome["ok"] is False
+    assert outcome["error"]["code"] == "validation_error"
+    hint = outcome["error"]["hint"]
+    for expected in expected_hint_parts:
+        assert expected in hint
 
 
 def test_multiple_tool_calls_in_one_turn(service) -> None:
@@ -433,6 +552,75 @@ def test_trace_pairs_tool_lifecycle_before_the_next_llm_request(service) -> None
     assert events[started][1]["call_id"] == "call-expand"
     assert events[finished][1]["call_id"] == "call-expand"
     assert events[finished][1]["result"]["ok"] is True
+
+
+def test_trace_marks_failed_tool_as_recovered_when_turn_answers(service) -> None:
+    from oda.agent import Conversation
+
+    calls = 0
+    events: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_ontology", "arguments": {"query": {"select": "Nope"}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("Recovered with a different approach."))
+
+    conversation = Conversation(
+        service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload))
+    )
+    assert conversation.ask("bad then recover") == "Recovered with a different approach."
+
+    failed = next(payload for kind, payload in events if kind == "tool_finished")
+    assert failed["result"]["ok"] is False
+    assert failed["failure_status"] == "pending"
+
+    status = next(payload for kind, payload in events if kind == "trace_status")
+    assert status["outcome"] == "answer"
+    assert status["tools"] == [
+        {
+            "call_id": failed["call_id"],
+            "name": "query_ontology",
+            "status": "recovered",
+            "error_code": "unknown_concept",
+        }
+    ]
+
+
+def test_trace_marks_failed_tool_as_fatal_when_turn_errors(service) -> None:
+    from oda.agent import Conversation
+
+    calls = 0
+    events: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_ontology", "arguments": {"query": {"select": "Nope"}}}]
+                ),
+            )
+        return httpx.Response(500, json={"error": "chat backend down"})
+
+    conversation = Conversation(
+        service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload))
+    )
+    assert conversation.ask("bad then chat error").startswith("[chat error]")
+
+    failed = next(payload for kind, payload in events if kind == "tool_finished")
+    status = next(payload for kind, payload in events if kind == "trace_status")
+    assert status["outcome"] == "chat_error"
+    assert status["tools"][0]["call_id"] == failed["call_id"]
+    assert status["tools"][0]["status"] == "fatal"
 
 
 def test_wind_down_forces_answer_when_turns_exhausted(service) -> None:

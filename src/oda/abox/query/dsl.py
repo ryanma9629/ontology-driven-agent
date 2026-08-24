@@ -14,7 +14,8 @@ Shape::
 
 ``where`` values are one of: a scalar (equality), a non-empty list (IN),
 or an operator map with keys ``$eq``/``$ne``/``$gt``/``$lt``/``$gte``/
-``$lte``/``$in``/``$contains``.
+``$lte``/``$in``/``$contains``/``$is_null``/``$not_null``. Link paths can
+use relationship operators ``$exists``/``$empty``.
 """
 
 from __future__ import annotations
@@ -29,7 +30,21 @@ _SINGLE_SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _PASCAL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 
 _SCALAR_TYPES = (str, int, float, bool)
-_OPS = {"$eq", "$ne", "$gt", "$lt", "$gte", "$lte", "$in", "$contains"}
+_OPS = {
+    "$eq",
+    "$ne",
+    "$gt",
+    "$lt",
+    "$gte",
+    "$lte",
+    "$in",
+    "$contains",
+    "$is_null",
+    "$not_null",
+    "$exists",
+    "$empty",
+}
+_BOOL_OPS = {"$is_null", "$not_null", "$exists", "$empty"}
 
 
 def _validate_filter_value(path: str, cond: Any) -> None:
@@ -52,7 +67,10 @@ def _validate_filter_value(path: str, cond: Any) -> None:
                 raise ValueError(
                     f"filter {path!r}: unknown operator {op!r}; expected one of {sorted(_OPS)}"
                 )
-            if op == "$in":
+            if op in _BOOL_OPS:
+                if not isinstance(value, bool):
+                    raise ValueError(f"filter {path!r}: operator {op} expects a boolean value")
+            elif op == "$in":
                 if not isinstance(value, list) or not value:
                     raise ValueError(f"filter {path!r}: $in expects a non-empty list of scalars")
                 for item in value:
@@ -169,6 +187,41 @@ class TopNSpec(BaseModel):
         return self
 
 
+class DateBucketSpec(BaseModel):
+    """A safe temporal grouping expression for aggregation queries."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    property: str
+    grain: Literal["day", "month", "quarter", "year"]
+    alias: str
+
+    @model_validator(mode="after")
+    def _check(self) -> "DateBucketSpec":
+        if not _PATH_RE.match(self.property):
+            raise ValueError(
+                f"date_bucket property {self.property!r} must be a dotted snake_case path"
+            )
+        if not _SINGLE_SNAKE_RE.match(self.alias):
+            raise ValueError(f"date_bucket alias {self.alias!r} must be snake_case")
+        return self
+
+
+class GroupBySpec(BaseModel):
+    """One structured group key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date_bucket: DateBucketSpec
+
+
+GroupByItem = str | GroupBySpec
+
+
+def group_by_key(item: GroupByItem) -> str:
+    return item if isinstance(item, str) else item.date_bucket.alias
+
+
 class Query(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -176,7 +229,7 @@ class Query(BaseModel):
     where: dict[str, Any] = Field(default_factory=dict)
     traverse: list[TraverseSpec] = Field(default_factory=list)
     project: Optional[list[str]] = None
-    group_by: list[str] = Field(default_factory=list)
+    group_by: list[GroupByItem] = Field(default_factory=list)
     aggregate: list[AggregateSpec] = Field(default_factory=list)
     having: dict[str, Any] = Field(default_factory=dict)
     top_n: Optional[TopNSpec] = None
@@ -214,10 +267,10 @@ class Query(BaseModel):
 
     @field_validator("group_by")
     @classmethod
-    def _group_by(cls, v: list[str]) -> list[str]:
-        for path in v:
-            if not _PATH_RE.match(path):
-                raise ValueError(f"group_by entry {path!r} must be a dotted snake_case path")
+    def _group_by(cls, v: list[GroupByItem]) -> list[GroupByItem]:
+        for item in v:
+            if isinstance(item, str) and not _PATH_RE.match(item):
+                raise ValueError(f"group_by entry {item!r} must be a dotted snake_case path")
         return v
 
     @field_validator("having")
@@ -249,7 +302,7 @@ class Query(BaseModel):
                     f"having key {key!r} must be an aggregate alias: {sorted(aliases)}"
                 )
         if self.top_n is not None:
-            group_keys = set(self.group_by)
+            group_keys = {group_by_key(item) for item in self.group_by}
             for path in self.top_n.partition_by:
                 if path not in group_keys:
                     raise ValueError(

@@ -10,11 +10,11 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Query DSL + SQL rewrite + executor with pagination (`oda.abox.query`) — §6, §9
 - Read-only source database inspection (`oda inspect-db`) for T-Box authoring inputs — §3
 - Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
-- REST + MCP transports with 13 agent-facing tools and the §8 envelope — §7, §8
+- REST + MCP transports with 12 agent-facing tools and the §8 envelope — §7, §8
 - T-Box retrieval: `relate` (path search), `property_values` (value domains),
   `sample` (instance peek), `property_lookup` (field ownership),
   `list_concepts` (domain browsing), `column_stats` (data-shape statistics),
-  `plan_query` (grounded query authoring), `verify` (claim verification),
+  `plan_query` (grounded query authoring),
   `query_ontology.digest` (result summary) — §7
 - Query DSL: aggregation (`group_by`/`aggregate`/`having`), `top_n` per group,
   `distinct`, `median`, 1:N/M:N N+1 traverse — §6
@@ -318,7 +318,7 @@ filters groups after).
 
 ## 7. Tool contract
 
-Thirteen tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+Twelve tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 `expand` also returns `incoming_links` (reverse edges) and `row_count`.
 
 | Tool | Purpose | Returns |
@@ -335,7 +335,6 @@ Thirteen tools, exposed identically over MCP (streamable HTTP and stdio) and RES
 | `property_values` | Distinct values of a property (with counts), or all scalar properties when omitted | `{values: [{value, count}]}` or `{properties: {…}}` |
 | `sample` | A few real instances (default projection) for a low-token peek at data shape | `{items: [...]}` |
 | `plan_query` | Compile an intent (+ optional anchors) into 1-3 validated candidate DSLs | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
-| `verify` | Re-run a query and check asserted claims against the result | `{claims: [{verdict, claimed, actual, diff?}], all_true}` |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 

@@ -3,6 +3,7 @@
 let sessionId = newSessionId();
 let busy = false;
 let sessionEvents = [];   // raw events for the current conversation (trace + answer)
+let traceStatusByCallId = new Map();
 
 const $ = (sel) => document.querySelector(sel);
 const messagesEl = $("#messages");
@@ -33,7 +34,6 @@ const KIND_STYLE = {
   sample:           { icon: "🔍", color: "var(--primary)" },
   plan_query:       { icon: "🧭", color: "var(--primary)" },
   query:            { icon: "💾", color: "var(--secondary)" },
-  verify:           { icon: "✓", color: "var(--secondary)" },
   action:           { icon: "⚡", color: "var(--accent)" },
   llm_tool_calls:   { color: "var(--primary)" },
   chat_request:     { icon: "→", color: "var(--muted)" },
@@ -46,6 +46,23 @@ function directionFor(kind) {
   if (kind === "tool_started") return "in";
   if (kind === "tool_finished") return "out";
   return "event";
+}
+
+function rebuildTraceStatusMap() {
+  traceStatusByCallId = new Map();
+  sessionEvents
+    .filter((event) => event.type === "trace" && event.kind === "trace_status")
+    .forEach((event) => {
+      (event.payload.tools || []).forEach((tool) => {
+        traceStatusByCallId.set(tool.call_id, tool);
+      });
+    });
+}
+
+function toolFailureStatus(payload) {
+  if (payload?.result?.ok !== false) return "";
+  const status = traceStatusByCallId.get(payload.call_id)?.status || payload.failure_status || "pending";
+  return status;
 }
 
 function summarize(kind, payload) {
@@ -64,8 +81,6 @@ function summarize(kind, payload) {
       return payload.concept || "";
     case "plan_query":
       return `${payload.candidates} candidates`;
-    case "verify":
-      return `${payload.claims} claims, all_true=${payload.all_true}`;
     case "action":
       return `${payload.concept}.${payload.action}`;
     case "llm_tool_calls":
@@ -77,7 +92,15 @@ function summarize(kind, payload) {
     case "tool_started":
       return `${payload.name} · ${payload.call_id}`;
     case "tool_finished":
-      return `${payload.name} · ${payload.call_id} · ${payload.result?.ok ? "ok" : "failed"}`;
+      if (payload.result?.ok) return `${payload.name} · ${payload.call_id} · ok`;
+      switch (toolFailureStatus(payload)) {
+        case "recovered":
+          return `${payload.name} · ${payload.call_id} · failed → recovered`;
+        case "fatal":
+          return `${payload.name} · ${payload.call_id} · failed · fatal`;
+        default:
+          return `${payload.name} · ${payload.call_id} · failed · pending`;
+      }
     default:
       return "";
   }
@@ -397,10 +420,12 @@ function setOntologyTab(tab) {
 
 function renderTrace(event) {
   const { kind, payload } = event;
+  if (kind === "trace_status") return;
   const style = KIND_STYLE[kind] || { icon: "•", color: "var(--muted)" };
   const dir = directionFor(kind);
+  const status = kind === "tool_finished" ? toolFailureStatus(payload) : "";
   const entry = document.createElement("details");
-  entry.className = `trace-entry ${dir}`;
+  entry.className = `trace-entry ${dir}${status ? ` trace-${status}` : ""}`;
 
   const head = document.createElement("summary");
   head.className = "trace-head";
@@ -421,8 +446,9 @@ function renderTrace(event) {
 
 function renderTraceHistory() {
   traceEl.innerHTML = "";
+  rebuildTraceStatusMap();
   sessionEvents
-    .filter((event) => event.type === "trace")
+    .filter((event) => event.type === "trace" && event.kind !== "trace_status")
     .forEach(renderTrace);
 }
 
@@ -510,7 +536,11 @@ function connect() {
   es = new EventSource("/events?session_id=" + encodeURIComponent(sessionId));
   es.onmessage = (msg) => {
     const event = JSON.parse(msg.data);
-    if (event.type === "trace") { sessionEvents.push(event); renderTrace(event); }
+    if (event.type === "trace") {
+      sessionEvents.push(event);
+      if (event.kind === "trace_status") renderTraceHistory();
+      else renderTrace(event);
+    }
     else if (event.type === "answer") { sessionEvents.push(event); renderAnswer(event); setBusy(false); }
     else if (event.type === "error") {
       sessionEvents.push(event);

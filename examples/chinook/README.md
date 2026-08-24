@@ -82,6 +82,24 @@ uv run oda validate examples/chinook/tbox.yaml --strict
 uv run oda tbox-lint examples/chinook/tbox.yaml
 ```
 
+## Collect demo tool-failure traces
+
+Use `oda demo trace` to batch-run objective demo questions and write one JSON
+record per question. This is for tracking tool-call failures, retry recovery,
+and fatal failures during agent execution. It does not judge whether the final
+natural-language answer is correct.
+
+```bash
+uv run oda demo trace examples/chinook/demo_questions.yaml \
+  --tbox examples/chinook/tbox.yaml \
+  --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook" \
+  --jsonl runs/chinook-demo-trace.jsonl
+```
+
+Each JSONL row includes the question id, final answer text, total tool calls,
+failed tool calls, recovered/fatal counts, and structured failure details
+including tool name, arguments, error code, message, hint, and retry status.
+
 ## Mount Oda from an external MCP client
 
 `mcp-client.example.json` is optional. It is not needed for `oda demo`; use it

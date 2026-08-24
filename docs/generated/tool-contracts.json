@@ -72,6 +72,7 @@
         "query_too_expensive",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/recall_ontology"
@@ -103,6 +104,7 @@
         "unknown_concept",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/expand"
@@ -113,8 +115,8 @@
     },
     {
       "name": "query_ontology",
-      "summary": "Read A-Box instances with the validated structured query DSL; date ranges use operators such as invoice_date: {$gte: YYYY-MM-DD}.",
-      "when_to_use": "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters and having only for aggregate aliases.",
+      "summary": "Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, and date buckets in aggregate group_by.",
+      "when_to_use": "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends.",
       "input_schema": {
         "$defs": {
           "AggregateSpec": {
@@ -168,6 +170,51 @@
               "function"
             ],
             "title": "AggregateSpec",
+            "type": "object"
+          },
+          "DateBucketSpec": {
+            "additionalProperties": false,
+            "description": "A safe temporal grouping expression for aggregation queries.",
+            "properties": {
+              "property": {
+                "title": "Property",
+                "type": "string"
+              },
+              "grain": {
+                "enum": [
+                  "day",
+                  "month",
+                  "quarter",
+                  "year"
+                ],
+                "title": "Grain",
+                "type": "string"
+              },
+              "alias": {
+                "title": "Alias",
+                "type": "string"
+              }
+            },
+            "required": [
+              "property",
+              "grain",
+              "alias"
+            ],
+            "title": "DateBucketSpec",
+            "type": "object"
+          },
+          "GroupBySpec": {
+            "additionalProperties": false,
+            "description": "One structured group key.",
+            "properties": {
+              "date_bucket": {
+                "$ref": "#/$defs/DateBucketSpec"
+              }
+            },
+            "required": [
+              "date_bucket"
+            ],
+            "title": "GroupBySpec",
             "type": "object"
           },
           "OrderBy": {
@@ -229,7 +276,14 @@
               },
               "group_by": {
                 "items": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/$defs/GroupBySpec"
+                    }
+                  ]
                 },
                 "title": "Group By",
                 "type": "array"
@@ -394,6 +448,164 @@
         "schema_drift",
         "db_error"
       ],
+      "examples": [
+        {
+          "title": "Monthly revenue trend with date_bucket",
+          "input": {
+            "query": {
+              "select": "Invoice",
+              "group_by": [
+                {
+                  "date_bucket": {
+                    "property": "invoice_date",
+                    "grain": "month",
+                    "alias": "invoice_month"
+                  }
+                }
+              ],
+              "aggregate": [
+                {
+                  "function": "sum",
+                  "property": "total",
+                  "alias": "revenue"
+                }
+              ],
+              "order_by": [
+                {
+                  "property": "invoice_month",
+                  "direction": "asc"
+                }
+              ]
+            },
+            "digest": false,
+            "include_refs": true
+          },
+          "notes": "Use date_bucket objects in group_by for day/month/quarter/year trends."
+        },
+        {
+          "title": "Aggregate groups filtered by having",
+          "input": {
+            "query": {
+              "select": "Invoice",
+              "group_by": [
+                "customer.country"
+              ],
+              "aggregate": [
+                {
+                  "function": "sum",
+                  "property": "total",
+                  "alias": "revenue"
+                }
+              ],
+              "having": {
+                "revenue": {
+                  "$gt": 200
+                }
+              },
+              "order_by": [
+                {
+                  "property": "revenue",
+                  "direction": "desc"
+                }
+              ]
+            },
+            "include_refs": true
+          },
+          "notes": "having keys must be aggregate aliases; raw field filters belong in where."
+        },
+        {
+          "title": "Relationship existence and emptiness",
+          "input": {
+            "query": {
+              "select": "Track",
+              "where": {
+                "invoice_lines": {
+                  "$exists": true
+                }
+              },
+              "aggregate": [
+                {
+                  "function": "count",
+                  "alias": "tracks_with_sales"
+                }
+              ]
+            }
+          },
+          "alternatives": [
+            {
+              "query": {
+                "select": "Track",
+                "where": {
+                  "invoice_lines": {
+                    "$empty": true
+                  }
+                },
+                "aggregate": [
+                  {
+                    "function": "count",
+                    "alias": "tracks_without_sales"
+                  }
+                ]
+              }
+            }
+          ],
+          "notes": "$exists/$empty apply to relationship links such as invoice_lines."
+        },
+        {
+          "title": "Median aggregate",
+          "input": {
+            "query": {
+              "select": "Invoice",
+              "aggregate": [
+                {
+                  "function": "median",
+                  "property": "total",
+                  "alias": "median_total"
+                }
+              ]
+            }
+          },
+          "notes": "median requires a numeric property."
+        },
+        {
+          "title": "Top N items per group",
+          "input": {
+            "query": {
+              "select": "InvoiceLine",
+              "group_by": [
+                "track.genre.name",
+                "track.name"
+              ],
+              "aggregate": [
+                {
+                  "function": "sum",
+                  "property": "quantity",
+                  "alias": "sold"
+                }
+              ],
+              "top_n": {
+                "partition_by": [
+                  "track.genre.name"
+                ],
+                "order_by": [
+                  {
+                    "property": "sold",
+                    "direction": "desc"
+                  }
+                ],
+                "per_group": 5
+              },
+              "order_by": [
+                {
+                  "property": "track.genre.name",
+                  "direction": "asc"
+                }
+              ]
+            }
+          },
+          "notes": "top_n requires group_by + aggregate; partition_by must be a group key and order_by must use a group key or aggregate alias."
+        }
+      ],
       "transports": {
         "rest": {
           "path": "/tools/query_ontology"
@@ -471,6 +683,7 @@
         "permission_denied",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/invoke_action"
@@ -492,6 +705,7 @@
       "error_codes": [
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/ontology_domains"
@@ -528,6 +742,7 @@
         "unknown_concept",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/relate"
@@ -584,6 +799,7 @@
         "query_too_expensive",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/property_values"
@@ -628,6 +844,7 @@
         "query_too_expensive",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/sample"
@@ -639,7 +856,7 @@
     {
       "name": "plan_query",
       "summary": "Compile an analytical intent into validated candidate query DSLs.",
-      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; hints.path must be a list of concept names, while dotted strings are property paths. Use expand, column_stats, or sample for field details.",
+      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; common top-N, count-by-dimension, and empty-relationship patterns can be inferred from intent. Use expand, column_stats, or sample for field details.",
       "input_schema": {
         "properties": {
           "intent": {
@@ -665,283 +882,46 @@
         "query_too_expensive",
         "db_error"
       ],
-      "transports": {
-        "rest": {
-          "path": "/tools/plan_query"
-        },
-        "mcp": true,
-        "demo": true
-      }
-    },
-    {
-      "name": "verify",
-      "summary": "Re-run a query and check asserted claims against its result.",
-      "when_to_use": "Use immediately before reporting key quantities or factual claims derived from A-Box data.",
-      "input_schema": {
-        "$defs": {
-          "AggregateSpec": {
-            "additionalProperties": false,
-            "description": "One aggregate measure in an aggregation query (SPEC §6).",
-            "properties": {
-              "function": {
-                "enum": [
-                  "sum",
-                  "avg",
-                  "count",
-                  "min",
-                  "max",
-                  "median"
-                ],
-                "title": "Function",
-                "type": "string"
-              },
-              "property": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "description": "property path; optional only for count",
-                "title": "Property"
-              },
-              "distinct": {
-                "default": false,
-                "title": "Distinct",
-                "type": "boolean"
-              },
-              "alias": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Alias"
-              }
-            },
-            "required": [
-              "function"
-            ],
-            "title": "AggregateSpec",
-            "type": "object"
-          },
-          "OrderBy": {
-            "additionalProperties": false,
-            "properties": {
-              "property": {
-                "title": "Property",
-                "type": "string"
-              },
-              "direction": {
-                "default": "asc",
-                "enum": [
-                  "asc",
-                  "desc"
-                ],
-                "title": "Direction",
-                "type": "string"
-              }
-            },
-            "required": [
-              "property"
-            ],
-            "title": "OrderBy",
-            "type": "object"
-          },
-          "Query": {
-            "additionalProperties": false,
-            "properties": {
-              "select": {
-                "title": "Select",
-                "type": "string"
-              },
-              "where": {
-                "additionalProperties": true,
-                "title": "Where",
-                "type": "object"
-              },
-              "traverse": {
-                "items": {
-                  "$ref": "#/$defs/TraverseSpec"
-                },
-                "title": "Traverse",
-                "type": "array"
-              },
-              "project": {
-                "anyOf": [
-                  {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Project"
-              },
-              "group_by": {
-                "items": {
-                  "type": "string"
-                },
-                "title": "Group By",
-                "type": "array"
-              },
-              "aggregate": {
-                "items": {
-                  "$ref": "#/$defs/AggregateSpec"
-                },
-                "title": "Aggregate",
-                "type": "array"
-              },
-              "having": {
-                "additionalProperties": true,
-                "title": "Having",
-                "type": "object"
-              },
+      "examples": [
+        {
+          "title": "Ask the planner for top-N-per-group DSL",
+          "input": {
+            "intent": "top five tracks by units sold within each genre",
+            "hints": {
+              "concepts": [
+                "InvoiceLine"
+              ],
+              "group_by": [
+                "track.genre.name",
+                "track.name"
+              ],
+              "aggregate": [
+                {
+                  "function": "sum",
+                  "property": "quantity",
+                  "alias": "sold"
+                }
+              ],
               "top_n": {
-                "anyOf": [
+                "partition_by": [
+                  "track.genre.name"
+                ],
+                "order_by": [
                   {
-                    "$ref": "#/$defs/TopNSpec"
-                  },
-                  {
-                    "type": "null"
+                    "property": "sold",
+                    "direction": "desc"
                   }
                 ],
-                "default": null
-              },
-              "order_by": {
-                "items": {
-                  "$ref": "#/$defs/OrderBy"
-                },
-                "title": "Order By",
-                "type": "array"
-              },
-              "limit": {
-                "default": 100,
-                "minimum": 1,
-                "title": "Limit",
-                "type": "integer"
-              },
-              "offset": {
-                "default": 0,
-                "minimum": 0,
-                "title": "Offset",
-                "type": "integer"
+                "per_group": 5
               }
-            },
-            "required": [
-              "select"
-            ],
-            "title": "Query",
-            "type": "object"
+            }
           },
-          "TopNSpec": {
-            "additionalProperties": false,
-            "description": "Top-N per group (window function) in an aggregation query (SPEC §6).",
-            "properties": {
-              "partition_by": {
-                "items": {
-                  "type": "string"
-                },
-                "title": "Partition By",
-                "type": "array"
-              },
-              "order_by": {
-                "items": {
-                  "$ref": "#/$defs/OrderBy"
-                },
-                "title": "Order By",
-                "type": "array"
-              },
-              "per_group": {
-                "minimum": 1,
-                "title": "Per Group",
-                "type": "integer"
-              }
-            },
-            "required": [
-              "per_group"
-            ],
-            "title": "TopNSpec",
-            "type": "object"
-          },
-          "TraverseSpec": {
-            "additionalProperties": false,
-            "properties": {
-              "link": {
-                "title": "Link",
-                "type": "string"
-              },
-              "project": {
-                "anyOf": [
-                  {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Project"
-              },
-              "select": {
-                "anyOf": [
-                  {},
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Select"
-              }
-            },
-            "required": [
-              "link"
-            ],
-            "title": "TraverseSpec",
-            "type": "object"
-          }
-        },
-        "properties": {
-          "query": {
-            "$ref": "#/$defs/Query"
-          },
-          "claims": {
-            "items": {},
-            "title": "Claims",
-            "type": "array"
-          }
-        },
-        "required": [
-          "query",
-          "claims"
-        ],
-        "title": "VerifyRequest",
-        "type": "object"
-      },
-      "output_description": "Claim-by-claim verification against a freshly executed query result.",
-      "error_codes": [
-        "validation_error",
-        "unknown_concept",
-        "query_too_expensive",
-        "db_error"
+          "notes": "Use plan_query when you want Oda to validate or infer the final query DSL before execution."
+        }
       ],
       "transports": {
         "rest": {
-          "path": "/tools/verify"
+          "path": "/tools/plan_query"
         },
         "mcp": true,
         "demo": true
@@ -969,6 +949,7 @@
         "validation_error",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/property_lookup"
@@ -1004,6 +985,7 @@
         "validation_error",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/list_concepts"
@@ -1048,6 +1030,7 @@
         "query_too_expensive",
         "db_error"
       ],
+      "examples": [],
       "transports": {
         "rest": {
           "path": "/tools/column_stats"

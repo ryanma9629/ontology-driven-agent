@@ -17,7 +17,7 @@ class TracePrinter:
         self._stream.write(text + "\n")
 
     def __call__(self, kind: str, payload: dict) -> None:
-        if kind not in {"chat_request", "tool_started", "tool_finished"}:
+        if kind not in {"chat_request", "tool_started", "tool_finished", "trace_status"}:
             return
         self._n += 1
         n = self._n
@@ -26,7 +26,9 @@ class TracePrinter:
         elif kind == "tool_finished":
             result = payload.get("result") or {}
             if not result.get("ok"):
-                summary = (result.get("error") or {}).get("code", "failed")
+                code = (result.get("error") or {}).get("code", "failed")
+                failure_status = payload.get("failure_status") or "pending"
+                summary = f"{code} ({failure_status})"
             else:
                 data = result.get("data") or {}
                 name = payload.get("name")
@@ -49,8 +51,6 @@ class TracePrinter:
                     summary = f"{len(data.get('values') or [])} values"
                 elif name == "sample":
                     summary = f"{len(data.get('items') or [])} rows"
-                elif name == "verify":
-                    summary = f"{len(data.get('results') or [])} claims"
                 elif name == "list_concepts":
                     summary = f"{len(data.get('concepts') or [])} concepts"
                 else:
@@ -66,6 +66,13 @@ class TracePrinter:
                 f"\u2502 [{n}] \u2192 LLM: {payload.get('message_count')} messages"
                 f"{suffix}~{payload.get('estimated_tokens')} tokens)"
             )
+        elif kind == "trace_status":
+            for tool in payload.get("tools") or []:
+                self._line(
+                    f"\u2502 [{n}] {tool.get('status')} {tool.get('name')} "
+                    f"[{tool.get('call_id')}] after {payload.get('outcome')} "
+                    f"({tool.get('error_code')})"
+                )
         elif kind == "recall":
             cards = payload.get("cards", [])
             summary = ", ".join(f"{c['name']}({c['score']:.2f})" for c in cards)

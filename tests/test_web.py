@@ -70,7 +70,7 @@ def test_trace_rows_use_native_disclosure_without_a_display_mode_switcher() -> N
 
     assert "let sessionEvents = [];" in source
     assert "function renderTraceHistory()" in source
-    assert '.filter((event) => event.type === "trace")' in source
+    assert '.filter((event) => event.type === "trace" && event.kind !== "trace_status")' in source
     assert ".forEach(renderTrace);" in source
     assert 'document.createElement("details")' in source
     assert 'document.createElement("summary")' in source
@@ -90,6 +90,18 @@ def test_trace_payloads_use_a_progressive_json_tree() -> None:
     assert "jsonHighlight" not in source
     assert ".json-tree" in styles
     assert ".json-node" in styles
+
+
+def test_trace_distinguishes_recovered_and_fatal_tool_failures() -> None:
+    source = (Path("src/oda/transport/web/static/app.js")).read_text(encoding="utf-8")
+    styles = (Path("src/oda/transport/web/static/style.css")).read_text(encoding="utf-8")
+
+    assert "traceStatusByCallId" in source
+    assert "trace_status" in source
+    assert "failed → recovered" in source
+    assert "failed · fatal" in source
+    assert ".trace-recovered" in styles
+    assert ".trace-fatal" in styles
 
 
 def test_ontology_modal_static_shell_exists() -> None:

@@ -372,17 +372,6 @@ def test_service_delegates_readiness_to_application_check(service, monkeypatch) 
     assert service.readiness() == expected
 
 
-def test_service_delegates_verify_to_planning_operations(service, monkeypatch) -> None:
-    expected = {"claims": [{"verdict": "fixture"}], "all_true": False}
-    monkeypatch.setattr(
-        "oda.application.service.verify_claims",
-        lambda _query, _query_dsl, _claims, _emit: expected,
-        raising=False,
-    )
-
-    assert service.verify({"select": "Customer", "limit": 1}, []) == expected
-
-
 def test_query_digest_shape_and_preview(service) -> None:
     result = service.query({"select": "Customer", "limit": 5})
     digest = result["digest"]
@@ -410,58 +399,6 @@ def test_query_digest_high_cardinality_column_excluded(service) -> None:
     dist = result["digest"]["distributions"]
     # 'email' has ~59 distinct values -> not a "low-cardinality" distribution
     assert "email" not in dist
-
-
-def test_verify_true_aggregate_claim(service) -> None:
-    result = service.verify(
-        {"select": "Invoice", "where": {"customer.country": "USA"},
-         "aggregate": [{"function": "sum", "property": "total", "alias": "spend"}]},
-        [{"path": "spend", "op": "=", "value": 523.06, "tolerance": 0.01}],
-    )
-    assert result["all_true"] is True
-    assert result["claims"][0]["verdict"] == "true"
-
-
-def test_verify_false_claim_reports_diff(service) -> None:
-    result = service.verify(
-        {"select": "Invoice", "where": {"customer.country": "USA"},
-         "aggregate": [{"function": "sum", "property": "total", "alias": "spend"}]},
-        [{"path": "spend", "op": "=", "value": 999.0}],
-    )
-    assert result["all_true"] is False
-    claim = result["claims"][0]
-    assert claim["verdict"] == "false"
-    assert claim["actual"] != 999.0
-    assert "diff" in claim
-
-
-def test_verify_row_anchored_claim(service) -> None:
-    # "the total of the USA invoice with invoice_id 404 is ..." anchored by where
-    result = service.verify(
-        {"select": "Invoice", "where": {"invoice_id": 404}, "project": ["total"]},
-        [{"path": "total", "op": ">", "value": 0}],
-    )
-    assert result["all_true"] is True
-
-
-def test_verify_unverifiable_when_path_missing(service) -> None:
-    result = service.verify(
-        {"select": "Invoice", "aggregate": [{"function": "sum", "property": "total", "alias": "spend"}]},
-        [{"path": "nope", "op": "=", "value": 1}],
-    )
-    assert result["claims"][0]["verdict"] == "unverifiable"
-
-
-def test_verify_multiple_claims(service) -> None:
-    result = service.verify(
-        {"select": "Invoice", "aggregate": [{"function": "count"}]},
-        [
-            {"path": "count", "op": "=", "value": 412},
-            {"path": "count", "op": ">", "value": 400},
-        ],
-    )
-    assert result["all_true"] is True
-    assert len(result["claims"]) == 2
 
 
 # -- answer-level attribution (include_refs) -------------------------------

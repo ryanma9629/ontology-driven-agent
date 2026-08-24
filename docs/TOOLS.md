@@ -46,9 +46,9 @@ Return the complete definition of one object type.
 
 ## `query_ontology`
 
-Read A-Box instances with the validated structured query DSL; date ranges use operators such as invoice_date: {$gte: YYYY-MM-DD}.
+Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, and date buckets in aggregate group_by.
 
-**When to use:** Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters and having only for aggregate aliases.
+**When to use:** Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends.
 
 **Available through:** REST `/tools/query_ontology`, MCP, Demo Agent.
 
@@ -64,6 +64,183 @@ Read A-Box instances with the validated structured query DSL; date ranges use op
 **Successful result:** Rows, pagination information, optional digest, and optional attribution references.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `schema_drift`, `db_error`.
+
+**Examples**
+
+### Monthly revenue trend with date_bucket
+
+Use date_bucket objects in group_by for day/month/quarter/year trends.
+
+```json
+{
+  "query": {
+    "select": "Invoice",
+    "group_by": [
+      {
+        "date_bucket": {
+          "property": "invoice_date",
+          "grain": "month",
+          "alias": "invoice_month"
+        }
+      }
+    ],
+    "aggregate": [
+      {
+        "function": "sum",
+        "property": "total",
+        "alias": "revenue"
+      }
+    ],
+    "order_by": [
+      {
+        "property": "invoice_month",
+        "direction": "asc"
+      }
+    ]
+  },
+  "digest": false,
+  "include_refs": true
+}
+```
+
+### Aggregate groups filtered by having
+
+having keys must be aggregate aliases; raw field filters belong in where.
+
+```json
+{
+  "query": {
+    "select": "Invoice",
+    "group_by": [
+      "customer.country"
+    ],
+    "aggregate": [
+      {
+        "function": "sum",
+        "property": "total",
+        "alias": "revenue"
+      }
+    ],
+    "having": {
+      "revenue": {
+        "$gt": 200
+      }
+    },
+    "order_by": [
+      {
+        "property": "revenue",
+        "direction": "desc"
+      }
+    ]
+  },
+  "include_refs": true
+}
+```
+
+### Relationship existence and emptiness
+
+$exists/$empty apply to relationship links such as invoice_lines.
+
+```json
+{
+  "query": {
+    "select": "Track",
+    "where": {
+      "invoice_lines": {
+        "$exists": true
+      }
+    },
+    "aggregate": [
+      {
+        "function": "count",
+        "alias": "tracks_with_sales"
+      }
+    ]
+  }
+}
+```
+
+Alternatives:
+
+```json
+{
+  "query": {
+    "select": "Track",
+    "where": {
+      "invoice_lines": {
+        "$empty": true
+      }
+    },
+    "aggregate": [
+      {
+        "function": "count",
+        "alias": "tracks_without_sales"
+      }
+    ]
+  }
+}
+```
+
+### Median aggregate
+
+median requires a numeric property.
+
+```json
+{
+  "query": {
+    "select": "Invoice",
+    "aggregate": [
+      {
+        "function": "median",
+        "property": "total",
+        "alias": "median_total"
+      }
+    ]
+  }
+}
+```
+
+### Top N items per group
+
+top_n requires group_by + aggregate; partition_by must be a group key and order_by must use a group key or aggregate alias.
+
+```json
+{
+  "query": {
+    "select": "InvoiceLine",
+    "group_by": [
+      "track.genre.name",
+      "track.name"
+    ],
+    "aggregate": [
+      {
+        "function": "sum",
+        "property": "quantity",
+        "alias": "sold"
+      }
+    ],
+    "top_n": {
+      "partition_by": [
+        "track.genre.name"
+      ],
+      "order_by": [
+        {
+          "property": "sold",
+          "direction": "desc"
+        }
+      ],
+      "per_group": 5
+    },
+    "order_by": [
+      {
+        "property": "track.genre.name",
+        "direction": "asc"
+      }
+    ]
+  }
+}
+```
+
 
 ## `invoke_action`
 
@@ -167,7 +344,7 @@ Return a small set of real instances for one object type.
 
 Compile an analytical intent into validated candidate query DSLs.
 
-**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; hints.path must be a list of concept names, while dotted strings are property paths. Use expand, column_stats, or sample for field details.
+**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; common top-N, count-by-dimension, and empty-relationship patterns can be inferred from intent. Use expand, column_stats, or sample for field details.
 
 **Available through:** REST `/tools/plan_query`, MCP, Demo Agent.
 
@@ -182,24 +359,46 @@ Compile an analytical intent into validated candidate query DSLs.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `db_error`.
 
-## `verify`
+**Examples**
 
-Re-run a query and check asserted claims against its result.
+### Ask the planner for top-N-per-group DSL
 
-**When to use:** Use immediately before reporting key quantities or factual claims derived from A-Box data.
+Use plan_query when you want Oda to validate or infer the final query DSL before execution.
 
-**Available through:** REST `/tools/verify`, MCP, Demo Agent.
+```json
+{
+  "intent": "top five tracks by units sold within each genre",
+  "hints": {
+    "concepts": [
+      "InvoiceLine"
+    ],
+    "group_by": [
+      "track.genre.name",
+      "track.name"
+    ],
+    "aggregate": [
+      {
+        "function": "sum",
+        "property": "quantity",
+        "alias": "sold"
+      }
+    ],
+    "top_n": {
+      "partition_by": [
+        "track.genre.name"
+      ],
+      "order_by": [
+        {
+          "property": "sold",
+          "direction": "desc"
+        }
+      ],
+      "per_group": 5
+    }
+  }
+}
+```
 
-**Inputs**
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `query` | `Query` | yes |  |
-| `claims` | `array` | yes |  |
-
-**Successful result:** Claim-by-claim verification against a freshly executed query result.
-
-**Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `db_error`.
 
 ## `property_lookup`
 

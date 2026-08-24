@@ -2,12 +2,38 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Optional
 
-from ..abox.query.dsl import AggregateSpec, Query
+from ..abox.query.dsl import AggregateSpec, Query, group_by_key
 from ..abox.query.rewrite import resolve_path
 from ..tbox.model import TBox
 from .plan import PlanHints
+
+
+_NUMERIC_TYPES = {"int", "float", "decimal"}
+_TOP_WORDS = {
+    "best",
+    "biggest",
+    "highest",
+    "largest",
+    "most",
+    "rank",
+    "ranking",
+    "top",
+}
+_COUNT_WORDS = {"count", "counts", "how", "many", "number"}
+_ANTI_WORDS = {"empty", "missing", "never", "no", "none", "without", "zero"}
+_SOLD_WORDS = {"bought", "buy", "purchase", "purchased", "sales", "sell", "sold", "unit", "units"}
+_REVENUE_WORDS = {"amount", "revenue", "sales", "spend", "spent", "total"}
+
+
+def _tokens(text: str) -> set[str]:
+    return {
+        token
+        for token in re.split(r"[^a-z0-9]+", text.lower().replace("_", " "))
+        if token
+    }
 
 
 class QueryPlanner:
@@ -51,19 +77,45 @@ class QueryPlanner:
         else:
             path = [select]
 
+        template = self._template_from_intent(intent, select, parsed)
+        if template is not None:
+            candidates: list[dict] = []
+            self._append_candidate(candidates, template)
+            if candidates:
+                confidence = 0.75
+                rationale = f"template intent; concepts={concepts}; path={path}"
+                self._emit("plan_query", intent=intent, candidates=len(candidates))
+                for candidate in candidates:
+                    candidate["confidence"] = confidence
+                    candidate["rationale"] = rationale
+                return {"candidates": candidates}
+
         aliases = {aggregate.effective_alias for aggregate in parsed.aggregate}
-        paths_to_check = list(parsed.group_by) + [
+        group_keys = {group_by_key(item) for item in parsed.group_by}
+        paths_to_check = [
+            item for item in parsed.group_by if isinstance(item, str)
+        ] + [
+            item.date_bucket.property for item in parsed.group_by if not isinstance(item, str)
+        ] + [
             aggregate.property_ for aggregate in parsed.aggregate if aggregate.property_ is not None
         ] + list(parsed.filter.keys())
         if parsed.top_n is not None:
             paths_to_check += parsed.top_n.partition_by
         invalid = [path_ref for path_ref in paths_to_check if not self._resolves(select, path_ref)]
         for order in parsed.order_by:
-            if order.property not in aliases and not self._resolves(select, order.property):
+            if (
+                order.property not in aliases
+                and order.property not in group_keys
+                and not self._resolves(select, order.property)
+            ):
                 invalid.append(order.property)
         if parsed.top_n is not None:
             for order in parsed.top_n.order_by:
-                if order.property not in aliases and not self._resolves(select, order.property):
+                if (
+                    order.property not in aliases
+                    and order.property not in group_keys
+                    and not self._resolves(select, order.property)
+                ):
                     invalid.append(order.property)
         if invalid:
             return {"cannot_plan": {"reason": f"unresolvable property path(s): {sorted(invalid)}", "suggestion": "use property_values or expand to find valid property paths"}}
@@ -122,7 +174,13 @@ class QueryPlanner:
                 return result
             dsl = result["candidates"][0]["dsl"]
             bindings = list(raw.get("bindings") or [])
-            output_paths = set(dsl.get("group_by") or []) | {item.get("alias") or f"{item['function']}_{item.get('property', '').replace('.', '_')}" for item in dsl.get("aggregate") or []}
+            output_paths = {
+                _dsl_group_key(item) for item in dsl.get("group_by") or []
+            } | {
+                item.get("alias")
+                or f"{item['function']}_{item.get('property', '').replace('.', '_')}"
+                for item in dsl.get("aggregate") or []
+            }
             for binding in bindings:
                 source_step, source_path, target_filter = binding.get("from_step"), binding.get("from_path"), binding.get("to_filter")
                 if source_step not in dependencies or source_path not in outputs.get(source_step, set()):
@@ -141,67 +199,238 @@ class QueryPlanner:
             return False
         return True
 
+    def _template_from_intent(self, intent: str, select: str, parsed: PlanHints) -> Optional[dict]:
+        if parsed.group_by or parsed.aggregate or parsed.filter or parsed.order_by or parsed.top_n:
+            return None
+        intent_tokens = _tokens(intent)
+        if intent_tokens & _ANTI_WORDS:
+            candidate = self._anti_join_template(intent_tokens, select, parsed.limit)
+            if candidate is not None:
+                return candidate
+        if intent_tokens & _TOP_WORDS:
+            candidate = self._top_n_aggregate_template(intent_tokens, select, parsed.limit)
+            if candidate is not None:
+                return candidate
+        if intent_tokens & _COUNT_WORDS and ({"by", "each", "per", "different"} & intent_tokens):
+            candidate = self._count_by_dimension_template(intent_tokens, select, parsed.limit)
+            if candidate is not None:
+                return candidate
+        return None
+
+    def _top_n_aggregate_template(
+        self, intent_tokens: set[str], select: str, limit: int
+    ) -> Optional[dict]:
+        measure = self._best_measure_path(intent_tokens, select)
+        dimension = self._best_dimension_path(intent_tokens, select)
+        if measure is None or dimension is None:
+            return None
+        alias = self._measure_alias(measure["path"], intent_tokens)
+        return {
+            "select": select,
+            "group_by": [dimension["path"]],
+            "aggregate": [
+                {"function": "sum", "property": measure["path"], "alias": alias}
+            ],
+            "order_by": [{"property": alias, "direction": "desc"}],
+            "limit": min(limit, 20),
+        }
+
+    def _count_by_dimension_template(
+        self, intent_tokens: set[str], select: str, limit: int
+    ) -> Optional[dict]:
+        dimension = self._best_dimension_path(intent_tokens, select)
+        if dimension is None:
+            return None
+        return {
+            "select": select,
+            "group_by": [dimension["path"]],
+            "aggregate": [{"function": "count", "alias": "count"}],
+            "order_by": [{"property": "count", "direction": "desc"}],
+            "limit": min(limit, 100),
+        }
+
+    def _anti_join_template(self, intent_tokens: set[str], select: str, limit: int) -> Optional[dict]:
+        link_path = self._best_relationship_path(intent_tokens, select)
+        if link_path is None:
+            return None
+        dsl: dict[str, Any] = {
+            "select": select,
+            "where": {link_path: {"$empty": True}},
+            "limit": min(limit, 100),
+        }
+        if intent_tokens & _COUNT_WORDS:
+            dsl["aggregate"] = [{"function": "count", "alias": "count"}]
+        return dsl
+
+    def _best_measure_path(self, intent_tokens: set[str], select: str) -> Optional[dict]:
+        candidates = [
+            item for item in self._reachable_properties(select)
+            if item["type"] in _NUMERIC_TYPES
+        ]
+        if not candidates:
+            return None
+
+        def score(item: dict) -> tuple[int, int]:
+            tokens = item["tokens"]
+            value = len(tokens & intent_tokens)
+            if intent_tokens & _SOLD_WORDS and "quantity" in tokens:
+                value += 8
+            if intent_tokens & _REVENUE_WORDS and tokens & {"amount", "revenue", "spend", "total"}:
+                value += 8
+            if item["path"].count(".") == 0:
+                value += 1
+            return value, -item["path"].count(".")
+
+        best = max(candidates, key=score)
+        return best if score(best)[0] > 0 else None
+
+    def _best_dimension_path(self, intent_tokens: set[str], select: str) -> Optional[dict]:
+        candidates = [
+            item for item in self._reachable_properties(select)
+            if item["type"] in {"string", "enum", "date", "datetime"}
+        ]
+        if not candidates:
+            return None
+        display_names = {"city", "country", "full_name", "name", "state", "title"}
+
+        def score(item: dict) -> tuple[int, int, int]:
+            tokens = item["tokens"]
+            value = len(tokens & intent_tokens) * 4
+            if item["leaf"] in display_names:
+                value += 2
+            if tokens & {"id", "address", "email", "fax", "phone", "postal"}:
+                value -= 3
+            return value - (item["path"].count(".") * 3), -item["path"].count("."), len(item["path"])
+
+        best = max(candidates, key=score)
+        return best if score(best)[0] > 0 else None
+
+    def _best_relationship_path(self, intent_tokens: set[str], select: str) -> Optional[str]:
+        candidates = self._reachable_relationships(select)
+        if not candidates:
+            return None
+
+        def score(item: dict) -> tuple[int, int]:
+            tokens = item["tokens"]
+            value = len(tokens & intent_tokens) * 4
+            if intent_tokens & _SOLD_WORDS and tokens & {"invoice", "line", "lines", "purchase", "sale", "sell", "selling"}:
+                value += 5
+            if "direct" in intent_tokens and "direct" in tokens:
+                value += 4
+            return value - (item["path"].count(".") * 3), -item["path"].count(".")
+
+        best = max(candidates, key=score)
+        return best["path"] if score(best)[0] > 0 else None
+
+    def _reachable_properties(self, select: str, max_depth: int = 3) -> list[dict]:
+        results: list[dict] = []
+
+        def walk(
+            concept: str,
+            prefix: list[str],
+            depth: int,
+            seen: set[tuple[str, tuple[str, ...]]],
+            concept_stack: set[str],
+        ) -> None:
+            ot = self._tbox.object_types[concept]
+            for prop_name, prop in ot.properties.items():
+                path_parts = [*prefix, prop_name]
+                results.append(
+                    {
+                        "path": ".".join(path_parts),
+                        "leaf": prop_name,
+                        "type": prop.type,
+                        "tokens": _tokens(" ".join([
+                            *path_parts,
+                            prop.description,
+                            " ".join(prop.aliases),
+                        ])),
+                    }
+                )
+            if depth >= max_depth:
+                return
+            for link_name, link in ot.links.items():
+                key = (link.target, tuple([*prefix, link_name]))
+                if key in seen or link.target not in self._tbox.object_types:
+                    continue
+                if link.target in concept_stack:
+                    continue
+                walk(link.target, [*prefix, link_name], depth + 1, seen | {key}, concept_stack | {link.target})
+
+        walk(select, [], 0, set(), {select})
+        return results
+
+    def _reachable_relationships(self, select: str, max_depth: int = 2) -> list[dict]:
+        results: list[dict] = []
+
+        def walk(
+            concept: str,
+            prefix: list[str],
+            depth: int,
+            seen: set[tuple[str, tuple[str, ...]]],
+            concept_stack: set[str],
+        ) -> None:
+            ot = self._tbox.object_types[concept]
+            for link_name, link in ot.links.items():
+                path_parts = [*prefix, link_name]
+                target_tokens = _tokens(link.target)
+                results.append(
+                    {
+                        "path": ".".join(path_parts),
+                        "tokens": _tokens(" ".join([
+                            *path_parts,
+                            link.target,
+                            link.description,
+                            " ".join(link.aliases),
+                        ])) | target_tokens,
+                    }
+                )
+                key = (link.target, tuple(path_parts))
+                if depth < max_depth and key not in seen and link.target in self._tbox.object_types:
+                    if link.target in concept_stack:
+                        continue
+                    walk(link.target, path_parts, depth + 1, seen | {key}, concept_stack | {link.target})
+
+        walk(select, [], 0, set(), {select})
+        return results
+
+    def _measure_alias(self, path: str, intent_tokens: set[str]) -> str:
+        leaf = path.rsplit(".", 1)[-1]
+        if leaf == "quantity" and intent_tokens & _SOLD_WORDS:
+            return "sold"
+        if leaf in {"amount", "total"} and intent_tokens & _REVENUE_WORDS:
+            return "revenue"
+        return f"sum_{path.replace('.', '_')}"
+
     def _append_candidate(self, candidates: list[dict], dsl: dict) -> None:
         try:
-            candidate = Query.model_validate(dsl).model_dump(exclude_none=True)
+            candidate = _compact_query_dsl(
+                Query.model_validate(dsl).model_dump(by_alias=True, exclude_none=True)
+            )
         except Exception:
             return
         if not candidates or candidate != candidates[0]["dsl"]:
             candidates.append({"dsl": candidate, "rationale": "", "confidence": 0.0})
 
 
-def verify_claims(
-    query_fn: Callable[..., dict], query: dict, claims: list[dict], emit: Callable[..., None]
-) -> dict:
-    """Re-run a query and independently evaluate the supplied assertions."""
-    from .verify import Claim, compare
+def _dsl_group_key(item: Any) -> str:
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict) and "date_bucket" in item:
+        return item["date_bucket"]["alias"]
+    return group_by_key(item)
 
-    parsed_claims = [Claim.model_validate(claim) for claim in claims]
-    items = query_fn(query, digest=False)["items"]
-    results: list[dict] = []
-    for claim in parsed_claims:
-        target = _match_item(items, claim.where)
-        if target is None:
-            results.append(
-                {
-                    "path": claim.path,
-                    "verdict": "unverifiable",
-                    "claimed": claim.value,
-                    "actual": None,
-                    "reason": "no unambiguous matching row",
-                }
-            )
+
+def _compact_query_dsl(dsl: dict[str, Any]) -> dict[str, Any]:
+    compact: dict[str, Any] = {}
+    for key, value in dsl.items():
+        if value in ({}, []):
             continue
-        if claim.path not in target:
-            results.append(
-                {
-                    "path": claim.path,
-                    "verdict": "unverifiable",
-                    "claimed": claim.value,
-                    "actual": None,
-                    "reason": f"path {claim.path!r} not in result",
-                }
-            )
+        if key == "aggregate":
+            compact[key] = [
+                {k: v for k, v in item.items() if not (k == "distinct" and v is False)}
+                for item in value
+            ]
             continue
-        actual = target[claim.path]
-        verdict, diff = compare(actual, claim.op, claim.value, claim.tolerance)
-        result = {
-            "path": claim.path,
-            "verdict": verdict,
-            "claimed": claim.value,
-            "actual": actual,
-            "reason": f"{claim.op} {claim.value!r}",
-        }
-        if diff is not None:
-            result["diff"] = diff
-        results.append(result)
-    all_true = all(result["verdict"] == "true" for result in results)
-    emit("verify", claims=len(results), all_true=all_true)
-    return {"claims": results, "all_true": all_true}
-
-
-def _match_item(items: list[dict], where: Optional[dict]) -> Optional[dict]:
-    if where is None:
-        return items[0] if len(items) == 1 else None
-    matches = [item for item in items if all(item.get(key) == value for key, value in where.items())]
-    return matches[0] if len(matches) == 1 else None
+        compact[key] = value
+    return compact

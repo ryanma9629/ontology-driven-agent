@@ -1,6 +1,6 @@
-"""MCP transport: the same five tools over the Model Context Protocol.
+"""MCP transport: ontology service tools over the Model Context Protocol.
 
-Exposes one MCP server (FastMCP) with the five tools; the SPEC §8
+Exposes one MCP server (FastMCP); the SPEC §8
 envelope is the tool result so agents can read errors as data.
 """
 
@@ -66,7 +66,13 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
     ) -> dict:
         """Fetch A-Box instances with a structured JSON query (optional digest
         and answer-level attribution refs). In aggregate queries, use where for
-        raw field filters and having only for aggregate aliases."""
+        raw field filters and having only for aggregate aliases. DSL examples:
+        group_by [{"date_bucket": {"property": "invoice_date", "grain": "month",
+        "alias": "invoice_month"}}] for trends; where {"invoice_lines":
+        {"$exists": true}} or {"$empty": true} for relationship presence;
+        aggregate [{"function": "median", "property": "total"}] for medians;
+        top_n with partition_by group keys and order_by aggregate aliases for
+        top-N-per-group."""
         return invoke_tool(
             "query_ontology",
             lambda: service.query(query, cursor=cursor, digest=digest, include_refs=include_refs),
@@ -130,14 +136,10 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         Hints support concepts, path, group_by, aggregate, filter, top_n,
         order_by, limit, and workflow; hints.path must be a list of concept
         names, while dotted strings are property paths. Use expand,
-        column_stats, or sample for field details."""
+        column_stats, or sample for field details. Example top_n hint:
+        {"partition_by": ["track.genre.name"], "order_by": [{"property": "sold",
+        "direction": "desc"}], "per_group": 5}."""
         return invoke_tool("plan_query", lambda: service.plan_query(intent, hints))
-
-    @mcp.tool()
-    @guard
-    def verify(query: dict, claims: list) -> dict:
-        """Re-run a query and check asserted claims against the result."""
-        return invoke_tool("verify", lambda: service.verify(query, claims))
 
     @mcp.tool()
     @guard

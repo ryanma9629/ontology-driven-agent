@@ -98,6 +98,8 @@ def test_invalid_request_body_envelope(client) -> None:
     body = _post(client, "/tools/recall_ontology", {"query": 123}).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "validation_error"
+    assert "Retry recall_ontology" in body["error"]["hint"]
+    assert "query" in body["error"]["hint"]
 
 
 def test_schema_drift_mapped_from_missing_table(tmp_path, engine) -> None:

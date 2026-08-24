@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from ..application.service import OdaService
 from ..runtime.config import DEFAULT_CONFIG
-from ..errors import OdaError
+from ..errors import OdaError, repair_hint
 from .chat import ChatClient
 from .prompts import TOOL_SPECS, WIND_DOWN_PROMPT
 
@@ -26,11 +26,12 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         elif name == "expand":
             data = service.expand(arguments["concept"])
         elif name == "query_ontology":
+            query, include_refs = _normalize_query_arguments(arguments)
             data = service.query(
-                arguments["query"],
+                query,
                 arguments.get("cursor"),
                 arguments.get("digest", True),
-                arguments.get("include_refs", False),
+                include_refs,
             )
         elif name == "invoke_action":
             data = service.invoke_action(
@@ -64,21 +65,33 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             data = service.sample(arguments["concept"], arguments.get("limit", 5))
         elif name == "plan_query":
             data = service.plan_query(arguments["intent"], arguments.get("hints"))
-        elif name == "verify":
-            data = service.verify(arguments["query"], arguments["claims"])
         else:
+            hint = repair_hint(name, "unknown_concept", f"unknown tool {name!r}")
             return {
                 "ok": False,
                 "error": {
                     "code": "unknown_concept",
                     "message": f"unknown tool {name!r}",
+                    "hint": hint,
                 },
             }
         return {"ok": True, "data": data}
     except OdaError as exc:
+        hint = exc.hint or repair_hint(name, exc.code, exc.message)
         return {
             "ok": False,
-            "error": {"code": exc.code, "message": exc.message, "hint": exc.hint},
+            "error": {"code": exc.code, "message": exc.message, "hint": hint},
+        }
+    except KeyError as exc:
+        field = str(exc.args[0]) if exc.args else "unknown"
+        message = f"missing required argument {field!r}"
+        return {
+            "ok": False,
+            "error": {
+                "code": "validation_error",
+                "message": message,
+                "hint": repair_hint(name, "validation_error", message),
+            },
         }
     except ValidationError as exc:
         details = [
@@ -101,35 +114,25 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         }
 
 
+def _normalize_query_arguments(arguments: dict) -> tuple[dict, bool]:
+    """Accept common agent placement mistakes without changing the DSL contract.
+
+    The public query_ontology tool expects include_refs as a top-level tool
+    argument. LLMs frequently place it inside the Query DSL object instead. Lift
+    it out before Pydantic validates Query(extra="forbid").
+    """
+    query = arguments["query"]
+    include_refs = arguments.get("include_refs", False)
+    if isinstance(query, dict) and "include_refs" in query:
+        query = dict(query)
+        misplaced = query.pop("include_refs")
+        if "include_refs" not in arguments:
+            include_refs = misplaced
+    return query, bool(include_refs)
+
+
 def _validation_hint(name: str, details: list[str]) -> Optional[str]:
-    message = "; ".join(details)
-    if name == "verify":
-        return (
-            "verify accepts one single query DSL and claim list. Do not pass "
-            "a plan_query workflow object; verify individual workflow step "
-            "DSLs, or explain derived calculations from workflow execution "
-            "evidence."
-        )
-    if name == "plan_query" and "Extra inputs are not permitted" in message:
-        return (
-            "plan_query hints support only concepts, path, group_by, aggregate, "
-            "filter, top_n, order_by, limit, and workflow. For field details, "
-            "use expand, column_stats, or sample instead of inventing hint fields."
-        )
-    if name == "plan_query" and "path:" in message and "valid list" in message:
-        return (
-            "hints.path must be a list of concept names, for example "
-            "[\"Customer\", \"Invoice\", \"InvoiceLine\", \"Track\", \"Genre\"]. "
-            "Do not pass a string such as 'Customer -> Invoice'; dotted strings "
-            "are property paths for group_by, filter, aggregate.property, or order_by."
-        )
-    if name == "query_ontology" and "having key" in message and "aggregate alias" in message:
-        return (
-            "In aggregate queries, having keys must be aggregate aliases. "
-            "Use where for raw field filters, or give the aggregate an alias "
-            "and reference that alias from having."
-        )
-    return None
+    return repair_hint(name, "validation_error", "; ".join(details))
 
 
 def _run_traced_tool(
@@ -167,14 +170,17 @@ def _run_traced_tool(
             outcome = enriched
 
     if trace is not None:
+        payload = {
+            "call_id": call_id,
+            "name": name,
+            "result": outcome,
+            "service_events": service_events,
+        }
+        if not outcome.get("ok"):
+            payload["failure_status"] = "pending"
         trace(
             "tool_finished",
-            {
-                "call_id": call_id,
-                "name": name,
-                "result": outcome,
-                "service_events": service_events,
-            },
+            payload,
         )
     return outcome
 
@@ -284,6 +290,25 @@ def _complete_turn(
     """Run the tool loop over *messages* until the model answers directly."""
     if max_parallel_tools is None:
         max_parallel_tools = DEFAULT_CONFIG.agent.max_parallel_tools
+    failed_tools: list[dict[str, Any]] = []
+
+    def finish_with_outcome(kind: str) -> None:
+        if trace is None or not failed_tools:
+            return
+        status = "recovered" if kind in {"answer", "clarify", "wound_down"} else "fatal"
+        trace(
+            "trace_status",
+            {
+                "outcome": kind,
+                "tools": [
+                    {
+                        **tool,
+                        "status": status,
+                    }
+                    for tool in failed_tools
+                ],
+            },
+        )
 
     for turn in range(max_turns):
         if trace is not None:
@@ -306,15 +331,18 @@ def _complete_turn(
         except OdaError as exc:
             if outcome is not None:
                 outcome["kind"] = "chat_error"
+            finish_with_outcome("chat_error")
             return f"[chat error] {exc.message}"
         if not result.tool_calls:
             content = (result.content or "").strip()
             if content.startswith("[clarify]"):
                 if outcome is not None:
                     outcome["kind"] = "clarify"
+                finish_with_outcome("clarify")
                 return content[len("[clarify]"):].strip()
             if outcome is not None:
                 outcome["kind"] = "answer"
+            finish_with_outcome("answer")
             return result.content or ""
         if trace is not None:
             trace(
@@ -384,6 +412,16 @@ def _complete_turn(
         outcomes.sort(key=lambda item: order[item[0]])
 
         for call_id, name, arguments, tool_outcome in outcomes:
+            if not tool_outcome.get("ok"):
+                failed_tools.append(
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "error_code": (tool_outcome.get("error") or {}).get(
+                            "code", "failed"
+                        ),
+                    }
+                )
             if attempts is not None:
                 attempts.append(
                     {
@@ -411,10 +449,13 @@ def _complete_turn(
             except OdaError as exc:
                 if outcome is not None:
                     outcome["kind"] = "chat_error"
+                finish_with_outcome("chat_error")
                 return f"[chat error] {exc.message}"
             if outcome is not None:
                 outcome["kind"] = "wound_down"
+            finish_with_outcome("wound_down")
             return final.content or "[no answer produced]"
     if outcome is not None:
         outcome["kind"] = "exhausted"
+    finish_with_outcome("exhausted")
     return "max turns reached without a final answer"

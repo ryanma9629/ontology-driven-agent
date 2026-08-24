@@ -15,7 +15,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from ...errors import OdaError
+from ...errors import OdaError, repair_hint
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +95,8 @@ def guard(fn: Callable, metrics: Any = None) -> Callable:
                 span.set_attribute("code", exc.code)
                 span.set_attribute("oda.ok", False)
                 span.set_attribute("oda.error_code", exc.code)
-                return err(exc.code, exc.message, exc.hint, exc.details)
+                hint = exc.hint or repair_hint(tool, exc.code, exc.message)
+                return err(exc.code, exc.message, hint, exc.details)
             except ValidationError as exc:
                 metrics.inc("oda_tool_calls_total", tool=tool, ok="false")
                 metrics.inc("oda_errors_total", tool=tool, code="validation_error")
@@ -107,7 +108,12 @@ def guard(fn: Callable, metrics: Any = None) -> Callable:
                     f"{'.'.join(str(p) for p in e['loc']) or '<root>'}: {e['msg']}"
                     for e in exc.errors()
                 ]
-                return err("validation_error", "; ".join(details))
+                message = "; ".join(details)
+                return err(
+                    "validation_error",
+                    message,
+                    repair_hint(tool, "validation_error", message),
+                )
             except SQLAlchemyError as exc:
                 logger.exception("database error during tool call")
                 metrics.inc("oda_tool_calls_total", tool=tool, ok="false")

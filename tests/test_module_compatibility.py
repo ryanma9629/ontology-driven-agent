@@ -58,7 +58,6 @@ def test_canonical_abox_context_modules_are_importable() -> None:
     from oda.context.planning import QueryPlanner
     from oda.context.recall import RecallIndex
     from oda.context.relate import relate_paths
-    from oda.context.verify import compare
 
     assert callable(ensure_tables)
     assert ActionOperations.__module__ == "oda.abox.actions.operations"
@@ -67,7 +66,6 @@ def test_canonical_abox_context_modules_are_importable() -> None:
     assert QueryPlanner.__module__ == "oda.context.planning"
     assert RecallIndex.__module__ == "oda.context.recall.index"
     assert relate_paths.__module__ == "oda.context.relate"
-    assert compare.__module__ == "oda.context.verify"
 
 
 def test_canonical_support_modules_are_importable() -> None:
@@ -112,5 +110,6 @@ def test_legacy_facade_modules_are_removed() -> None:
         "oda.feedback",
         "oda.self_check",
         "oda.snapshots",
+        "oda.context.verify",
     ):
         assert _missing(module), f"{module} should not remain as a legacy facade"

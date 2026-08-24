@@ -8,6 +8,7 @@ from typing import Callable, Optional
 from ..application.service import OdaService
 from ..runtime.config import DEFAULT_CONFIG, AgentConfig
 from .chat import ChatClient
+from .objectives import subgoal_guidance
 from .prompts import SYSTEM_PROMPT
 from .tool_runner import _complete_turn
 
@@ -101,6 +102,9 @@ class DemoAgent:
             {"role": "system", "content": self._system_prompt},
             {"role": "user", "content": question},
         ]
+        guidance = subgoal_guidance(question)
+        if guidance is not None:
+            messages.append({"role": "system", "content": guidance})
         outcome: dict = {}
         attempts: list[dict] = []
         answer = _complete_turn(
@@ -157,6 +161,11 @@ class Conversation:
 
     def ask(self, question: str) -> str:
         self._messages.append({"role": "user", "content": question})
+        guidance_index: int | None = None
+        guidance = subgoal_guidance(question)
+        if guidance is not None:
+            guidance_index = len(self._messages)
+            self._messages.append({"role": "system", "content": guidance})
         outcome: dict = {}
         attempts: list[dict] = []
         answer = _complete_turn(
@@ -179,6 +188,8 @@ class Conversation:
             )
         else:
             self._messages.append({"role": "assistant", "content": answer})
+        if guidance_index is not None:
+            del self._messages[guidance_index]
         self.last_outcome = kind
         self.last_attempts = attempts
         self.last_checks = DemoAgent._self_check(answer, self._messages)

@@ -17,7 +17,7 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
     assert names == [
         "recall_ontology", "expand", "query_ontology", "invoke_action",
         "ontology_domains", "relate", "property_values", "sample",
-        "plan_query", "verify", "property_lookup", "list_concepts", "column_stats",
+        "plan_query", "property_lookup", "list_concepts", "column_stats",
     ]
     for contract in TOOL_CONTRACTS:
         assert contract.rest_path == f"/tools/{contract.name}"
@@ -52,6 +52,46 @@ def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
         contract.name for contract in TOOL_CONTRACTS
     ]
     assert "postgresql" not in encoded.lower()
+
+
+def test_query_contract_contains_agent_facing_dsl_examples() -> None:
+    from oda.transport.rest.contracts import render_tool_contracts_json, render_tools_markdown
+
+    markdown = render_tools_markdown()
+    payload = json.loads(render_tool_contracts_json())
+    tools = {item["name"]: item for item in payload["tools"]}
+
+    query_examples = tools["query_ontology"]["examples"]
+    plan_examples = tools["plan_query"]["examples"]
+    assert len(query_examples) >= 4
+    assert len(plan_examples) >= 1
+
+    encoded_examples = json.dumps(query_examples + plan_examples, ensure_ascii=False)
+    for snippet in (
+        "date_bucket",
+        "$exists",
+        "$empty",
+        "having",
+        "median",
+        "top_n",
+    ):
+        assert snippet in encoded_examples
+        assert snippet in markdown
+
+
+def test_demo_tool_descriptions_include_dsl_examples_for_the_model() -> None:
+    from oda.transport.rest.contracts import demo_tool_specs
+
+    descriptions = {
+        item["function"]["name"]: item["function"]["description"]
+        for item in demo_tool_specs()
+    }
+    query_description = descriptions["query_ontology"]
+    plan_description = descriptions["plan_query"]
+
+    for snippet in ("date_bucket", "$exists", "$empty", "having", "median"):
+        assert snippet in query_description
+    assert "top_n" in plan_description
 
 
 def test_demo_tool_specs_are_derived_from_every_demo_contract() -> None:

@@ -55,3 +55,42 @@ def test_trace_printer_reports_structured_tool_failures() -> None:
         },
     )
     assert "validation_error" in out.getvalue()
+    assert "pending" in out.getvalue()
+
+
+def test_trace_printer_reports_recovered_and_fatal_failures() -> None:
+    out = io.StringIO()
+    trace = TracePrinter(stream=out)
+
+    trace(
+        "trace_status",
+        {
+            "outcome": "answer",
+            "tools": [
+                {
+                    "call_id": "call-8",
+                    "name": "query_ontology",
+                    "status": "recovered",
+                    "error_code": "unknown_concept",
+                }
+            ],
+        },
+    )
+    trace(
+        "trace_status",
+        {
+            "outcome": "chat_error",
+            "tools": [
+                {
+                    "call_id": "call-9",
+                    "name": "sample",
+                    "status": "fatal",
+                    "error_code": "validation_error",
+                }
+            ],
+        },
+    )
+
+    text = out.getvalue()
+    assert "recovered query_ontology [call-8]" in text
+    assert "fatal sample [call-9]" in text

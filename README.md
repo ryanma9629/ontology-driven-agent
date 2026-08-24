@@ -2,8 +2,8 @@
 
 Oda is an ontology service layer for agents. It lets an agent discover the
 business concepts in a T-Box, retrieve grounded A-Box evidence from PostgreSQL,
-plan analytical queries, verify claims, and invoke permissioned actions through
-a stable tool contract.
+plan analytical queries, and invoke permissioned actions through a stable tool
+contract.
 
 The main product form is an MCP / REST backend. The Web and CLI demo agent are
 reference front-ends for testing the service locally.
@@ -42,6 +42,15 @@ uv run oda demo --cli \
   -v
 ```
 
+To batch-run objective demo questions and collect tool-failure traces:
+
+```bash
+uv run oda demo trace examples/chinook/demo_questions.yaml \
+  --tbox examples/chinook/tbox.yaml \
+  --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook" \
+  --jsonl runs/chinook-demo-trace.jsonl
+```
+
 Detailed Chinook setup: [examples/chinook/README.md](examples/chinook/README.md).
 
 ## Mount Oda as an MCP server
@@ -64,7 +73,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks T-Box/A-Box/pgvector
-readiness, lists the 13 tools, and runs one `recall_ontology` call.
+readiness, lists the 12 tools, and runs one `recall_ontology` call.
 
 ## Run the service
 
@@ -98,13 +107,13 @@ uv run oda mcp \
 
 ## What agents get
 
-Oda exposes 13 ontology tools:
+Oda exposes 12 ontology tools:
 
 | Area | Tools |
 |---|---|
 | Discover | `recall_ontology`, `ontology_domains`, `list_concepts`, `property_lookup` |
 | Understand | `expand`, `relate`, `sample`, `column_stats`, `property_values` |
-| Analyze | `plan_query`, `query_ontology`, `verify` |
+| Analyze | `plan_query`, `query_ontology` |
 | Act | `invoke_action` |
 
 The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).

@@ -31,7 +31,18 @@ def test_all_operators_accepted() -> None:
     Query(
         select="Order",
         where={
-            "a": {"$eq": 1, "$ne": 2, "$gt": 3, "$lt": 4, "$gte": 5, "$lte": 6, "$in": [1, 2], "$contains": "x"}
+            "a": {
+                "$eq": 1,
+                "$ne": 2,
+                "$gt": 3,
+                "$lt": 4,
+                "$gte": 5,
+                "$lte": 6,
+                "$in": [1, 2],
+                "$contains": "x",
+                "$is_null": True,
+                "$not_null": False,
+            }
         },
     )
 
@@ -201,6 +212,20 @@ def test_having_without_aggregation_rejected() -> None:
 def test_group_by_entries_must_be_paths() -> None:
     with pytest.raises(ValidationError):
         Query(select="Order", group_by=["Status"])
+
+
+def test_date_bucket_group_by_parses() -> None:
+    q = Query(
+        select="Order",
+        group_by=[
+            {"date_bucket": {"property": "created_at", "grain": "month", "alias": "created_month"}}
+        ],
+        aggregate=[{"function": "sum", "property": "amount", "alias": "revenue"}],
+    )
+
+    assert q.group_by[0].date_bucket.property == "created_at"
+    assert q.group_by[0].date_bucket.grain == "month"
+    assert q.group_by[0].date_bucket.alias == "created_month"
 
 
 def test_order_by_can_be_dotted_path() -> None:

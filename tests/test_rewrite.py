@@ -306,6 +306,14 @@ def test_where_contains_is_ilike(tbox) -> None:
     assert "ILIKE" in sql(cq)
 
 
+def test_where_null_operators_compile_to_is_null(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"status": {"$is_null": True}}))
+    assert "orders.status IS NULL" in sql(cq)
+
+    cq = build_query(tbox, Query(select="Order", where={"status": {"$not_null": True}}))
+    assert "orders.status IS NOT NULL" in sql(cq)
+
+
 def test_where_link_path_joins_target(tbox) -> None:
     cq = build_query(tbox, Query(select="Order", where={"customer.name": "Acme"}))
     s = sql(cq)
@@ -453,6 +461,22 @@ def test_filtering_directly_on_link_rejected(tbox) -> None:
     assert exc.value.code == "validation_error"
 
 
+def test_relationship_empty_filter_compiles_to_not_exists(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"items": {"$empty": True}}))
+    s = sql(cq)
+    assert "WHERE NOT (EXISTS" in s
+    assert "FROM order_items" in s
+    assert "orders.id = order_items.order_id" in s
+
+
+def test_relationship_exists_filter_compiles_to_exists(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"tags": {"$exists": True}}))
+    s = sql(cq)
+    assert "WHERE EXISTS" in s
+    assert "FROM order_tags JOIN tags" in s
+    assert "orders.id = order_tags.order_id" in s
+
+
 def test_unknown_project_property(tbox) -> None:
     with pytest.raises(QueryError) as exc:
         build_query(tbox, Query(select="Order", project=["nope"]))
@@ -537,6 +561,31 @@ def test_aggregate_group_by_sum_with_order(tbox) -> None:
     assert "ORDER BY sum(orders.total) DESC" in s
     assert [c.path for c in cq.output_columns] == ["customer.tier", "sum_amount"]
     assert cq.flat is True
+
+
+def test_aggregate_date_bucket_group_by(tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Order",
+            group_by=[
+                {
+                    "date_bucket": {
+                        "property": "created_at",
+                        "grain": "month",
+                        "alias": "created_month",
+                    }
+                }
+            ],
+            aggregate=[{"function": "sum", "property": "amount", "alias": "revenue"}],
+            order_by=[{"property": "created_month"}],
+        ),
+    )
+    s = sql(cq)
+    assert "date_trunc('month', orders.created_at)" in s
+    assert "GROUP BY date_trunc('month', orders.created_at)" in s
+    assert "ORDER BY date_trunc('month', orders.created_at) ASC" in s
+    assert [c.path for c in cq.output_columns] == ["created_month", "revenue"]
 
 
 def test_aggregate_count_star_without_group_by(tbox) -> None:

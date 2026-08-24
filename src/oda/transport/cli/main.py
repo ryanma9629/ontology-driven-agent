@@ -697,6 +697,52 @@ def _run_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_demo_trace(args: argparse.Namespace) -> int:
+    """Batch-run demo questions and write objective tool-failure traces."""
+    from dotenv import load_dotenv
+
+    from ...agent import ChatClient
+    from ...agent.demo_trace import (
+        load_trace_questions,
+        run_demo_trace,
+        summarize_records,
+        write_jsonl,
+    )
+
+    load_dotenv()
+    _require_dsn(args, _DEMO_TRACE_PARSER)
+    if _require_chat(args):
+        return 1
+
+    chat_base, chat_key, chat_model, chat_timeout, max_turns, config = _chat_settings(args)
+    service = _make_service(args)
+    questions = load_trace_questions(args.questions)
+    records = run_demo_trace(
+        questions,
+        service,
+        ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
+        max_turns=max_turns,
+        agent_config=config.agent,
+    )
+    write_jsonl(args.jsonl, records)
+
+    summary = summarize_records(records)
+    print(f"✓ wrote {summary['questions']} trace record(s) to {args.jsonl}")
+    print(
+        f"tool calls: {summary['tool_calls']}  "
+        f"failed: {summary['failed_tool_calls']}  "
+        f"recovered: {summary['recovered_tool_calls']}  "
+        f"fatal: {summary['fatal_tool_calls']}"
+    )
+    if summary["top_failure_modes"]:
+        print("top failures:")
+        for item in summary["top_failure_modes"][:10]:
+            print(f"  - {item['tool']} {item['error_code']}: {item['count']}")
+    else:
+        print("top failures: none")
+    return 0
+
+
 def _print_checks(checks: list) -> None:
     """A plain-text self-check summary for the one-shot / line REPL paths."""
     if not checks:
@@ -1039,6 +1085,29 @@ Run `oda <command> --help` for command-specific options.""",
     )
     pdemo.add_argument("--host", default="127.0.0.1", help="web bind host (default 127.0.0.1)")
     pdemo.add_argument("--port", type=int, default=8002, help="web bind port (default 8002)")
+    pdemo_sub = pdemo.add_subparsers(dest="demo_command", title="Demo subcommands")
+    pdemo_trace = pdemo_sub.add_parser(
+        "trace",
+        help="batch-run demo questions and write tool-failure trace JSONL",
+        description=(
+            "Batch-run the reference demo agent against a YAML question file and "
+            "write one JSON object per question. This command records objective "
+            "tool-call failures and their recovered/fatal status; it does not judge "
+            "answer correctness."
+        ),
+        formatter_class=formatter,
+    )
+    pdemo_trace.add_argument(
+        "questions",
+        help="YAML file with questions: {questions: [{id?, question}, ...]}",
+    )
+    _add_service_args(pdemo_trace)
+    _add_chat_args(pdemo_trace)
+    pdemo_trace.add_argument(
+        "--jsonl",
+        required=True,
+        help="output JSONL path; one trace summary object per question",
+    )
 
     if argv and argv[0] == "demo" and any(
         option.startswith("-v") and option not in {"-v", "--verbose"}
@@ -1049,7 +1118,7 @@ Run `oda <command> --help` for command-specific options.""",
 
     # stash the parsers so the run handlers can call parser.error on bad args
     global _SERVE_PARSER, _MCP_PARSER, _INSPECT_DB_PARSER, _DRIFT_PARSER, _APPROVALS_PARSER, _INDEX_PARSER
-    global _SNAPSHOTS_PARSER, _EVAL_PARSER, _DEMO_PARSER
+    global _SNAPSHOTS_PARSER, _EVAL_PARSER, _DEMO_PARSER, _DEMO_TRACE_PARSER
     _SERVE_PARSER = ps
     _MCP_PARSER = pm
     _INSPECT_DB_PARSER = pidb
@@ -1059,6 +1128,7 @@ Run `oda <command> --help` for command-specific options.""",
     _SNAPSHOTS_PARSER = psn
     _EVAL_PARSER = pe
     _DEMO_PARSER = pdemo
+    _DEMO_TRACE_PARSER = pdemo_trace
 
     if args.command == "validate":
         return _run_validate(args.path, args.json, strict=args.strict)
@@ -1084,6 +1154,8 @@ Run `oda <command> --help` for command-specific options.""",
         if args.command == "eval-recall":
             return _run_eval_recall(args)
         if args.command == "demo":
+            if getattr(args, "demo_command", None) == "trace":
+                return _run_demo_trace(args)
             if args.demo_mode == "cli":
                 return _run_demo(args)
             return _run_web(args)
@@ -1102,3 +1174,4 @@ _INDEX_PARSER: Optional[argparse.ArgumentParser] = None
 _SNAPSHOTS_PARSER: Optional[argparse.ArgumentParser] = None
 _EVAL_PARSER: Optional[argparse.ArgumentParser] = None
 _DEMO_PARSER: Optional[argparse.ArgumentParser] = None
+_DEMO_TRACE_PARSER: Optional[argparse.ArgumentParser] = None

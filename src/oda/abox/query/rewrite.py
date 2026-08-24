@@ -27,14 +27,33 @@ from typing import Any
 import sqlalchemy as sa
 
 from ...tbox.model import ObjectType, TBox
-from .dsl import Query
+from .dsl import Query, group_by_key
 from .errors import QueryError
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _JSONPATH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*)$")
+_SQL_IDENT_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
 _NUMERIC_TYPES = {"int", "float", "decimal"}
+_SQL_KEYWORDS = {
+    "AND",
+    "AS",
+    "BETWEEN",
+    "CASE",
+    "ELSE",
+    "END",
+    "FALSE",
+    "IN",
+    "IS",
+    "LIKE",
+    "NOT",
+    "NULL",
+    "OR",
+    "THEN",
+    "TRUE",
+    "WHEN",
+}
 
 
 @dataclass(frozen=True)
@@ -281,8 +300,80 @@ class _Builder:
                 self.col(table, base), *[sa.literal(part) for part in rest.split(".")]
             )
         else:
-            col = sa.literal_column(source)
+            col = sa.literal_column(self._qualify_expression_source(source, ot, table))
         return col, prop.type
+
+    def _qualify_expression_source(self, source: str, ot: ObjectType, table: sa.FromClause) -> str:
+        """Qualify declared property expressions with the current table/alias.
+
+        T-Box expression sources are a small escape hatch for derived
+        properties, e.g. ``first_name || ' ' || last_name``. Once the query
+        joins another table with the same physical columns, bare identifiers
+        become ambiguous. This rewrites identifiers that are known columns of
+        the current Object Type while leaving string literals, SQL keywords,
+        already-qualified names, and function names unchanged.
+        """
+        source_columns = self._source_columns(ot)
+        if not source_columns:
+            return source
+
+        def qualify_part(part: str) -> str:
+            def replace(match: re.Match[str]) -> str:
+                token = match.group(0)
+                if token.upper() in _SQL_KEYWORDS:
+                    return token
+                start, end = match.span()
+                if start > 0 and part[start - 1] in {".", '"'}:
+                    return token
+                if end < len(part) and part[end] == ".":
+                    return token
+                cursor = end
+                while cursor < len(part) and part[cursor].isspace():
+                    cursor += 1
+                if cursor < len(part) and part[cursor] == "(":
+                    return token
+                column = source_columns.get(token)
+                if column is None:
+                    return token
+                return f"{table.name}.{column}"
+
+            return _SQL_IDENT_TOKEN_RE.sub(replace, part)
+
+        chunks: list[str] = []
+        start = 0
+        cursor = 0
+        while cursor < len(source):
+            if source[cursor] != "'":
+                cursor += 1
+                continue
+            chunks.append(qualify_part(source[start:cursor]))
+            literal_start = cursor
+            cursor += 1
+            while cursor < len(source):
+                if source[cursor] == "'":
+                    cursor += 1
+                    if cursor < len(source) and source[cursor] == "'":
+                        cursor += 1
+                        continue
+                    break
+                cursor += 1
+            chunks.append(source[literal_start:cursor])
+            start = cursor
+        chunks.append(qualify_part(source[start:]))
+        return "".join(chunks)
+
+    def _source_columns(self, ot: ObjectType) -> dict[str, str]:
+        """Map T-Box property names and simple physical sources to columns."""
+        columns: dict[str, str] = {}
+        for prop_name, prop in ot.properties.items():
+            prop_source = prop.source or prop_name
+            if _SIMPLE_IDENT_RE.match(prop_source):
+                columns[prop_name] = prop_source
+                columns[prop_source] = prop_source
+        for part in ot.key_parts:
+            if _SIMPLE_IDENT_RE.match(part):
+                columns.setdefault(part, part)
+        return columns
 
     def projection_expr(self, name: str, ot: ObjectType, table: sa.FromClause, ot_name: str) -> tuple[Any, str]:
         """Resolve a projected name: a declared property, or the key column."""
@@ -365,7 +456,16 @@ class _Builder:
             return col.in_([self._checked(item, ptype, path, "$in") for item in cond])
         parts: list[Any] = []
         for op, value in cond.items():
-            if op == "$in":
+            if op == "$is_null":
+                parts.append(col.is_(None) if value else col.is_not(None))
+            elif op == "$not_null":
+                parts.append(col.is_not(None) if value else col.is_(None))
+            elif op in {"$exists", "$empty"}:
+                raise QueryError(
+                    "validation_error",
+                    f"filter {path!r}: {op} can only be used on a relationship link",
+                )
+            elif op == "$in":
                 parts.append(col.in_([self._checked(item, ptype, path, op) for item in value]))
             elif op == "$contains":
                 if not isinstance(value, str):
@@ -411,8 +511,99 @@ class _Builder:
         )
 
     def filter_condition(self, path: str, cond: Any) -> Any:
+        relationship = self._relationship_condition(path, cond)
+        if relationship is not None:
+            return relationship
         col, ptype = self.resolve_path_expr(path)
         return self.value_condition(col, ptype, path, cond)
+
+    def _relationship_condition(self, path: str, cond: Any) -> Any | None:
+        if not isinstance(cond, dict):
+            return None
+        relationship_ops = {"$exists", "$empty"} & set(cond)
+        if not relationship_ops:
+            return None
+        if len(cond) != 1:
+            raise QueryError(
+                "validation_error",
+                f"filter {path!r}: relationship filters accept exactly one of $exists/$empty",
+            )
+        op = next(iter(relationship_ops))
+        expected = bool(cond[op])
+        segments = path.split(".")
+        chain: tuple[str, ...] = ()
+        for seg in segments[:-1]:
+            chain = chain + (seg,)
+            self.node(chain)
+        parent_name, parent_ot, parent_table = self.node(chain)
+        link_name = segments[-1]
+        link = parent_ot.links.get(link_name)
+        if link is None:
+            raise QueryError(
+                "validation_error",
+                f"filter {path!r}: {op} can only be used on a relationship link",
+            )
+        exists_expr = self._link_exists_expr(link, parent_ot, parent_table)
+        if op == "$exists":
+            return exists_expr if expected else sa.not_(exists_expr)
+        return sa.not_(exists_expr) if expected else exists_expr
+
+    def _link_exists_expr(self, link: Any, src_ot: ObjectType, src_table: sa.FromClause) -> Any:
+        dst_ot = self.tbox.object_types.get(link.target)
+        if dst_ot is None:
+            raise QueryError("unknown_concept", f"link targets unknown object type {link.target!r}")
+        dst_table = self.table_for(dst_ot.source)
+        source = link.source
+        if source.pairs is not None:
+            predicates = []
+            for pair in source.pairs:
+                src_col, _ = self.prop_expr(pair.source_property, src_ot, src_table, "<link>")
+                dst_col, _ = self.prop_expr(pair.target_property, dst_ot, dst_table, "<link>")
+                predicates.append(src_col == dst_col)
+            stmt = sa.select(sa.literal(1)).select_from(dst_table).where(sa.and_(*predicates))
+            return sa.exists(stmt)
+        if source.join_table is not None:
+            join_table = self.table_for(source.join_table)
+            src_keys = self.key_columns(src_ot, src_table)
+            dst_keys = self.key_columns(dst_ot, dst_table)
+            if isinstance(source.left, list):
+                if len(src_keys) != len(source.left) or len(dst_keys) != len(source.right):
+                    raise QueryError(
+                        "validation_error",
+                        "composite join_table columns must match the corresponding Object Type key parts",
+                    )
+                src_predicate = sa.and_(*(
+                    key == self.col(join_table, column)
+                    for key, column in zip(src_keys, source.left)
+                ))
+                dst_predicate = sa.and_(*(
+                    self.col(join_table, column) == key
+                    for column, key in zip(source.right, dst_keys)
+                ))
+            else:
+                src_predicate = src_keys[0] == self.col(join_table, source.left)
+                dst_predicate = self.col(join_table, source.right) == dst_keys[0]
+            stmt = (
+                sa.select(sa.literal(1))
+                .select_from(join_table)
+                .join(dst_table, dst_predicate)
+                .where(src_predicate)
+            )
+            return sa.exists(stmt)
+        if source.condition is not None:
+            text = source.condition.replace("{self}", src_table.name).replace("{target}", dst_table.name)
+            stmt = sa.select(sa.literal(1)).select_from(dst_table).where(sa.text(text))
+            return sa.exists(stmt)
+        src_key = self.key_col(src_ot, src_table)
+        dst_key = self.key_col(dst_ot, dst_table)
+        if source.via is not None:
+            if link.cardinality in ("1:1", "N:1"):
+                predicate = self.col(src_table, source.via) == dst_key
+            else:
+                predicate = src_key == self.col(dst_table, source.via)
+            stmt = sa.select(sa.literal(1)).select_from(dst_table).where(predicate)
+            return sa.exists(stmt)
+        raise QueryError("validation_error", "link has no usable source")
 
     # -- aggregation ----------------------------------------------------
 
@@ -438,12 +629,22 @@ class _Builder:
             return fn(col), "decimal"
         return fn(col), ptype  # min / max keep the property type
 
+    def _group_expr(self, item: Any) -> tuple[Any, str, str]:
+        if isinstance(item, str):
+            expr, ptype = self.resolve_path_expr(item)
+            return expr, item, ptype
+        bucket = item.date_bucket
+        expr, ptype = self.resolve_path_expr(bucket.property)
+        if ptype not in {"date", "datetime"}:
+            raise QueryError(
+                "validation_error",
+                f"date_bucket property {bucket.property!r} must be date or datetime, got {ptype!r}",
+            )
+        return sa.func.date_trunc(bucket.grain, expr), bucket.alias, "datetime"
+
     def finish_aggregate(self, query: Query, include_refs: bool = False) -> CompiledQuery:
         name, ot, table = self.node(())
-        group: list[tuple[Any, str, str]] = [
-            (self.resolve_path_expr(path)[0], path, self.resolve_path_expr(path)[1])
-            for path in query.group_by
-        ]
+        group: list[tuple[Any, str, str]] = [self._group_expr(item) for item in query.group_by]
         aliases = [spec.effective_alias for spec in query.aggregate]
         agg: list[tuple[Any, str, str]] = []
         for spec in query.aggregate:

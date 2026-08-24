@@ -23,7 +23,7 @@ from ..abox.query.dsl import Query
 from ..abox.query.executor import QueryExecutor
 from ..abox.query.rewrite import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
 from ..context.digest import build_digest
-from ..context.planning import QueryPlanner, verify_claims
+from ..context.planning import QueryPlanner
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash
 from ..context.recall.embed import Embedder
 from ..context.relate import relate_paths, summarize
@@ -296,16 +296,6 @@ class OdaService:
         candidates that are guaranteed to parse (and usually execute).
         """
         return self._planner.plan(intent, hints)
-
-    # -- verify (claim verification) -----------------------------------
-
-    def verify(self, query: dict, claims: list[dict]) -> dict:
-        """Re-run *query* and check each asserted claim against the result
-        (SPEC §7: ``verify``). Claims are ``{path, op, value, tolerance?,
-        where?}``; the semantics layer executes the query independently so
-        the agent cannot verify against its own reading.
-        """
-        return verify_claims(self.query, query, claims, self._emit)
 
     # -- sample --------------------------------------------------------
 

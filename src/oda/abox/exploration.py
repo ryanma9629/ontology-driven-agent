@@ -173,6 +173,7 @@ class ExplorationOperations:
     ) -> dict:
         if limit is None:
             limit = self._config.service.property_values_limit
+        limit = max(1, min(_normalize_limit(limit, "limit"), 100))
         object_type = self._tbox.object_types.get(concept)
         if object_type is None:
             raise OdaError("unknown_concept", f"unknown object type {concept!r}")

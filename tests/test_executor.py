@@ -6,6 +6,8 @@ when the database is not reachable.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 import sqlalchemy as sa
 
@@ -121,6 +123,44 @@ def test_traverse_nests_linked_object(executor, tbox) -> None:
     assert "last_name" in customer
 
 
+def test_derived_full_name_is_qualified_in_joined_aggregate(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Invoice",
+            group_by=["customer.support_rep.full_name"],
+            aggregate=[{"function": "sum", "property": "total", "alias": "revenue"}],
+            order_by=[{"property": "revenue", "direction": "desc"}],
+            limit=3,
+        ),
+    )
+
+    result = executor.execute(cq)
+
+    assert result.items == [
+        {"customer.support_rep.full_name": "Jane Peacock", "revenue": Decimal("833.04")},
+        {"customer.support_rep.full_name": "Margaret Park", "revenue": Decimal("775.40")},
+        {"customer.support_rep.full_name": "Steve Johnson", "revenue": Decimal("720.16")},
+    ]
+
+
+def test_derived_full_name_is_qualified_in_self_join_traverse(executor, tbox) -> None:
+    cq = build_query(
+        tbox,
+        Query(
+            select="Employee",
+            project=["employee_id", "full_name"],
+            traverse=[{"link": "reports_to", "project": ["employee_id", "full_name"]}],
+            limit=20,
+        ),
+    )
+
+    result = executor.execute(cq)
+
+    nancy = next(item for item in result.items if item["full_name"] == "Nancy Edwards")
+    assert nancy["reports_to"]["full_name"] == "Andrew Adams"
+
+
 def test_cursor_pagination_walks_all_pages(executor, tbox) -> None:
     page1 = executor.execute(build_query(tbox, Query(select="Customer", limit=10)))
     assert len(page1.items) == 10
@@ -160,6 +200,78 @@ def test_many_to_many_filter_through_join_table(executor, tbox) -> None:
     cq = build_query(tbox, Query(select="Invoice", where={"lines.track.unit_price": 0.99}, limit=10))
     result = executor.execute(cq)
     assert len(result.items) > 0
+
+
+def test_null_filter_matches_direct_sql(executor, tbox, engine) -> None:
+    result = executor.execute(
+        build_query(
+            tbox,
+            Query(
+                select="Customer",
+                where={"company": {"$not_null": True}},
+                aggregate=[{"function": "count"}],
+            ),
+        )
+    )
+    with engine.connect() as conn:
+        expected = conn.execute(sa.text("SELECT count(*) FROM customer WHERE company IS NOT NULL")).scalar_one()
+    assert result.items == [{"count": expected}]
+
+
+def test_relationship_empty_filter_matches_direct_sql(executor, tbox, engine) -> None:
+    result = executor.execute(
+        build_query(
+            tbox,
+            Query(
+                select="Track",
+                where={"invoice_lines": {"$empty": True}},
+                aggregate=[{"function": "count"}],
+            ),
+        )
+    )
+    with engine.connect() as conn:
+        expected = conn.execute(
+            sa.text(
+                "SELECT count(*) FROM track t "
+                "WHERE NOT EXISTS (SELECT 1 FROM invoice_line il WHERE t.track_id = il.track_id)"
+            )
+        ).scalar_one()
+    assert result.items == [{"count": expected}]
+
+
+def test_date_bucket_aggregate_matches_direct_sql(executor, tbox, engine) -> None:
+    result = executor.execute(
+        build_query(
+            tbox,
+            Query(
+                select="Invoice",
+                group_by=[
+                    {
+                        "date_bucket": {
+                            "property": "invoice_date",
+                            "grain": "year",
+                            "alias": "invoice_year",
+                        }
+                    }
+                ],
+                aggregate=[{"function": "sum", "property": "total", "alias": "revenue"}],
+                order_by=[{"property": "invoice_year"}],
+                limit=10,
+            ),
+        )
+    )
+    with engine.connect() as conn:
+        expected = conn.execute(
+            sa.text(
+                "SELECT date_trunc('year', invoice_date) AS invoice_year, sum(total) AS revenue "
+                "FROM invoice GROUP BY 1 ORDER BY 1 LIMIT 10"
+            )
+        ).all()
+
+    assert result.items == [
+        {"invoice_year": invoice_year, "revenue": revenue}
+        for invoice_year, revenue in expected
+    ]
 
 
 def test_jsonpath_property_extraction(engine, executor) -> None:

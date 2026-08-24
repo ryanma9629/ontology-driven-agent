@@ -26,7 +26,6 @@ from .app import (
     RecallRequest,
     RelateRequest,
     SampleRequest,
-    VerifyRequest,
 )
 
 
@@ -43,6 +42,7 @@ class ToolContract:
     rest_path: str
     mcp_exposed: bool = True
     demo_exposed: bool = True
+    examples: tuple[dict[str, Any], ...] = ()
 
 
 def _tool(
@@ -52,6 +52,7 @@ def _tool(
     input_model: Optional[Type[BaseModel]],
     output_description: str,
     *error_codes: str,
+    examples: tuple[dict[str, Any], ...] = (),
 ) -> ToolContract:
     return ToolContract(
         name=name,
@@ -61,7 +62,126 @@ def _tool(
         output_description=output_description,
         error_codes=error_codes or ("internal_error",),
         rest_path=f"/tools/{name}",
+        examples=examples,
     )
+
+
+_QUERY_ONTOLOGY_EXAMPLES: tuple[dict[str, Any], ...] = (
+    {
+        "title": "Monthly revenue trend with date_bucket",
+        "input": {
+            "query": {
+                "select": "Invoice",
+                "group_by": [
+                    {
+                        "date_bucket": {
+                            "property": "invoice_date",
+                            "grain": "month",
+                            "alias": "invoice_month",
+                        }
+                    }
+                ],
+                "aggregate": [
+                    {"function": "sum", "property": "total", "alias": "revenue"}
+                ],
+                "order_by": [{"property": "invoice_month", "direction": "asc"}],
+            },
+            "digest": False,
+            "include_refs": True,
+        },
+        "notes": "Use date_bucket objects in group_by for day/month/quarter/year trends.",
+    },
+    {
+        "title": "Aggregate groups filtered by having",
+        "input": {
+            "query": {
+                "select": "Invoice",
+                "group_by": ["customer.country"],
+                "aggregate": [
+                    {"function": "sum", "property": "total", "alias": "revenue"}
+                ],
+                "having": {"revenue": {"$gt": 200}},
+                "order_by": [{"property": "revenue", "direction": "desc"}],
+            },
+            "include_refs": True,
+        },
+        "notes": "having keys must be aggregate aliases; raw field filters belong in where.",
+    },
+    {
+        "title": "Relationship existence and emptiness",
+        "input": {
+            "query": {
+                "select": "Track",
+                "where": {"invoice_lines": {"$exists": True}},
+                "aggregate": [{"function": "count", "alias": "tracks_with_sales"}],
+            }
+        },
+        "alternatives": [
+            {
+                "query": {
+                    "select": "Track",
+                    "where": {"invoice_lines": {"$empty": True}},
+                    "aggregate": [{"function": "count", "alias": "tracks_without_sales"}],
+                }
+            }
+        ],
+        "notes": "$exists/$empty apply to relationship links such as invoice_lines.",
+    },
+    {
+        "title": "Median aggregate",
+        "input": {
+            "query": {
+                "select": "Invoice",
+                "aggregate": [
+                    {"function": "median", "property": "total", "alias": "median_total"}
+                ],
+            }
+        },
+        "notes": "median requires a numeric property.",
+    },
+    {
+        "title": "Top N items per group",
+        "input": {
+            "query": {
+                "select": "InvoiceLine",
+                "group_by": ["track.genre.name", "track.name"],
+                "aggregate": [
+                    {"function": "sum", "property": "quantity", "alias": "sold"}
+                ],
+                "top_n": {
+                    "partition_by": ["track.genre.name"],
+                    "order_by": [{"property": "sold", "direction": "desc"}],
+                    "per_group": 5,
+                },
+                "order_by": [{"property": "track.genre.name", "direction": "asc"}],
+            }
+        },
+        "notes": "top_n requires group_by + aggregate; partition_by must be a group key and order_by must use a group key or aggregate alias.",
+    },
+)
+
+
+_PLAN_QUERY_EXAMPLES: tuple[dict[str, Any], ...] = (
+    {
+        "title": "Ask the planner for top-N-per-group DSL",
+        "input": {
+            "intent": "top five tracks by units sold within each genre",
+            "hints": {
+                "concepts": ["InvoiceLine"],
+                "group_by": ["track.genre.name", "track.name"],
+                "aggregate": [
+                    {"function": "sum", "property": "quantity", "alias": "sold"}
+                ],
+                "top_n": {
+                    "partition_by": ["track.genre.name"],
+                    "order_by": [{"property": "sold", "direction": "desc"}],
+                    "per_group": 5,
+                },
+            },
+        },
+        "notes": "Use plan_query when you want Oda to validate or infer the final query DSL before execution.",
+    },
+)
 
 
 TOOL_CONTRACTS: tuple[ToolContract, ...] = (
@@ -83,11 +203,12 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     ),
     _tool(
         "query_ontology",
-        "Read A-Box instances with the validated structured query DSL; date ranges use operators such as invoice_date: {$gte: YYYY-MM-DD}.",
-        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters and having only for aggregate aliases.",
+        "Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, and date buckets in aggregate group_by.",
+        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends.",
         QueryRequest,
         "Rows, pagination information, optional digest, and optional attribution references.",
         "validation_error", "unknown_concept", "query_too_expensive", "schema_drift", "db_error",
+        examples=_QUERY_ONTOLOGY_EXAMPLES,
     ),
     _tool(
         "invoke_action",
@@ -132,18 +253,11 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "plan_query",
         "Compile an analytical intent into validated candidate query DSLs.",
-        "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; hints.path must be a list of concept names, while dotted strings are property paths. Use expand, column_stats, or sample for field details.",
+        "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; common top-N, count-by-dimension, and empty-relationship patterns can be inferred from intent. Use expand, column_stats, or sample for field details.",
         PlanQueryRequest,
         "Candidate DSL queries, grounding context, and notes about unresolved ambiguity.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",
-    ),
-    _tool(
-        "verify",
-        "Re-run a query and check asserted claims against its result.",
-        "Use immediately before reporting key quantities or factual claims derived from A-Box data.",
-        VerifyRequest,
-        "Claim-by-claim verification against a freshly executed query result.",
-        "validation_error", "unknown_concept", "query_too_expensive", "db_error",
+        examples=_PLAN_QUERY_EXAMPLES,
     ),
     _tool(
         "property_lookup",
@@ -211,6 +325,7 @@ def _contract_payload(contract: ToolContract) -> dict[str, Any]:
         "input_schema": contract_input_schema(contract),
         "output_description": contract.output_description,
         "error_codes": list(contract.error_codes),
+        "examples": list(contract.examples),
         "transports": {
             "rest": {"path": contract.rest_path},
             "mcp": contract.mcp_exposed,
@@ -241,6 +356,21 @@ def _schema_type(schema: dict[str, Any]) -> str:
     if "$ref" in schema:
         return str(schema["$ref"]).rsplit("/", 1)[-1]
     return "value"
+
+
+def _json_for_docs(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _compact_example_text(examples: tuple[dict[str, Any], ...]) -> str:
+    if not examples:
+        return ""
+    parts = []
+    for example in examples:
+        title = example.get("title", "Example")
+        payload = {k: v for k, v in example.items() if k != "title"}
+        parts.append(f"{title}: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}")
+    return " Examples: " + " ".join(parts)
 
 
 def render_tools_markdown(contracts: Sequence[ToolContract] = TOOL_CONTRACTS) -> str:
@@ -297,6 +427,19 @@ def render_tools_markdown(contracts: Sequence[ToolContract] = TOOL_CONTRACTS) ->
                 f"**Handle errors:** {', '.join(f'`{code}`' for code in contract.error_codes)}.",
             ]
         )
+        if contract.examples:
+            lines.extend(["", "**Examples**", ""])
+            for example in contract.examples:
+                title = str(example.get("title", "Example"))
+                lines.extend([f"### {title}", ""])
+                if example.get("notes"):
+                    lines.extend([str(example["notes"]), ""])
+                if "input" in example:
+                    lines.extend(["```json", _json_for_docs(example["input"]), "```", ""])
+                if example.get("alternatives"):
+                    lines.extend(["Alternatives:", ""])
+                    for alternative in example["alternatives"]:
+                        lines.extend(["```json", _json_for_docs(alternative), "```", ""])
     return "\n".join(lines) + "\n"
 
 
@@ -307,7 +450,10 @@ def demo_tool_specs(contracts: Sequence[ToolContract] = TOOL_CONTRACTS) -> list[
             "type": "function",
             "function": {
                 "name": contract.name,
-                "description": f"{contract.summary} When to use: {contract.when_to_use}",
+                "description": (
+                    f"{contract.summary} When to use: {contract.when_to_use}"
+                    f"{_compact_example_text(contract.examples)}"
+                ),
                 "parameters": contract_input_schema(contract),
             },
         }

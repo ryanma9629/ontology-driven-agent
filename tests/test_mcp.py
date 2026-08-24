@@ -1,4 +1,4 @@
-"""Tests for the MCP transport: the same five tools via FastMCP."""
+"""Tests for the MCP transport: the public ontology service tools via FastMCP."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _call(mcp, name: str, **kwargs) -> dict:
     return json.loads(result[0].text)
 
 
-def test_five_tools_registered(mcp) -> None:
+def test_public_tools_registered(mcp) -> None:
     assert _tool_names(mcp) == {
         "recall_ontology",
         "expand",
@@ -42,7 +42,6 @@ def test_five_tools_registered(mcp) -> None:
         "property_values",
         "sample",
         "plan_query",
-        "verify",
         "property_lookup",
         "list_concepts",
         "column_stats",
@@ -109,9 +108,3 @@ def test_plan_query_tool(mcp) -> None:
     result = _call(mcp, "plan_query", intent="top countries", hints={"concepts": ["Invoice"], "group_by": ["customer.country"], "aggregate": [{"function": "sum", "property": "total"}]})
     assert result["ok"] is True
     assert "candidates" in result["data"]
-
-
-def test_verify_tool(mcp) -> None:
-    result = _call(mcp, "verify", query={"select": "Invoice", "aggregate": [{"function": "count"}]}, claims=[{"path": "count", "op": "=", "value": 412}])
-    assert result["ok"] is True
-    assert result["data"]["all_true"] is True

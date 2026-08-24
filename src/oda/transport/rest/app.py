@@ -1,4 +1,4 @@
-"""REST transport: the five tools over HTTP (SPEC §7, §8, §12).
+"""REST transport: ontology service tools over HTTP (SPEC §7, §8, §12).
 
 Every ``/tools/*`` request is authenticated by ``Authorization: Bearer
 <api_key>`` (or ``X-API-Key``) and routed to that tenant's service. All
@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ...application.service import OdaService
-from ...errors import OdaError
+from ...errors import OdaError, repair_hint
 from ...abox.query.dsl import Query
 from ...runtime.tenants import TenantRegistry
 from .envelope import err, guard, ok
@@ -89,12 +89,6 @@ class ColumnStatsRequest(BaseModel):
 class PlanQueryRequest(BaseModel):
     intent: str
     hints: dict = Field(default_factory=dict)
-
-
-class VerifyRequest(BaseModel):
-    query: Query
-    claims: list
-
 
 
 def _api_key(request: Request) -> str:
@@ -177,7 +171,16 @@ def create_app(registry: TenantRegistry) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def _request_validation(request: Any, exc: RequestValidationError) -> JSONResponse:
-        return JSONResponse(status_code=200, content=err("validation_error", str(exc)))
+        tool = str(request.url.path).rsplit("/", 1)[-1]
+        message = str(exc)
+        return JSONResponse(
+            status_code=200,
+            content=err(
+                "validation_error",
+                message,
+                repair_hint(tool, "validation_error", message),
+            ),
+        )
 
     @app.get("/health")
     def health() -> dict:
@@ -271,17 +274,6 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def plan_query(request: Request, req: PlanQueryRequest) -> dict:
         return invoke_tool(request, "plan_query", lambda service: service.plan_query(req.intent, req.hints))
-
-    @app.post("/tools/verify")
-    @guard
-    def verify(request: Request, req: VerifyRequest) -> dict:
-        return invoke_tool(
-            request,
-            "verify",
-            lambda service: service.verify(
-                req.query.model_dump(by_alias=True, exclude_none=True), req.claims
-            ),
-        )
 
     @app.post("/tools/property_lookup")
     @guard

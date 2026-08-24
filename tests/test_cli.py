@@ -78,6 +78,45 @@ def test_demo_help_exposes_cli_and_web_modes(capsys) -> None:
     assert "--web" in help_text
     assert "--host" in help_text
     assert "--port" in help_text
+    assert "trace" in help_text
+
+
+def test_demo_trace_subcommand_dispatches_with_jsonl_after_question_file(
+    tmp_path, monkeypatch
+) -> None:
+    captured = {}
+    questions = tmp_path / "questions.yaml"
+    jsonl = tmp_path / "trace.jsonl"
+    questions.write_text("questions: []\n", encoding="utf-8")
+
+    def fake_run(args):
+        captured.update(
+            questions=args.questions,
+            jsonl=args.jsonl,
+            tbox=args.tbox,
+            abox=args.abox,
+        )
+        return 17
+
+    monkeypatch.setattr(cli, "_run_demo_trace", fake_run, raising=False)
+
+    assert main([
+        "demo",
+        "trace",
+        str(questions),
+        "--jsonl",
+        str(jsonl),
+        "--tbox",
+        "examples/chinook/tbox.yaml",
+        "--abox",
+        "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
+    ]) == 17
+    assert captured == {
+        "questions": str(questions),
+        "jsonl": str(jsonl),
+        "tbox": "examples/chinook/tbox.yaml",
+        "abox": "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
+    }
 
 
 def test_demo_defaults_to_web(monkeypatch) -> None:
@@ -176,7 +215,7 @@ def test_mcp_smoke_test_checks_service_and_lists_tools(monkeypatch, capsys) -> N
     assert code == 0
     output = capsys.readouterr().out
     assert "MCP client config" in output
-    assert "13 tools" in output
+    assert "12 tools" in output
     assert "recall_ontology smoke: ok" in output
     assert "Customer, Invoice" in output
     assert "Claude Desktop, Cursor, pi" in output

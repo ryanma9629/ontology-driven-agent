@@ -47,6 +47,73 @@ def test_plan_query_defaults_to_count(service) -> None:
     assert result["candidates"][0]["dsl"]["aggregate"][0]["function"] == "count"
 
 
+def test_plan_query_templates_top_n_aggregate(service) -> None:
+    result = service.plan_query(
+        "Which music genre sold the most units?",
+        {"concepts": ["InvoiceLine"]},
+    )
+
+    dsl = result["candidates"][0]["dsl"]
+    assert dsl["select"] == "InvoiceLine"
+    assert dsl["group_by"] == ["track.genre.name"]
+    assert dsl["aggregate"] == [{"function": "sum", "property": "quantity", "alias": "sold"}]
+    assert dsl["order_by"] == [{"property": "sold", "direction": "desc"}]
+    assert service.query(dsl)["items"]
+
+
+def test_plan_query_templates_count_by_dimension(service) -> None:
+    result = service.plan_query(
+        "How many customers are in each country?",
+        {"concepts": ["Customer"]},
+    )
+
+    dsl = result["candidates"][0]["dsl"]
+    assert dsl["select"] == "Customer"
+    assert dsl["group_by"] == ["country"]
+    assert dsl["aggregate"] == [{"function": "count", "alias": "count"}]
+    assert dsl["order_by"] == [{"property": "count", "direction": "desc"}]
+    assert service.query(dsl)["items"]
+
+
+def test_plan_query_templates_anti_join(service) -> None:
+    result = service.plan_query(
+        "Which tracks were never purchased?",
+        {"concepts": ["Track"]},
+    )
+
+    dsl = result["candidates"][0]["dsl"]
+    assert dsl["select"] == "Track"
+    assert dsl["where"] == {"invoice_lines": {"$empty": True}}
+    assert "aggregate" not in dsl
+    service.query(dsl)
+
+
+def test_plan_query_accepts_date_bucket_group_by_hint(service) -> None:
+    result = service.plan_query(
+        "yearly sales",
+        {
+            "concepts": ["Invoice"],
+            "group_by": [
+                {
+                    "date_bucket": {
+                        "property": "invoice_date",
+                        "grain": "year",
+                        "alias": "invoice_year",
+                    }
+                }
+            ],
+            "aggregate": [{"function": "sum", "property": "total", "alias": "revenue"}],
+            "order_by": [{"property": "invoice_year"}],
+        },
+    )
+
+    dsl = result["candidates"][0]["dsl"]
+    assert dsl["group_by"] == [
+        {"date_bucket": {"property": "invoice_date", "grain": "year", "alias": "invoice_year"}}
+    ]
+    assert service.query(dsl)["items"]
+
+
 def test_plan_query_recalls_concepts_from_intent(service) -> None:
     result = service.plan_query("customer invoice spend")
     assert "candidates" in result
@@ -118,7 +185,7 @@ def test_plan_query_compiles_dependent_multi_hop_aggregate_workflow(service) -> 
     )
     workflow = result["workflow"]["steps"]
     assert workflow[0]["dsl"]["group_by"] == ["track.album.title"]
-    assert workflow[0]["dsl"]["traverse"] == []
+    assert workflow[0]["dsl"].get("traverse", []) == []
     assert workflow[1]["depends_on"] == ["winner"]
     assert workflow[1]["bindings"][0]["to_filter"] == "track.album.title"
     assert service.query(workflow[0]["dsl"])["items"]
