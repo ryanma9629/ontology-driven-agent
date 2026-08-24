@@ -7,10 +7,10 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from oda.api.app import create_app
-from oda.metrics import Metrics
-from oda.service import OdaService
-from oda.tenants import TenantRegistry
+from oda.transport.rest.app import create_app
+from oda.runtime.metrics import Metrics
+from oda.application.service import OdaService
+from oda.runtime.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
 
 API_KEY = "test-key"
@@ -18,7 +18,7 @@ API_KEY = "test-key"
 
 @pytest.fixture
 def client(engine):
-    from oda.metrics import reset_metrics
+    from oda.runtime.metrics import reset_metrics
 
     reset_metrics()  # isolate this module's metric assertions
     registry = TenantRegistry()
@@ -69,8 +69,8 @@ def test_ready_emits_one_metric_per_check(client) -> None:
 
 
 def test_runtime_truncation_is_counted_by_reason(engine) -> None:
-    from oda.config import OdaConfig
-    from oda.metrics import reset_metrics
+    from oda.runtime.config import OdaConfig
+    from oda.runtime.metrics import reset_metrics
 
     reset_metrics()
     registry = TenantRegistry()
@@ -95,8 +95,8 @@ def test_runtime_truncation_is_counted_by_reason(engine) -> None:
 
 
 def test_deferred_traverse_metric_does_not_export_a_tbox_link_name(engine) -> None:
-    from oda.config import OdaConfig
-    from oda.metrics import reset_metrics
+    from oda.runtime.config import OdaConfig
+    from oda.runtime.metrics import reset_metrics
 
     reset_metrics()
     registry = TenantRegistry()
@@ -160,7 +160,7 @@ def test_metrics_inc_thread_safe() -> None:
     """Concurrent inc() calls must not lose counts (parallel tool calls)."""
     import threading
 
-    from oda.metrics import Metrics
+    from oda.runtime.metrics import Metrics
 
     metrics = Metrics()
     threads = [

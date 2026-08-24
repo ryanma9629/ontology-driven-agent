@@ -7,8 +7,8 @@ Status: accepted (grilling session consensus). Companion to the glossary in [`..
 Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 
 - T-Box loader/validator (`oda validate`) — §4
-- Query DSL + SQL rewrite + executor with pagination (`oda.query`) — §6, §9
-- Hybrid recall over pgvector (`oda.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
+- Query DSL + SQL rewrite + executor with pagination (`oda.abox.query`) — §6, §9
+- Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
 - REST + MCP transports with ten tools and the §8 envelope — §7, §8
 - T-Box retrieval: `relate` (path search), `property_values` (value domains),
   `sample` (instance peek), `plan_query` (grounded query authoring),
@@ -24,7 +24,7 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - OpenTelemetry traces (`ODA_OTEL_ENDPOINT`; tool/service/HTTP spans) — §13
 - Recall feedback loop (`POST /feedback/recall`, `oda feedback report` — thumbs-down → alias suggestions) — §13
 - Reference pull-based demo agent (`oda demo`, OpenAI-compatible chat) with a
-  Textual full-screen TUI for interactive TTY sessions — §3, F1-B
+  line REPL for interactive sessions — §3, F1-B
 - Answer-level attribution (`query_ontology.include_refs`: per-row `row_key` +
   query `fingerprint` + `schema_ver`, query-level for aggregations) and a
   post-hoc answer self-checker in the demo agent (numeric claims verified /
@@ -50,9 +50,10 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - ADR-0009: sessions, conversation history, and user memory are explicitly
   outside the service boundary (agents manage their own context); the service
   keeps only semantic-quality memory (feedback, failure modes, eval) — §3, §12
-- Central configuration: `oda.config.yaml` (+ `ODA_<SECTION>_<KEY>` env
+- Central configuration: `oda.config.yaml` (`oda.runtime.config`) +
+  `ODA_<SECTION>_<KEY>` env
   overrides) parameterizes the engine (recall/query/relate/digest), service
-  limits, agent loop, and TUI; code defaults unchanged — §9, §11
+  limits, and agent loop; code defaults unchanged — §9, §11
 - Web UI (`oda web`): a browser front-end for the demo agent with a chat
   pane and a trace pane side by side; trace events stream over SSE, one
   in-memory Conversation per tab — §3

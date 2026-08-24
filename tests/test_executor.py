@@ -9,10 +9,10 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from oda.query.dsl import Query
-from oda.query.errors import QueryError
-from oda.query.executor import QueryExecutor
-from oda.query.rewrite import build_query
+from oda.abox.query.dsl import Query
+from oda.abox.query.errors import QueryError
+from oda.abox.query.executor import QueryExecutor
+from oda.abox.query.rewrite import build_query
 from oda.tbox.loader import load_tbox, parse_tbox
 
 

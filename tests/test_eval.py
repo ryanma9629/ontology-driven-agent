@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from oda.eval import evaluate
+from oda.context.recall.eval import evaluate
 
 GOLDEN = [
     {"query": "bill", "expected": ["Invoice"]},

@@ -8,8 +8,8 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from oda.api.app import create_app
-from oda.service import OdaService
+from oda.transport.rest.app import create_app
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox
 
 TEST_DSN_URL = os.environ.get(
@@ -25,7 +25,7 @@ def _post(client, url, payload):
 
 
 def _make_client(engine, service=None, **kwargs):
-    from oda.tenants import TenantRegistry
+    from oda.runtime.tenants import TenantRegistry
 
     registry = TenantRegistry()
     registry.register_service(

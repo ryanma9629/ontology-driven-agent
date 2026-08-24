@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from oda.drift import MappingIssue, check_mapping
+from oda.tbox.drift import MappingIssue, check_mapping
 from oda.tbox.loader import load_tbox, parse_tbox
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from oda.errors import OdaError
-from oda.relate import relate_paths
+from oda.context.relate import relate_paths
 from oda.tbox.loader import load_tbox, parse_tbox
 
 

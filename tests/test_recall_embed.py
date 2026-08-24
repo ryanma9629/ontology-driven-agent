@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from oda.recall import HashEmbedder
+from oda.context.recall import HashEmbedder
 
 
 def _dot(u, v) -> float:

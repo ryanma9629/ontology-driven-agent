@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from oda.self_check import check_answer, extract_facts
+from oda.agent.self_check import check_answer, extract_facts
 
 
 def test_verified_when_value_matches_row() -> None:

@@ -6,8 +6,8 @@ import asyncio
 
 import pytest
 
-from oda.api.mcp import create_mcp
-from oda.service import OdaService
+from oda.transport.mcp import create_mcp
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox
 
 

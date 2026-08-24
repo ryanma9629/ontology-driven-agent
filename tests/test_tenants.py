@@ -6,9 +6,9 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from oda.api.app import create_app
-from oda.service import OdaService
-from oda.tenants import TenantRegistry
+from oda.transport.rest.app import create_app
+from oda.application.service import OdaService
+from oda.runtime.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
 
 TEST_DSN_URL = "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
@@ -110,7 +110,7 @@ def test_tenant_audit_rows_carry_tenant_id(engine) -> None:
 
 
 def test_load_tenants_parses_http_secrets(tmp_path) -> None:
-    from oda.tenants import load_tenants
+    from oda.runtime.tenants import load_tenants
 
     path = tmp_path / "tenants.yaml"
     path.write_text(

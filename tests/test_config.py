@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from oda.config import load_config
+from oda.runtime.config import load_config
 
 
 def test_defaults_without_file_or_env(monkeypatch) -> None:
@@ -20,7 +20,7 @@ def test_defaults_without_file_or_env(monkeypatch) -> None:
     assert config.rate_limit.requests_per_minute == 120
     assert config.agent.max_parallel_tools == 4
     assert config.agent.max_clarifications == 2
-    assert config.tui.trace_max_lines == 2000
+    assert not hasattr(config, "tui")
     assert config.tbox is None
 
 
@@ -101,9 +101,9 @@ def test_yaml_dsn_falls_back_to_abox(monkeypatch, tmp_path) -> None:
 
 def test_engine_defaults_flow_from_config(monkeypatch) -> None:
     """Bare engine calls pick up config defaults — no magic numbers in code."""
-    from oda.config import DEFAULT_CONFIG
-    from oda.digest import build_digest
-    from oda.relate import relate_paths
+    from oda.runtime.config import DEFAULT_CONFIG
+    from oda.context.digest import build_digest
+    from oda.context.relate import relate_paths
     from oda.tbox.loader import load_tbox
 
     monkeypatch.setattr(DEFAULT_CONFIG.digest, "max_values", 3)
@@ -117,9 +117,9 @@ def test_engine_defaults_flow_from_config(monkeypatch) -> None:
 
 
 def test_recall_defaults_flow_from_config(monkeypatch) -> None:
-    from oda.config import DEFAULT_CONFIG
-    from oda.recall.embed import HashEmbedder
-    from oda.recall.index import RecallIndex
+    from oda.runtime.config import DEFAULT_CONFIG
+    from oda.context.recall.embed import HashEmbedder
+    from oda.context.recall.index import RecallIndex
 
     monkeypatch.setattr(DEFAULT_CONFIG.recall, "hard_cap", 3)
     index = RecallIndex.__new__(RecallIndex)  # no engine needed for defaults

@@ -6,7 +6,7 @@
 
 ## 1. 一句话定位
 
-把领域知识建模为**本体（T-Box）**，运行时被 Agent 动态查询、按需注入上下文；T-Box 通过**投影式虚拟映射**绑定到既有 PostgreSQL 数据（A-Box），Agent 以工具调用的方式发现概念、规划查询、执行数据访问与动作——产品形态是**与 Agent 无关的服务**（REST + MCP），另附一个参考 Demo Agent（CLI/TUI）。
+把领域知识建模为**本体（T-Box）**，运行时被 Agent 动态查询、按需注入上下文；T-Box 通过**投影式虚拟映射**绑定到既有 PostgreSQL 数据（A-Box），Agent 以工具调用的方式发现概念、规划查询、执行数据访问与动作——产品形态是**与 Agent 无关的服务**（REST + MCP），另附一个参考 Demo Agent（REPL/Web）。
 
 ---
 
@@ -26,7 +26,7 @@
 | Agent 工具 | 11 个工具契约（发现/规划/查询/验证/动作） | ✅ |
 | 动作安全 | 写动作审批流、审计、幂等键、权限策略 | ✅ |
 | 传输 | REST API（FastAPI）+ MCP（stdio / streamable-http） | ✅ |
-| 交互 | 参考 Demo Agent：Textual 全屏 TUI / 行式 REPL / 一次性问答 / **Web UI**（对话+trace 双栏，SSE） | ✅ |
+| 交互 | 参考 Demo Agent：行式 REPL / 一次性问答 / **Web UI**（对话+trace 双栏，SSE） | ✅ |
 | 多租户 | API Key → 租户隔离（tbox/DSN/策略） | ✅ |
 | 可观测性 | Prometheus 指标、OpenTelemetry 链路、结构化日志、分级 trace | ✅ |
 | 反馈闭环 | 召回点赞/踩 → 别名建议；问题重复失败 → 补 read-action 建议 | ✅ |
@@ -44,7 +44,7 @@ Chinook 示例 T-Box：10 个对象类型、46 个属性、19 条链接、10 个
 ```
 ┌─ 交互层 ──────────────────────────────────────────────────┐
 │  CLI (oda) │ REST (FastAPI) │ MCP (stdio/http)         │
-│  Textual TUI / 行式 REPL（参考 Demo Agent）                 │
+│  行式 REPL / Web UI（参考 Demo Agent）                      │
 ├─ 服务编排层 ──────────────────────────────────────────────┤
 │  OdaService —— 11 个工具契约的统一实现与编排             │
 ├─ 查询层 ──────────────────────────────────────────────────┤
@@ -113,16 +113,16 @@ Chinook 示例 T-Box：10 个对象类型、46 个属性、19 条链接、10 个
 
 - **REST**（`api/app.py`）：FastAPI；API-Key 认证（多租户时按租户校验）；`GET /metrics`（Prometheus 文本）；结构化 JSON 请求日志；统一错误信封（`api/envelope.py`）。
 - **MCP**（`api/mcp.py`）：FastMCP（`mcp<2`），stdio 与 streamable-http 两种传输；stdio 信任本地进程，HTTP 继承 REST API Key。
-- **参考 Demo Agent**（`demo.py` + `tui.py`）：
+- **参考 Demo Agent**（`demo.py` + `web.py`）：
   - Pull-based 循环：SYSTEM_PROMPT 规定工作流（recall → expand → 规划 → 查询 → 回答），11 工具全量注册，多轮上下文保持（`Conversation`），带 wind-down 收敛、失败重试记录。
   - 聊天后端：任意 OpenAI 兼容 `/chat/completions`（默认阿里云 MaaS，`qwen3.7-plus`）。
-  - **Textual 全屏 TUI**（TTY 下自动启用）：Markdown 对话区 + 彩色 trace 面板（工具调用/查询/LLM 消息结构化渲染、JSON 语法高亮）+ 底部输入框；非 TTY 退化为行式 REPL；`--question` 一次性问答。
-  - 中文输入兼容：iTerm2 上自动禁用 kitty 键盘协议（规避 iTerm2 对 IME 提交的 CSI-u 编码缺陷）。
+  - 行式 REPL：多轮上下文保持；`-v` 输出紧凑生命周期 trace；`--question` 提供一次性问答。
+  - **Web UI**（`oda web`）：Markdown 对话、依据/自检与可展开 trace，按浏览器 tab 隔离会话。
 
 ### 3.8 横切能力
 
 - **多租户**（`tenants.py`）：`ODA_TENANTS=tenants.yaml`，每租户独立 tbox / DSN / API Key / 写策略；`TenantRegistry` 按 Key 解析租户服务实例。
-- **可观测性**：Prometheus 指标（每工具计数/耗时）、OTel spans（`ODA_OTEL_ENDPOINT`，OTLP/HTTP）、结构化 JSON 日志；CLI 分级 trace `-v / -vv / -vvv`（摘要 / 完整结果 / 原始 LLM 与字面 SQL）。
+- **可观测性**：Prometheus 指标（每工具计数/耗时）、OTel spans（`ODA_OTEL_ENDPOINT`，OTLP/HTTP）、结构化 JSON 日志；CLI `-v` 输出紧凑生命周期 trace，完整详情在 Web 的可展开 trace 中查看。
 - **反馈闭环**（`feedback.py`）：`POST /feedback/recall` 点赞/踩 → 报告生成候选别名；问题重复失败 → 建议补充 read-action / SQL 视图。
 - **评测**（`eval.py`）：`oda eval-recall`，黄金集 precision@k / recall@k，可设 CI 门禁。
 - **快照与漂移**：`oda index` 建立快照索引、`oda snapshots list|gc` 按年龄回收；`oda drift-check` 比对映射与 `information_schema`，查询期 `schema_drift` 兜底。
@@ -154,8 +154,8 @@ Chinook 示例 T-Box：10 个对象类型、46 个属性、19 条链接、10 个
 | REST | FastAPI + uvicorn |
 | MCP | FastMCP（`mcp<2`，1.29） |
 | 校验 | pydantic v2 |
-| TUI | Textual 8.2.8 + Rich（Syntax 高亮、彩色日志） |
-| 配置 | pydantic 模型 + `oda.config.yaml`（引擎/服务/agent/TUI 全参数化），`ODA_<SECTION>_<KEY>` env 覆盖 |
+| 交互 | 行式 REPL + 原生 Web UI（FastAPI SSE） |
+| 配置 | pydantic 模型 + `oda.config.yaml`（引擎/服务/agent 全参数化），`ODA_<SECTION>_<KEY>` env 覆盖 |
 | 嵌入/聊天 | OpenAI 兼容 HTTP 客户端（httpx） |
 | 可观测性 | Prometheus（指标）、OpenTelemetry OTLP/HTTP（链路） |
 | 测试 | pytest（300 项） |
@@ -174,7 +174,6 @@ src/oda/
 ├── api/             REST（app.py）/ MCP（mcp.py）/ 错误信封（envelope.py）
 ├── cli.py           全部子命令入口
 ├── demo.py          参考 Demo Agent（工具循环、ChatClient、TracePrinter）
-├── tui.py           Textual TUI（对话区 + 彩色 trace 面板）
 ├── relate.py / plan.py / verify.py / digest.py / actions.py
 ├── snapshots.py / drift.py / tenants.py / feedback.py / eval.py
 ├── metrics.py / tracing.py / errors.py
@@ -186,7 +185,7 @@ src/oda/
 
 - **严格 TDD**：先写失败测试，再实现；实现按功能点逐项推进（当前 300 项测试全绿）。
 - **两类测试**：
-  - Hermetic（无需外部依赖）：httpx `MockTransport` 模拟 LLM/嵌入 HTTP；`HashEmbedder`（128 维）做确定性语义召回；Textual `AppTest` 驱动 TUI 断言。
+  - Hermetic（无需外部依赖）：httpx `MockTransport` 模拟 LLM/嵌入 HTTP；`HashEmbedder`（128 维）做确定性语义召回；FastAPI `TestClient` 覆盖 Web UI 的会话与 SSE。
   - DB 集成：真实执行器/动作/快照测试打到 `oda-pg` 容器（Chinook 数据），容器不在线时自动 skip。
 - **回归守护**：`test_consistency.py` 校验 Demo 工具参数与 MCP 工具 schema 一致，防止契约漂移。
 
@@ -202,9 +201,9 @@ src/oda/
 
 ## 9. 边界与后续方向
 
-- **明确不在 v1 范围**（SPEC §14）：HTTP 动作实际执行、RDF/图存储、自动上下文注入、流式输出（TUI 当前为 spinner 等待）。
+- **明确不在 v1 范围**（SPEC §14）：HTTP 动作实际执行、RDF/图存储、自动上下文注入、流式输出。
 - **待办/候选**：SDK 兼容层（用户暂缓）、Docker 镜像的 `docker build` 实测、多租户会话态（快照 GC 目前按年龄回收）。
 
 ---
 
-*生成于当前实现状态（`git log` 最近提交：TUI 中文输入修复、trace 面板格式化与着色）。*
+*生成于当前实现状态。*

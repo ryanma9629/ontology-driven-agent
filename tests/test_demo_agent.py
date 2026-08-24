@@ -10,8 +10,8 @@ import json
 import httpx
 import pytest
 
-from oda.demo import ChatClient, DemoAgent, TOOL_SPECS
-from oda.service import OdaService
+from oda.agent import ChatClient, DemoAgent, TOOL_SPECS
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox
 
 
@@ -91,6 +91,49 @@ def test_agent_recalls_then_answers(service) -> None:
     agent = DemoAgent(service, _chat_client(handler))
     answer = agent.run("what is a bill?")
     assert answer == "It's the Invoice."
+
+
+def test_chat_trace_omits_system_prompt_and_decodes_embedded_json(service) -> None:
+    from oda.agent import Conversation
+
+    calls = 0
+    events: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "expand", "arguments": {"concept": "Invoice"}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("invoice"))
+
+    conversation = Conversation(
+        service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload))
+    )
+    assert conversation.ask("what is an invoice?") == "invoice"
+
+    chat_requests = [payload for kind, payload in events if kind == "chat_request"]
+    assert chat_requests[0]["system_messages_omitted"] == 1
+    assert all(message["role"] != "system" for message in chat_requests[0]["messages"])
+    follow_up = chat_requests[1]["messages"]
+    assistant = next(message for message in follow_up if message["role"] == "assistant")
+    tool = next(message for message in follow_up if message["role"] == "tool")
+    assert assistant["tool_calls"][0]["function"]["arguments"] == {"concept": "Invoice"}
+    assert isinstance(tool["content"], dict)
+
+
+def test_raw_recall_type_error_is_a_structured_validation_error(service) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    outcome = _run_tool(
+        service, "recall_ontology", {"query": "bill", "top_k": "many"}
+    )
+    assert outcome["ok"] is False
+    assert outcome["error"]["code"] == "validation_error"
 
 
 def test_multiple_tool_calls_in_one_turn(service) -> None:
@@ -194,7 +237,7 @@ def test_agent_survives_chat_timeout(service) -> None:
 
 
 def test_conversation_carries_history_between_turns(service) -> None:
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     request_bodies: list[dict] = []
 
@@ -219,7 +262,7 @@ def test_conversation_carries_history_between_turns(service) -> None:
 
 
 def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls: list[dict] = []
     events: list[tuple[str, dict]] = []
@@ -243,15 +286,50 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
 
     kinds = [k for k, _ in events]
     assert "llm_tool_calls" in kinds
-    assert "query" in kinds
     llm = dict(events)["llm_tool_calls"]
     assert llm["calls"][0]["name"] == "query_ontology"
-    query_event = dict(events)["query"]
+    finished = next(payload for kind, payload in events if kind == "tool_finished")
+    assert finished["call_id"] == "call_1"
+    query_event = next(event["payload"] for event in finished["service_events"] if event["kind"] == "query")
     assert "SELECT" in query_event["sql"]
 
 
+def test_trace_pairs_tool_lifecycle_before_the_next_llm_request(service) -> None:
+    """Tool lifecycle events belong to the current agent turn and are ordered."""
+    from oda.agent import Conversation
+
+    calls = 0
+    events: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "expand", "arguments": {"concept": "Invoice"}}],
+                    call_id="call-expand",
+                ),
+            )
+        return httpx.Response(200, json=_content_response("an invoice"))
+
+    conversation = Conversation(
+        service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload))
+    )
+    assert conversation.ask("what is an invoice?") == "an invoice"
+
+    kinds = [kind for kind, _ in events]
+    started = kinds.index("tool_started")
+    finished = kinds.index("tool_finished")
+    assert kinds.index("llm_tool_calls") < started < finished < kinds.index("chat_request", 1)
+    assert events[started][1]["call_id"] == "call-expand"
+    assert events[finished][1]["call_id"] == "call-expand"
+    assert events[finished][1]["result"]["ok"] is True
+
+
 def test_wind_down_forces_answer_when_turns_exhausted(service) -> None:
-    from oda.demo import DemoAgent
+    from oda.agent import DemoAgent
 
     requests: list[dict] = []
 
@@ -273,7 +351,7 @@ def test_wind_down_forces_answer_when_turns_exhausted(service) -> None:
 
 
 def test_max_turns_parameter_controls_budget(service) -> None:
-    from oda.demo import DemoAgent
+    from oda.agent import DemoAgent
 
     calls = {"n": 0}
 
@@ -301,7 +379,7 @@ def test_query_tool_schema_mentions_date_ranges() -> None:
 
 
 def test_demo_action_dispatch_forwards_approval_and_dry_run() -> None:
-    from oda.demo import _run_tool
+    from oda.agent.tool_runner import _run_tool
 
     captured: dict = {}
 
@@ -330,8 +408,43 @@ def test_demo_action_dispatch_forwards_approval_and_dry_run() -> None:
     assert captured["kwargs"] == {"dry_run": True}
 
 
+def test_query_workflow_binds_a_predecessor_result(service) -> None:
+    from oda.agent.tool_runner import _execute_query_workflow
+
+    result = _execute_query_workflow(
+        service,
+        [
+            {
+                "id": "winner",
+                "dsl": {
+                    "select": "InvoiceLine",
+                    "group_by": ["track.album.title"],
+                    "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                    "order_by": [{"property": "sold", "direction": "desc"}],
+                    "limit": 1,
+                },
+                "depends_on": [],
+                "bindings": [],
+            },
+            {
+                "id": "buyers",
+                "dsl": {
+                    "select": "InvoiceLine",
+                    "group_by": ["invoice.customer.country"],
+                    "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                    "limit": 5,
+                },
+                "depends_on": ["winner"],
+                "bindings": [{"from_step": "winner", "from_path": "track.album.title", "to_filter": "track.album.title"}],
+            },
+        ],
+    )
+    assert result["ok"] is True
+    assert result["data"]["steps"][1]["dsl"]["where"]["track.album.title"] == result["data"]["steps"][0]["items"][0]["track.album.title"]
+
+
 def test_conversation_reports_outcome_and_attempts(service) -> None:
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls: list[dict] = []
 
@@ -354,7 +467,7 @@ def test_conversation_reports_outcome_and_attempts(service) -> None:
 
 def test_conversation_self_checks_answer(service) -> None:
     """Answer-level grounding: numeric claims are verified against rows."""
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls = 0
 
@@ -391,7 +504,7 @@ def test_conversation_self_checks_answer(service) -> None:
 
 
 def test_conversation_no_checks_without_query(service) -> None:
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -405,7 +518,7 @@ def test_conversation_no_checks_without_query(service) -> None:
 
 def test_conversation_clarifies_and_continues(service) -> None:
     """Ambiguous intent -> [clarify] turn -> user answer -> task continues."""
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls = 0
 
@@ -454,7 +567,7 @@ def test_conversation_clarifies_and_continues(service) -> None:
 
 def test_clarify_capped_at_two(service) -> None:
     """After two clarification rounds the [clarify] output is a plain answer."""
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls = 0
 
@@ -474,7 +587,7 @@ def test_clarify_capped_at_two(service) -> None:
 
 
 def test_one_shot_detects_clarification(service) -> None:
-    from oda.demo import DemoAgent
+    from oda.agent import DemoAgent
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -489,7 +602,7 @@ def test_one_shot_detects_clarification(service) -> None:
 
 def test_conversation_builds_grounding(service) -> None:
     """The user-facing grounding summary collects concepts/query/refs."""
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls = 0
 
@@ -542,7 +655,7 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
     """
     import threading
 
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     lock = threading.Lock()
     entered = 0
@@ -603,7 +716,7 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
 
 def test_parallel_tool_results_in_call_order(service) -> None:
     """Results are attached to their own ids, in the original call order."""
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls = 0
 
@@ -655,7 +768,7 @@ def test_parallel_tool_results_in_call_order(service) -> None:
 
 def test_prompt_has_retry_rule() -> None:
     """The failure self-healing rule is part of the agent prompt."""
-    from oda.demo import SYSTEM_PROMPT
+    from oda.agent import SYSTEM_PROMPT
 
     assert "retry ONCE with corrected" in SYSTEM_PROMPT
     assert "Never call the same failing" in SYSTEM_PROMPT
@@ -663,7 +776,7 @@ def test_prompt_has_retry_rule() -> None:
 
 def test_agent_retries_after_tool_failure(service) -> None:
     """A failing tool call is followed by a corrected retry, then success."""
-    from oda.demo import Conversation
+    from oda.agent import Conversation
 
     calls = 0
 

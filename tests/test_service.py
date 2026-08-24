@@ -6,8 +6,9 @@ import pytest
 import sqlalchemy as sa
 
 from oda.errors import OdaError
-from oda.query.errors import QueryError
-from oda.service import OdaService, _action_key_params
+from oda.abox.query.errors import QueryError
+from oda.abox.actions.operations import _action_key_params
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox, parse_tbox
 
 
@@ -20,6 +21,17 @@ def test_recall_lazy_indexes(service) -> None:
     result = service.recall("bill")
     assert result["cards"][0]["name"] == "Invoice"
     assert result["cards"][0]["score"] == 1.0
+
+
+def test_recall_normalizes_numeric_strings_from_raw_tool_calls(service) -> None:
+    result = service.recall("bill", top_k="2", threshold="0.0", token_budget="200")
+    assert 1 <= len(result["cards"]) <= 2
+
+
+def test_recall_rejects_invalid_numeric_strings_as_validation_error(service) -> None:
+    with pytest.raises(OdaError) as exc:
+        service.recall("bill", top_k="many")
+    assert exc.value.code == "validation_error"
 
 
 def test_expand_full_definition(service) -> None:
@@ -49,7 +61,7 @@ def test_query_unknown_select(service) -> None:
 
 
 def test_from_config_applies_explicit_pool_settings(monkeypatch) -> None:
-    from oda.config import OdaConfig
+    from oda.runtime.config import OdaConfig
 
     calls = []
 
@@ -61,8 +73,10 @@ def test_from_config_applies_explicit_pool_settings(monkeypatch) -> None:
         return DummyEngine()
 
     monkeypatch.setattr(sa, "create_engine", fake_create_engine)
-    monkeypatch.setattr("oda.service.load_tbox", lambda _path: object())
-    monkeypatch.setattr("oda.service.embedder_from_env", lambda **_kwargs: object(), raising=False)
+    monkeypatch.setattr("oda.application.service.load_tbox", lambda _path: object())
+    monkeypatch.setattr(
+        "oda.application.service.embedder_from_env", lambda **_kwargs: object(), raising=False
+    )
     config = OdaConfig.model_validate(
         {
             "engine": {
@@ -303,6 +317,21 @@ def test_sample_returns_few_instances(service) -> None:
     assert "first_name" in result["items"][0]
 
 
+def test_sample_normalizes_a_string_limit_from_an_llm(service) -> None:
+    result = service.sample("Customer", "3")
+
+    assert len(result["items"]) == 3
+
+
+def test_sample_rejects_an_invalid_string_limit_as_validation_error(service) -> None:
+    from oda.errors import OdaError
+
+    with pytest.raises(OdaError) as exc:
+        service.sample("Customer", "many")
+
+    assert exc.value.code == "validation_error"
+
+
 def test_sample_default_limit(service) -> None:
     result = service.sample("Customer")
     assert len(result["items"]) == 5
@@ -319,6 +348,39 @@ def test_sample_unknown(service) -> None:
     with pytest.raises(OdaError) as exc:
         service.sample("Nope")
     assert exc.value.code == "unknown_concept"
+
+
+def test_service_delegates_sample_to_exploration_operations(service, monkeypatch) -> None:
+    """The application façade must not own exploration behavior itself."""
+    called = {}
+
+    class Exploration:
+        def sample(self, concept, limit=None):
+            called.update(concept=concept, limit=limit)
+            return {"items": [{"customer_id": 1}]}
+
+    monkeypatch.setattr(service, "_exploration", Exploration(), raising=False)
+
+    assert service.sample("Customer", "1") == {"items": [{"customer_id": 1}]}
+    assert called == {"concept": "Customer", "limit": "1"}
+
+
+def test_service_delegates_readiness_to_application_check(service, monkeypatch) -> None:
+    expected = {"ok": False, "checks": {"fixture": "called"}}
+    monkeypatch.setattr("oda.application.service.readiness", lambda _tbox, _engine: expected, raising=False)
+
+    assert service.readiness() == expected
+
+
+def test_service_delegates_verify_to_planning_operations(service, monkeypatch) -> None:
+    expected = {"claims": [{"verdict": "fixture"}], "all_true": False}
+    monkeypatch.setattr(
+        "oda.application.service.verify_claims",
+        lambda _query, _query_dsl, _claims, _emit: expected,
+        raising=False,
+    )
+
+    assert service.verify({"select": "Customer", "limit": 1}, []) == expected
 
 
 def test_query_digest_shape_and_preview(service) -> None:

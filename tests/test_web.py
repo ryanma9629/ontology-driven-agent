@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from oda.demo import ChatClient
-from oda.service import OdaService
+from oda.agent import ChatClient
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox
-from oda.web import create_web_app
+from oda.transport.web.app import create_web_app
 
 
 def _content_response(text: str) -> dict:
@@ -29,7 +31,7 @@ def _defaults() -> dict:
 
 
 def _web_app(engine, handler, defaults=None):
-    from oda.demo import ChatClient
+    from oda.agent import ChatClient
 
     defaults = defaults or _defaults()
 
@@ -58,6 +60,43 @@ def test_index_serves_html(engine) -> None:
     assert response.status_code == 200
     assert "Oda" in response.text
     assert "trace" in response.text
+
+
+def test_trace_rows_use_native_disclosure_without_a_display_mode_switcher() -> None:
+    """Trace history is always available; each row controls its own detail."""
+    source = (Path("src/oda/transport/web/static/app.js")).read_text(encoding="utf-8")
+    page = (Path("src/oda/transport/web/static/index.html")).read_text(encoding="utf-8")
+    styles = (Path("src/oda/transport/web/static/style.css")).read_text(encoding="utf-8")
+
+    assert "let sessionEvents = [];" in source
+    assert "function renderTraceHistory()" in source
+    assert '.filter((event) => event.type === "trace")' in source
+    assert ".forEach(renderTrace);" in source
+    assert 'document.createElement("details")' in source
+    assert 'document.createElement("summary")' in source
+    assert "level" not in source
+    assert 'id="level"' not in page
+    assert "--bg: #f" in styles
+    assert "sessionEvents = [];" in source  # only new-session/config reset paths
+
+
+def test_trace_payloads_use_a_progressive_json_tree() -> None:
+    source = (Path("src/oda/transport/web/static/app.js")).read_text(encoding="utf-8")
+    styles = (Path("src/oda/transport/web/static/style.css")).read_text(encoding="utf-8")
+
+    assert "function renderJsonTree" in source
+    assert 'node.className = "json-node"' in source
+    assert 'document.createElement("details")' in source
+    assert "jsonHighlight" not in source
+    assert ".json-tree" in styles
+    assert ".json-node" in styles
+
+
+def test_llm_tool_calls_trace_has_no_leading_icon() -> None:
+    source = (Path("src/oda/transport/web/static/app.js")).read_text(encoding="utf-8")
+
+    assert 'llm_tool_calls:   { color: "var(--primary)" }' in source
+    assert "style.icon ? `<span class=\"trace-icon\">${style.icon}</span>` : \"\"" in source
 
 
 def test_ask_creates_session(engine) -> None:
@@ -118,24 +157,64 @@ def _drain(session, stop_on="answer", max_events=50):
 
 
 def test_session_streams_answer(engine) -> None:
-    from oda.web import iter_events
+    from oda.transport.web.app import iter_events
 
     app = _fixed_app(engine, "hello there")
     client = TestClient(app)
     client.post("/ask", json={"session_id": "s1", "question": "hi"})
     session = app.state.sessions["s1"]
 
-    # the SSE generator yields "data: ..." lines as events arrive
-    events = []
-    for line in iter_events(session):
-        if line.startswith("data:"):
-            event = json.loads(line[6:].strip())
-            events.append(event)
-            if event["type"] == "answer":
-                break
+    # the cancellable SSE generator yields "data: ..." lines as events arrive
+    async def consume() -> list[dict]:
+        events = []
+        async for line in iter_events(session, poll_interval=0):
+            if line.startswith("data:"):
+                event = json.loads(line[6:].strip())
+                events.append(event)
+                if event["type"] == "answer":
+                    break
+        return events
+
+    events = asyncio.run(consume())
     assert events[-1]["type"] == "answer"
     assert events[-1]["answer"] == "hello there"
     assert events[-1]["outcome"] == "answer"
+
+
+def test_sse_generator_stops_when_client_disconnects() -> None:
+    from oda.transport.web.app import _Session, iter_events
+
+    class _DisconnectedRequest:
+        async def is_disconnected(self) -> bool:
+            return True
+
+    async def consume() -> list[str]:
+        session = _Session(conversation=None)
+        return [
+            line async for line in iter_events(
+                session, request=_DisconnectedRequest(), poll_interval=0
+            )
+        ]
+
+    assert asyncio.run(consume()) == ['data: {"type": "connected"}\n\n']
+
+
+def test_sse_generator_stops_when_the_server_begins_shutdown() -> None:
+    from oda.transport.web.app import _Session, iter_events
+
+    async def consume() -> list[str]:
+        session = _Session(conversation=None)
+        shutdown_requested = threading.Event()
+        shutdown_requested.set()
+        return [
+            line async for line in iter_events(
+                session,
+                shutdown_requested=shutdown_requested,
+                poll_interval=0,
+            )
+        ]
+
+    assert asyncio.run(consume()) == ['data: {"type": "connected"}\n\n']
 
 
 def test_session_streams_trace_then_answer(engine) -> None:
@@ -177,6 +256,67 @@ def test_session_streams_trace_then_answer(engine) -> None:
     kinds = [e["type"] for e in events]
     assert "trace" in kinds
     assert "answer" in kinds
+
+
+def test_tool_trace_stays_with_the_session_that_started_it(engine) -> None:
+    """Creating another session must not redirect an in-flight tool result."""
+    import threading
+
+    tool_started = threading.Event()
+    release_tool = threading.Event()
+    made_services: list[OdaService] = []
+
+    def service_factory(tbox, abox, embedding_cfg):
+        service = OdaService(load_tbox("examples/chinook.yaml"), engine)
+        original_expand = service.expand
+
+        def slow_expand(concept):
+            tool_started.set()
+            release_tool.wait(timeout=5)
+            return original_expand(concept)
+
+        service.expand = slow_expand
+        made_services.append(service)
+        return service
+
+    def handler(request):
+        body = json.loads(request.content)
+        if any(message.get("role") == "tool" for message in body["messages"]):
+            return httpx.Response(200, json=_content_response("invoice"))
+        if body["messages"][-1].get("content") == "second":
+            return httpx.Response(200, json=_content_response("second answer"))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": None, "tool_calls": [{
+                    "id": "s1-expand", "type": "function",
+                    "function": {"name": "expand", "arguments": json.dumps({"concept": "Invoice"})},
+                }]}}]
+            },
+        )
+
+    defaults = _defaults()
+    app = create_web_app(service_factory, lambda cfg: ChatClient(
+        cfg["base_url"], cfg["api_key"], cfg["model"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ), defaults)
+    client = TestClient(app)
+    assert client.post("/ask", json={"session_id": "s1", "question": "first"}).status_code == 200
+    assert tool_started.wait(timeout=2)
+    assert client.post("/ask", json={"session_id": "s2", "question": "second"}).status_code == 200
+    release_tool.set()
+
+    s1_events = _drain(app.state.sessions["s1"], stop_on="answer")
+    s2_events = _drain(app.state.sessions["s2"], stop_on="answer")
+    s1_trace = [event for event in s1_events if event["type"] == "trace"]
+    s2_trace = [event for event in s2_events if event["type"] == "trace"]
+    assert any(event["kind"] == "tool_started" for event in s1_trace)
+    assert any(event["kind"] == "tool_finished" for event in s1_trace)
+    assert not any(
+        event["kind"] == "tool_finished"
+        and event["payload"]["call_id"] == "s1-expand"
+        for event in s2_trace
+    )
 
 
 def test_config_get_returns_defaults(engine) -> None:
@@ -225,7 +365,7 @@ def test_lazy_build(engine) -> None:
         return OdaService(load_tbox("examples/chinook.yaml"), engine)
 
     def chat_factory(chat_cfg):
-        from oda.demo import ChatClient
+        from oda.agent import ChatClient
 
         return ChatClient(
             chat_cfg["base_url"], chat_cfg["api_key"], chat_cfg["model"],

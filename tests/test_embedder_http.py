@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from oda.errors import OdaError
-from oda.recall.http_embedder import OpenAIEmbedder
+from oda.context.recall.http_embedder import OpenAIEmbedder
 
 
 def _client(handler) -> httpx.Client:
@@ -104,9 +104,9 @@ def test_api_error_raises_oda_error() -> None:
 
 def test_embedder_requires_model_and_url(monkeypatch) -> None:
     """No hardcoded base_url/model defaults: missing config raises."""
-    from oda.recall.factory import embedder_from_env
+    from oda.context.recall.factory import embedder_from_env
 
-    monkeypatch.setattr("oda.recall.factory.load_dotenv", lambda: None)
+    monkeypatch.setattr("oda.context.recall.factory.load_dotenv", lambda: None)
     monkeypatch.delenv("ODA_EMBEDDING_MODEL", raising=False)
     monkeypatch.delenv("ODA_EMBEDDING_BASE_URL", raising=False)
     monkeypatch.delenv("ODA_EMBEDDING_API_KEY", raising=False)
@@ -117,10 +117,10 @@ def test_embedder_requires_model_and_url(monkeypatch) -> None:
 
 
 def test_embedder_from_config_values(monkeypatch) -> None:
-    from oda.config import OdaConfig
-    from oda.recall.factory import embedder_from_env
+    from oda.runtime.config import OdaConfig
+    from oda.context.recall.factory import embedder_from_env
 
-    monkeypatch.setattr("oda.recall.factory.load_dotenv", lambda: None)
+    monkeypatch.setattr("oda.context.recall.factory.load_dotenv", lambda: None)
     monkeypatch.delenv("ODA_EMBEDDING_MODEL", raising=False)
     monkeypatch.delenv("ODA_EMBEDDING_BASE_URL", raising=False)
     monkeypatch.setenv("ODA_EMBEDDING_API_KEY", "k-test")

@@ -6,10 +6,10 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from oda.api.app import create_app
-from oda.feedback import ensure_table, report
-from oda.service import OdaService
-from oda.tenants import TenantRegistry
+from oda.transport.rest.app import create_app
+from oda.application.feedback_store import ensure_table, report
+from oda.application.service import OdaService
+from oda.runtime.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
 
 API_KEY = "test-key"
@@ -47,6 +47,18 @@ def test_feedback_report_returns_query_words_as_candidate_aliases(service, engin
     rows = report(service._engine, min_downvotes=1)
     suggestion = next(r for r in rows if r["concept"] == "Invoice" and "receipt statement" in r["query"])
     assert suggestion["suggested_aliases"]  # words from the failing query
+
+
+def test_service_delegates_feedback_report_to_feedback_operations(service, monkeypatch) -> None:
+    expected = {"suggestions": [{"concept": "Invoice"}]}
+
+    class Feedback:
+        def report(self, minimum=None):
+            assert minimum == 3
+            return expected
+
+    monkeypatch.setattr(service, "_feedback", Feedback(), raising=False)
+    assert service.feedback_report(3) == expected
 
 
 def test_rest_feedback_endpoint(engine) -> None:
@@ -95,7 +107,7 @@ def test_question_report_empty_without_failures(service, engine) -> None:
 
 def test_error_report_aggregates_by_tool_and_code(service, engine) -> None:
     """Failed-question attempts aggregate by (tool, error_code)."""
-    from oda.feedback import error_report, record_question
+    from oda.application.feedback_store import error_report, record_question
 
     with engine.begin() as conn:
         conn.execute(
@@ -116,11 +128,11 @@ def test_error_report_aggregates_by_tool_and_code(service, engine) -> None:
         question="q1", succeeded=False,
         attempts=[{"tool": "query_ontology", "ok": False, "error_code": "query_too_expensive"}],
     )
-    rows = error_report(engine, min_failures=2)
+    rows = error_report(engine, min_failures=2, tenant="acme")
     by_code = {(r["tool"], r["error_code"]): r["failures"] for r in rows}
     assert by_code[("query_ontology", "unknown_concept")] == 2
     assert ("query_ontology", "query_too_expensive") not in by_code  # below threshold
 
-    rows_any = error_report(engine, min_failures=1)
+    rows_any = error_report(engine, min_failures=1, tenant="acme")
     by_code_any = {(r["tool"], r["error_code"]): r["failures"] for r in rows_any}
     assert by_code_any[("query_ontology", "query_too_expensive")] == 1

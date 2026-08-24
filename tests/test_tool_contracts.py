@@ -9,7 +9,7 @@ from typing import get_type_hints
 
 
 def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
-    from oda.api.contracts import TOOL_CONTRACTS, validate_contracts
+    from oda.transport.rest.contracts import TOOL_CONTRACTS, validate_contracts
 
     validate_contracts()
 
@@ -26,7 +26,7 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
 
 
 def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
-    from oda.api.contracts import TOOL_CONTRACTS, contract_input_schema
+    from oda.transport.rest.contracts import TOOL_CONTRACTS, contract_input_schema
 
     recall = next(contract for contract in TOOL_CONTRACTS if contract.name == "recall_ontology")
     schema = contract_input_schema(recall)
@@ -35,7 +35,7 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
 
 
 def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
-    from oda.api.contracts import (
+    from oda.transport.rest.contracts import (
         TOOL_CONTRACTS,
         render_tool_contracts_json,
         render_tools_markdown,
@@ -55,8 +55,8 @@ def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
 
 
 def test_demo_tool_specs_are_derived_from_every_demo_contract() -> None:
-    from oda.api.contracts import TOOL_CONTRACTS, demo_tool_specs
-    from oda.demo import TOOL_SPECS
+    from oda.transport.rest.contracts import TOOL_CONTRACTS, demo_tool_specs
+    from oda.agent import TOOL_SPECS
 
     assert TOOL_SPECS == demo_tool_specs()
     assert [item["function"]["name"] for item in TOOL_SPECS] == [
@@ -65,8 +65,8 @@ def test_demo_tool_specs_are_derived_from_every_demo_contract() -> None:
 
 
 def test_docs_sync_then_check_generates_both_contract_artifacts(tmp_path: Path) -> None:
-    from oda.api.contracts import check_artifacts, sync_artifacts
-    from oda.cli import main
+    from oda.transport.rest.contracts import check_artifacts, sync_artifacts
+    from oda.transport.cli.main import main
 
     assert main(["docs", "sync", "--root", str(tmp_path)]) == 0
     assert (tmp_path / "docs/TOOLS.md").exists()
@@ -77,8 +77,8 @@ def test_docs_sync_then_check_generates_both_contract_artifacts(tmp_path: Path) 
 
 
 def test_docs_check_reports_a_manually_stale_artifact(tmp_path: Path, capsys) -> None:
-    from oda.api.contracts import sync_artifacts
-    from oda.cli import main
+    from oda.transport.rest.contracts import sync_artifacts
+    from oda.transport.cli.main import main
 
     sync_artifacts(tmp_path)
     (tmp_path / "docs/TOOLS.md").write_text("manual edit\n", encoding="utf-8")
@@ -90,9 +90,9 @@ def test_docs_check_reports_a_manually_stale_artifact(tmp_path: Path, capsys) ->
 def test_registry_matches_rest_request_models_and_public_routes() -> None:
     from fastapi.routing import APIRoute
 
-    from oda.api.app import create_app
-    from oda.api.contracts import TOOL_CONTRACTS
-    from oda.tenants import TenantRegistry
+    from oda.transport.rest.app import create_app
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
+    from oda.runtime.tenants import TenantRegistry
 
     routes = {
         route.path: route
@@ -111,8 +111,8 @@ def test_registry_matches_rest_request_models_and_public_routes() -> None:
 
 
 def test_registry_matches_mcp_public_tool_names() -> None:
-    from oda.api.contracts import TOOL_CONTRACTS
-    from oda.api.mcp import create_mcp
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
+    from oda.transport.mcp import create_mcp
 
     tools = asyncio.run(create_mcp(None).list_tools())
     assert {tool.name for tool in tools} == {

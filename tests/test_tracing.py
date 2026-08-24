@@ -9,9 +9,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from oda.api.app import create_app
-from oda.service import OdaService
-from oda.tenants import TenantRegistry
+from oda.transport.rest.app import create_app
+from oda.application.service import OdaService
+from oda.runtime.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
 
 API_KEY = "test-key"

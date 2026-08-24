@@ -19,12 +19,11 @@ dependencies = [
     "python-dotenv>=1.2.3",
     "pyyaml>=6.0.3",
     "sqlalchemy>=2.0.52",
-    "textual>=8.2.8",
     "uvicorn[standard]>=0.52.4",
 ]
 
 [project.scripts]
-oda = "oda:main"
+oda = "oda.transport.cli.main:main"
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]

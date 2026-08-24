@@ -2,6 +2,6 @@
 
 __version__ = "0.1.0"
 
-from .cli import main
+from .transport.cli.main import main
 
 __all__ = ["main", "__version__"]

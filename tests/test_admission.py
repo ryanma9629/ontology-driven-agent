@@ -5,12 +5,12 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from oda.admission import AdmissionController
-from oda.api.app import create_app
-from oda.api.mcp import create_mcp
-from oda.config import RateLimitConfig
+from oda.application.admission import AdmissionController
+from oda.transport.rest.app import create_app
+from oda.transport.mcp import create_mcp
+from oda.runtime.config import RateLimitConfig
 from oda.errors import OdaError
-from oda.tenants import TenantRegistry
+from oda.runtime.tenants import TenantRegistry
 
 
 class _TransportService:

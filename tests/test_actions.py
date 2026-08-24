@@ -7,8 +7,23 @@ import pytest
 import sqlalchemy as sa
 
 from oda.errors import OdaError
-from oda.service import OdaService
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox
+
+
+def test_service_delegates_invoke_action_to_action_operations(engine, monkeypatch) -> None:
+    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
+    expected = {"rowcount": 1, "fixture": True}
+
+    class Actions:
+        def invoke(self, **kwargs):
+            assert kwargs["concept"] == "Customer"
+            assert kwargs["action_name"] == "lookup_invoices"
+            assert kwargs["key"] == 1
+            return expected
+
+    monkeypatch.setattr(service, "_actions", Actions(), raising=False)
+    assert service.invoke_action("Customer", "lookup_invoices", key=1) == expected
 
 
 def _audit_rows(engine, concept, action) -> list[str]:

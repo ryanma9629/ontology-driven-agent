@@ -1,0 +1,214 @@
+"""Web UI for the demo agent (``oda web``): chat pane + trace pane.
+
+The app is built around factories so the T-Box / A-Box / chat / embedding
+settings are all editable from the page: nothing is constructed at startup
+(lazy build), and applying a config rebuilds the service + chat client and
+drops all sessions. ``uv run oda web`` therefore always starts, with the
+settings resolvable in the browser.
+
+A browser tab drives its own in-memory ``Conversation`` (one per
+``session_id``); its trace events stream over SSE. Sessions are ephemeral
+(ADR-0009).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import queue
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from ...agent import ChatClient, Conversation
+from ...application.service import OdaService
+from ...runtime.config import AgentConfig
+
+ServiceFactory = Callable[[str, str, dict], OdaService]
+ChatFactory = Callable[[dict], ChatClient]
+
+
+class _Session:
+    def __init__(self, conversation: Conversation) -> None:
+        self.conversation = conversation
+        self.events: "queue.Queue[dict]" = queue.Queue()
+        self.busy = False
+
+
+async def iter_events(
+    session: _Session,
+    request: Optional[Request] = None,
+    shutdown_requested: Optional[threading.Event] = None,
+    timeout: float = 15.0,
+    poll_interval: float = 0.1,
+):
+    """Yield SSE events without a blocking wait that delays cancellation.
+
+    Browser tabs keep ``/events`` open for the lifetime of a session.  A
+    synchronous ``Queue.get(timeout=15)`` makes Uvicorn wait up to 15 seconds
+    for that stream when shutting down.  Polling the existing thread-safe
+    queue from an async generator lets cancellation and client disconnects be
+    observed promptly while preserving periodic keepalives.
+    """
+    yield 'data: {"type": "connected"}\n\n'
+
+    keepalive_after = time.monotonic() + max(timeout, 0)
+    while not (
+        shutdown_requested is not None and shutdown_requested.is_set()
+    ) and (request is None or not await request.is_disconnected()):
+        try:
+            event = session.events.get_nowait()
+        except queue.Empty:
+            now = time.monotonic()
+            if now >= keepalive_after:
+                yield ": keepalive\n\n"
+                keepalive_after = now + max(timeout, 0)
+            await asyncio.sleep(max(poll_interval, 0))
+            continue
+        yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+
+
+def create_web_app(
+    service_factory: ServiceFactory,
+    chat_factory: ChatFactory,
+    defaults: dict,
+    agent_config: Optional[AgentConfig] = None,
+    static_dir: Optional[Path] = None,
+) -> FastAPI:
+    """Build the FastAPI app: static UI + /config + /ask + SSE /events.
+
+    ``defaults`` is the initial editable config
+    ``{tbox, abox, chat: {...}, embedding: {...}}`` shown by the page; it is
+    not built until /ask or /config apply.
+    """
+    static_dir = static_dir or (Path(__file__).parent / "static")
+    app = FastAPI()
+    state: dict[str, Any] = {
+        "config": dict(defaults),
+        "service": None,
+        "chat": None,
+        "sessions": {},
+        "shutdown_requested": threading.Event(),
+    }
+    sessions_lock = threading.Lock()
+
+    def _merge(current: dict, patch: dict) -> dict:
+        merged = {k: v for k, v in current.items()}
+        for key in ("tbox", "abox"):
+            if patch.get(key) is not None:
+                merged[key] = patch[key]
+        for group in ("chat", "embedding"):
+            if isinstance(patch.get(group), dict):
+                merged[group] = {**merged.get(group, {}), **patch[group]}
+        return merged
+
+    def _build(cfg: dict) -> None:
+        """Construct the service + chat client from a config (may raise)."""
+        service = service_factory(cfg["tbox"], cfg["abox"], cfg["embedding"])
+        chat = chat_factory(cfg["chat"])
+        state["service"] = service
+        state["chat"] = chat
+
+    def _ensure_built() -> None:
+        if state["service"] is None:
+            _build(state["config"])
+
+    def _get_session(session_id: str) -> _Session:
+        _ensure_built()
+        with sessions_lock:
+            session = state["sessions"].get(session_id)
+            if session is None:
+                box: dict[str, _Session] = {}
+
+                def emit(kind: str, payload: dict) -> None:
+                    box["session"].events.put(
+                        {"type": "trace", "kind": kind, "payload": payload}
+                    )
+
+                session = _Session(
+                    Conversation(
+                        state["service"], state["chat"], trace=emit,
+                        agent_config=agent_config,
+                    )
+                )
+                box["session"] = session
+                state["sessions"][session_id] = session
+            return session
+
+    def _run(session: _Session, question: str) -> None:
+        try:
+            answer = session.conversation.ask(question)
+            session.events.put(
+                {
+                    "type": "answer",
+                    "answer": answer,
+                    "outcome": session.conversation.last_outcome,
+                    "checks": session.conversation.last_checks,
+                    "grounding": session.conversation.last_grounding,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 — surface in the UI
+            session.events.put({"type": "error", "message": str(exc)[:500]})
+        finally:
+            session.busy = False
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(static_dir / "index.html")
+
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+    @app.get("/config")
+    def get_config() -> JSONResponse:
+        return JSONResponse({"config": state["config"], "defaults": defaults})
+
+    @app.post("/config")
+    def apply_config(payload: dict) -> JSONResponse:
+        new_cfg = _merge(state["config"], payload)
+        try:
+            _build(new_cfg)
+        except Exception as exc:  # noqa: BLE001 — report to the page
+            return JSONResponse({"ok": False, "error": str(exc)[:500]}, status_code=400)
+        state["config"] = new_cfg
+        with sessions_lock:
+            state["sessions"].clear()
+        return JSONResponse({"ok": True, "config": new_cfg})
+
+    @app.post("/ask")
+    def ask(payload: dict) -> JSONResponse:
+        session_id = payload.get("session_id")
+        question = (payload.get("question") or "").strip()
+        if not session_id:
+            return JSONResponse({"ok": False, "error": "missing session_id"}, status_code=400)
+        if not question:
+            return JSONResponse({"ok": False, "error": "empty question"}, status_code=400)
+        try:
+            session = _get_session(session_id)
+        except Exception as exc:  # noqa: BLE001 — config/DB problem at first ask
+            return JSONResponse({"ok": False, "error": str(exc)[:500]}, status_code=400)
+        if session.busy:
+            return JSONResponse({"ok": False, "error": "busy"}, status_code=409)
+        session.busy = True
+        threading.Thread(target=_run, args=(session, question), daemon=True).start()
+        return JSONResponse({"ok": True})
+
+    @app.get("/events")
+    async def events(request: Request, session_id: str) -> StreamingResponse:
+        session = _get_session(session_id)
+        return StreamingResponse(
+            iter_events(
+                session,
+                request=request,
+                shutdown_requested=state["shutdown_requested"],
+            ),
+            media_type="text/event-stream",
+        )
+
+    app.state.sessions = state["sessions"]  # test hook
+    app.state.shutdown_requested = state["shutdown_requested"]
+    return app

@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from oda.recall import HashEmbedder, RecallIndex, tbox_hash
-from oda.snapshots import gc_snapshots, list_snapshots, register
+from oda.context.recall import HashEmbedder, RecallIndex, tbox_hash
+from oda.context.recall.snapshots import gc_snapshots, list_snapshots, register
 from oda.tbox.loader import load_tbox
 
 

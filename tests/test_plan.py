@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from oda.errors import OdaError
-from oda.service import OdaService
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox
 
 
@@ -68,7 +68,66 @@ def test_plan_query_all_candidates_are_valid_dsl(service) -> None:
         "customer genre spend",
         {"concepts": ["InvoiceLine"], "group_by": ["track.genre.name"]},
     )
-    from oda.query.dsl import Query
+    from oda.abox.query.dsl import Query
 
     for c in result["candidates"]:
         Query.model_validate(c["dsl"])  # must not raise
+
+
+def test_service_delegates_plan_query_to_query_planner(service, monkeypatch) -> None:
+    class Planner:
+        def plan(self, intent, hints=None):
+            return {"candidates": [{"intent": intent, "hints": hints}]}
+
+    monkeypatch.setattr(service, "_planner", Planner(), raising=False)
+
+    assert service.plan_query("count customers", {"concepts": ["Customer"]}) == {
+        "candidates": [{"intent": "count customers", "hints": {"concepts": ["Customer"]}}]
+    }
+
+
+def test_plan_query_compiles_dependent_multi_hop_aggregate_workflow(service) -> None:
+    result = service.plan_query(
+        "best-selling item, then buyer geography",
+        {
+            "workflow": [
+                {
+                    "id": "winner",
+                    "concepts": ["InvoiceLine"],
+                    "group_by": ["track.album.title"],
+                    "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                    "order_by": [{"property": "sold", "direction": "desc"}],
+                    "limit": 1,
+                },
+                {
+                    "id": "buyers",
+                    "concepts": ["InvoiceLine"],
+                    "depends_on": ["winner"],
+                    "bindings": [{
+                        "from_step": "winner",
+                        "from_path": "track.album.title",
+                        "to_filter": "track.album.title",
+                    }],
+                    "group_by": ["invoice.customer.country"],
+                    "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                    "order_by": [{"property": "sold", "direction": "desc"}],
+                    "limit": 5,
+                },
+            ]
+        },
+    )
+    workflow = result["workflow"]["steps"]
+    assert workflow[0]["dsl"]["group_by"] == ["track.album.title"]
+    assert workflow[0]["dsl"]["traverse"] == []
+    assert workflow[1]["depends_on"] == ["winner"]
+    assert workflow[1]["bindings"][0]["to_filter"] == "track.album.title"
+    assert service.query(workflow[0]["dsl"])["items"]
+
+
+def test_plan_query_rejects_unknown_workflow_dependency(service) -> None:
+    result = service.plan_query(
+        "x",
+        {"workflow": [{"id": "second", "concepts": ["Invoice"], "depends_on": ["missing"]}]},
+    )
+    assert "cannot_plan" in result
+    assert "missing" in result["cannot_plan"]["reason"]

@@ -73,9 +73,11 @@ docker compose up
 
 - `docs/SPEC.md` — product spec (accepted; §0 tracks implementation status and deviations)
 - `oda validate` — T-Box YAML loader/validator (SPEC §4)
-- `oda.query` — query DSL + SQL rewrite engine (SPEC §6), no DB needed
-- `oda.query.executor` — executes compiled queries against PostgreSQL, with pagination and T-Box-named result shaping (§6-§9)
-- `oda.recall` — hybrid (exact + semantic) T-Box recall backed by pgvector (§7, §11)
+- `oda.abox.query` — query DSL + SQL rewrite engine (SPEC §6), no DB needed
+- `oda.abox.query.executor` — executes compiled queries against PostgreSQL, with pagination and T-Box-named result shaping (§6-§9)
+- `oda.context.recall` — hybrid (exact + semantic) T-Box recall backed by pgvector (§7, §11)
+- `oda.application.service` — thin service façade that wires A-Box, context, runtime, and tool APIs
+- `oda.transport.*` / `oda.runtime.*` — REST/MCP/Web/CLI adapters and runtime config/tenant/metrics/tracing modules
 - `oda serve` — REST API: the five tools + API-key auth + `GET /metrics` (Prometheus) + structured request logs
 - `oda mcp` — MCP server (stdio / streamable-http) with the same five tools
 - `oda drift-check` — mapping vs `information_schema` (schema drift, ADR-0005)
@@ -83,7 +85,7 @@ docker compose up
 - HTTP actions execute (auth/headers/body, approval-gated) and the `invoke_action` tool's `dry_run` flag previews SQL effects via a rolled-back transaction and HTTP requests without sending them
 - `oda index` / `oda snapshots` — snapshot lifecycle (SPEC §11)
 - `oda eval-recall` — golden-set recall evaluation, precision@k/recall@k with CI gates (SPEC §13)
-- `oda demo` — reference pull-based agent over any OpenAI-compatible chat endpoint (default: Aliyun MaaS, `ODA_CHAT_MODEL`); interactive TTY sessions get a Textual full-screen TUI, non-TTY falls back to a line REPL; the agent asks `[clarify]` questions instead of guessing when intent is ambiguous, executes independent tool calls in a round concurrently, and answers carry a user-facing grounding section (concepts → query → cited rows → self-check)
+- `oda demo` — reference pull-based agent over any OpenAI-compatible chat endpoint (default: Aliyun MaaS, `ODA_CHAT_MODEL`); it provides a line REPL and one-shot questions; the agent asks `[clarify]` questions instead of guessing when intent is ambiguous, executes independent tool calls in a round concurrently, and answers carry a user-facing grounding section (concepts → query → cited rows → self-check)
 - `oda web` — browser front-end for the same demo agent: a chat pane (Markdown + grounding + self-check) and a trace pane side-by-side, trace events streamed over SSE (per-tab in-memory session); runs bare and resolves tbox/abox/chat/embedding in a settings modal
 - `oda feedback report` — thumbs-down feedback → candidate alias suggestions; repeatedly-failed agent questions → suggest adding a read action/view; dominant failure modes aggregated by tool × error_code (SPEC §13)
 - OpenTelemetry traces: set `ODA_OTEL_ENDPOINT` (OTLP/HTTP) to export tool/service/HTTP spans
@@ -102,13 +104,13 @@ oda index  [--tbox] [--dsn]                 # build the recall index for a snaps
 oda snapshots list|gc [--dsn] [--older-than-days]
 oda eval-recall --tbox --dsn --golden golden.yaml [--k 3] [--min-recall 0.8]
 oda feedback report [--dsn] [--min-downvotes]
-oda demo [--tbox] [--dsn] [--question "..."] [--chat-model ...] [-v|-vv|-vvv]   # reference agent (TUI when interactive, line REPL when piped)
+oda demo [--tbox] [--dsn] [--question "..."] [--chat-model ...] [-v]           # reference agent (line REPL or one-shot question)
 oda web                                                                    # web UI: runs bare; tbox/abox/chat/embedding configurable in the page
 ```
 
 ## Configuration
 
-Engine, service, agent, and TUI parameters are centralized in a YAML file
+Engine, service, and agent parameters are centralized in a YAML file
 (see [`oda.config.yaml.example`](oda.config.yaml.example)). Precedence:
 **env vars > config file > code defaults**. The active file is
 `./oda.config.yaml` by default (`--config <path>` or `ODA_CONFIG` to
@@ -123,7 +125,7 @@ ODA_RECALL_THRESHOLD=0.6 uv run oda demo      # per-run override
 Sections: `engine` (statement timeout), `recall` (threshold/token budget/top-k/
 cap/hash embedder), `query` (depth/row cap), `relate`, `digest`, `service`
 (sample/values limits, feedback thresholds), `agent` (turns/parallelism/
-clarifications/chat timeout), `tui` (trace line cap).
+clarifications/chat timeout).
 
 ## Embedding configuration
 

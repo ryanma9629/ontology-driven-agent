@@ -7,12 +7,14 @@ join tables, raw-condition links, self-referential links, missing keys.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from oda.query.dsl import Query
-from oda.query.errors import QueryError
-from oda.query.rewrite import build_query
+from oda.abox.query.dsl import Query
+from oda.abox.query.errors import QueryError
+from oda.abox.query.rewrite import build_query
 from oda.tbox.loader import parse_tbox
 
 TBOX_RAW = {
@@ -269,6 +271,34 @@ def test_where_operator_map_combined_with_and(tbox) -> None:
     s = sql(cq)
     assert "orders.total >" in s
     assert "orders.total <=" in s
+
+
+def test_where_datetime_coerces_iso_date_strings_to_timestamp_parameters(tbox) -> None:
+    """A datetime range must reach PostgreSQL as timestamps, not VARCHAR values."""
+    compiled = build_query(
+        tbox,
+        Query(select="Order", where={"created_at": {"$gte": "2021-01-01", "$lt": "2022-01-01"}}),
+    ).statement.compile(dialect=postgresql.dialect())
+
+    timestamp_values = {value for value in compiled.params.values() if isinstance(value, datetime)}
+    assert timestamp_values == {datetime(2021, 1, 1), datetime(2022, 1, 1)}
+
+
+def test_where_datetime_in_list_coerces_iso_date_strings_to_timestamp_parameters(tbox) -> None:
+    compiled = build_query(
+        tbox,
+        Query(select="Order", where={"created_at": ["2021-01-01", "2022-01-01"]}),
+    ).statement.compile(dialect=postgresql.dialect())
+
+    timestamp_list = next(value for value in compiled.params.values() if isinstance(value, list))
+    assert timestamp_list == [datetime(2021, 1, 1), datetime(2022, 1, 1)]
+
+
+def test_where_datetime_rejects_non_iso_value_before_database_execution(tbox) -> None:
+    with pytest.raises(QueryError) as exc:
+        build_query(tbox, Query(select="Order", where={"created_at": {"$gte": "next Tuesday"}}))
+
+    assert exc.value.code == "validation_error"
 
 
 def test_where_contains_is_ilike(tbox) -> None:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from oda.recall import HashEmbedder, RecallError, RecallIndex, tbox_hash
+from oda.context.recall import HashEmbedder, RecallError, RecallIndex, tbox_hash
 from oda.tbox.loader import load_tbox
 
 
