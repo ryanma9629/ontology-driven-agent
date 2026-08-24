@@ -114,7 +114,7 @@
     {
       "name": "query_ontology",
       "summary": "Read A-Box instances with the validated structured query DSL; date ranges use operators such as invoice_date: {$gte: YYYY-MM-DD}.",
-      "when_to_use": "Use only after identifying the concept and fields; enable refs when the answer needs data attribution.",
+      "when_to_use": "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters and having only for aggregate aliases.",
       "input_schema": {
         "$defs": {
           "AggregateSpec": {
@@ -639,7 +639,7 @@
     {
       "name": "plan_query",
       "summary": "Compile an analytical intent into validated candidate query DSLs.",
-      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution.",
+      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; hints.path must be a list of concept names, while dotted strings are property paths. Use expand, column_stats, or sample for field details.",
       "input_schema": {
         "properties": {
           "intent": {

@@ -68,6 +68,16 @@ def test_example_configuration_file_is_loadable(monkeypatch) -> None:
     assert config.rate_limit.enabled is True
     assert config.embedding.model is None
     assert config.chat.model is None
+    assert config.chat.api_key is None
+
+
+def test_env_example_requires_independent_chat_api_key() -> None:
+    env_example = Path(".env.example").read_text(encoding="utf-8")
+    configuration = Path("docs/CONFIGURATION.md").read_text(encoding="utf-8")
+
+    assert "ODA_CHAT_API_KEY=" in env_example
+    assert "ODA_CHAT_API_KEY (defaults to ODA_EMBEDDING_API_KEY)" not in env_example
+    assert "falls back to `ODA_EMBEDDING_API_KEY`" not in configuration
 
 
 def test_env_overrides_yaml(monkeypatch, tmp_path) -> None:

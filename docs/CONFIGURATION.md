@@ -79,7 +79,7 @@ service layer itself does not need a chat model.
 |---|---|---|
 | `ODA_CHAT_MODEL` | `chat.model` | yes |
 | `ODA_CHAT_BASE_URL` | `chat.base_url` | yes |
-| `ODA_CHAT_API_KEY` | falls back to `ODA_EMBEDDING_API_KEY` | yes |
+| `ODA_CHAT_API_KEY` | `chat.api_key` | yes |
 | `ODA_CHAT_TIMEOUT` | `agent.chat_timeout` | no |
 | `ODA_MAX_TURNS` | `agent.max_turns` | no |
 

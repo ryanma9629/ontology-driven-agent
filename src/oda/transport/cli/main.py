@@ -518,9 +518,7 @@ def _chat_settings(args: argparse.Namespace):
         or os.environ.get("ODA_CHAT_MODEL")
         or config.chat.model
     )
-    chat_key = args.chat_api_key or os.environ.get("ODA_CHAT_API_KEY") or os.environ.get(
-        "ODA_EMBEDDING_API_KEY"
-    )
+    chat_key = args.chat_api_key or os.environ.get("ODA_CHAT_API_KEY") or config.chat.api_key
     chat_timeout = args.chat_timeout or float(
         os.environ.get("ODA_CHAT_TIMEOUT") or config.agent.chat_timeout
     )
@@ -539,7 +537,7 @@ def _require_chat(args: argparse.Namespace) -> int:
         print("\u2717 ODA_CHAT_MODEL (or config chat.model) is not set", file=sys.stderr)
         return 1
     if not chat_key:
-        print("\u2717 ODA_CHAT_API_KEY (or ODA_EMBEDDING_API_KEY) is not set", file=sys.stderr)
+        print("\u2717 ODA_CHAT_API_KEY (or config chat.api_key) is not set", file=sys.stderr)
         return 1
     return 0
 
@@ -571,7 +569,7 @@ def _run_web(args: argparse.Namespace) -> int:
         "chat": {
             "model": args.chat_model or os.environ.get("ODA_CHAT_MODEL") or config.chat.model or "",
             "base_url": args.chat_base_url or os.environ.get("ODA_CHAT_BASE_URL") or config.chat.base_url or "",
-            "api_key": args.chat_api_key or os.environ.get("ODA_CHAT_API_KEY") or os.environ.get("ODA_EMBEDDING_API_KEY") or "",
+            "api_key": args.chat_api_key or os.environ.get("ODA_CHAT_API_KEY") or config.chat.api_key or "",
         },
         "embedding": {
             "model": args.embedding_model or os.environ.get("ODA_EMBEDDING_MODEL") or config.embedding.model or "",

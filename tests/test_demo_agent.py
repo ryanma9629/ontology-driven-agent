@@ -73,6 +73,113 @@ def test_five_tool_specs_registered() -> None:
     }
 
 
+def test_prompt_says_workflow_steps_must_be_verified_individually() -> None:
+    from oda.agent.prompts import SYSTEM_PROMPT
+
+    assert "Do not pass a plan_query workflow object to verify" in SYSTEM_PROMPT
+    assert "verify individual workflow step DSLs" in SYSTEM_PROMPT
+
+
+def test_prompt_explains_plan_query_hint_and_having_boundaries() -> None:
+    from oda.agent.prompts import SYSTEM_PROMPT
+
+    assert "plan_query hints support only" in SYSTEM_PROMPT
+    assert "Do not pass include_properties to plan_query" in SYSTEM_PROMPT
+    assert "hints.path must be a list of concept names" in SYSTEM_PROMPT
+    assert "not a string like A -> B" in SYSTEM_PROMPT
+    assert "having keys must be aggregate aliases" in SYSTEM_PROMPT
+    assert "raw field filters belong in where" in SYSTEM_PROMPT
+
+
+def test_verify_validation_error_explains_single_query_contract(service) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    result = _run_tool(
+        service,
+        "verify",
+        {
+            "query": {"workflow": {"steps": []}},
+            "claims": [{"path": "count", "op": "=", "value": 1}],
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "validation_error"
+    assert "single query DSL" in result["error"]["hint"]
+    assert "workflow step" in result["error"]["hint"]
+
+
+def test_plan_query_validation_error_explains_supported_hint_fields(service) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    result = _run_tool(
+        service,
+        "plan_query",
+        {
+            "intent": "track duration and sales",
+            "hints": {
+                "concepts": ["Track"],
+                "include_properties": ["milliseconds"],
+            },
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "validation_error"
+    assert "plan_query hints support only" in result["error"]["hint"]
+    assert "expand, column_stats, or sample" in result["error"]["hint"]
+
+
+def test_plan_query_validation_error_explains_path_must_be_concept_list(service) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    result = _run_tool(
+        service,
+        "plan_query",
+        {
+            "intent": "compare customer country music preference",
+            "hints": {
+                "concepts": ["Customer"],
+                "path": "Customer -> Invoice -> InvoiceLine -> Track -> Genre",
+            },
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "validation_error"
+    assert "hints.path must be a list of concept names" in result["error"]["hint"]
+    assert "Customer\", \"Invoice\", \"InvoiceLine\"" in result["error"]["hint"]
+    assert "dotted strings are property paths" in result["error"]["hint"]
+
+
+def test_query_having_validation_error_explains_aggregate_aliases(service) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    result = _run_tool(
+        service,
+        "query_ontology",
+        {
+            "query": {
+                "select": "Track",
+                "group_by": ["milliseconds"],
+                "aggregate": [
+                    {
+                        "function": "sum",
+                        "property": "invoice_lines.quantity",
+                        "alias": "tracks_with_sales",
+                    }
+                ],
+                "having": {"invoice_lines.quantity": {"$gt": 0}},
+            },
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "validation_error"
+    assert "having keys must be aggregate aliases" in result["error"]["hint"]
+    assert "Use where for raw field filters" in result["error"]["hint"]
+
+
 def test_agent_recalls_then_answers(service) -> None:
     calls: list[dict] = []
 

@@ -72,3 +72,4 @@ agent:
 chat:
   model: null      # e.g. qwen3.7-plus
   base_url: null   # e.g. https://your-chat-endpoint/v1
+  api_key: null    # never commit a real key; do not reuse embedding keys by default

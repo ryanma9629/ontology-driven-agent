@@ -85,9 +85,13 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             f"{'.'.join(str(p) for p in e['loc']) or '<root>'}: {e['msg']}"
             for e in exc.errors()
         ]
+        hint = _validation_hint(name, details)
+        error = {"code": "validation_error", "message": "; ".join(details)}
+        if hint:
+            error["hint"] = hint
         return {
             "ok": False,
-            "error": {"code": "validation_error", "message": "; ".join(details)},
+            "error": error,
         }
     except Exception as exc:  # noqa: BLE001 - the model should see failures as data
         logger.exception("tool %s failed", name)
@@ -95,6 +99,37 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             "ok": False,
             "error": {"code": "internal_error", "message": str(exc)[:200]},
         }
+
+
+def _validation_hint(name: str, details: list[str]) -> Optional[str]:
+    message = "; ".join(details)
+    if name == "verify":
+        return (
+            "verify accepts one single query DSL and claim list. Do not pass "
+            "a plan_query workflow object; verify individual workflow step "
+            "DSLs, or explain derived calculations from workflow execution "
+            "evidence."
+        )
+    if name == "plan_query" and "Extra inputs are not permitted" in message:
+        return (
+            "plan_query hints support only concepts, path, group_by, aggregate, "
+            "filter, top_n, order_by, limit, and workflow. For field details, "
+            "use expand, column_stats, or sample instead of inventing hint fields."
+        )
+    if name == "plan_query" and "path:" in message and "valid list" in message:
+        return (
+            "hints.path must be a list of concept names, for example "
+            "[\"Customer\", \"Invoice\", \"InvoiceLine\", \"Track\", \"Genre\"]. "
+            "Do not pass a string such as 'Customer -> Invoice'; dotted strings "
+            "are property paths for group_by, filter, aggregate.property, or order_by."
+        )
+    if name == "query_ontology" and "having key" in message and "aggregate alias" in message:
+        return (
+            "In aggregate queries, having keys must be aggregate aliases. "
+            "Use where for raw field filters, or give the aggregate an alias "
+            "and reference that alias from having."
+        )
+    return None
 
 
 def _run_traced_tool(

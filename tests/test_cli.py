@@ -1,5 +1,6 @@
 """CLI surface regression tests."""
 
+import argparse
 import importlib
 import json
 from pathlib import Path
@@ -91,6 +92,29 @@ def test_demo_cli_mode_uses_repl_runner(monkeypatch) -> None:
     monkeypatch.setattr(cli, "_run_demo", lambda args: 42)
 
     assert main(["demo", "--cli"]) == 42
+
+
+def test_demo_chat_key_does_not_fallback_to_embedding_key(monkeypatch) -> None:
+    import dotenv
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda: None)
+    monkeypatch.delenv("ODA_CONFIG", raising=False)
+    monkeypatch.delenv("ODA_CHAT_API_KEY", raising=False)
+    monkeypatch.setenv("ODA_EMBEDDING_API_KEY", "embedding-key")
+    monkeypatch.setenv("ODA_CHAT_MODEL", "chat-model")
+    monkeypatch.setenv("ODA_CHAT_BASE_URL", "https://chat.example/v1")
+
+    args = argparse.Namespace(
+        config="/nonexistent.yaml",
+        chat_api_key=None,
+        chat_model=None,
+        chat_base_url=None,
+        chat_timeout=None,
+        max_turns=None,
+    )
+
+    _, chat_key, _, _, _, _ = cli._chat_settings(args)
+    assert chat_key is None
 
 
 def test_validate_strict_passes_chinook_contract(capsys) -> None:

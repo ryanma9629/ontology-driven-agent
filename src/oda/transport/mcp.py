@@ -65,7 +65,8 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         include_refs: bool = False,
     ) -> dict:
         """Fetch A-Box instances with a structured JSON query (optional digest
-        and answer-level attribution refs)."""
+        and answer-level attribution refs). In aggregate queries, use where for
+        raw field filters and having only for aggregate aliases."""
         return invoke_tool(
             "query_ontology",
             lambda: service.query(query, cursor=cursor, digest=digest, include_refs=include_refs),
@@ -125,7 +126,11 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
     @mcp.tool()
     @guard
     def plan_query(intent: str, hints: Optional[dict] = None) -> dict:
-        """Compile an intent (+ optional anchors) into validated candidate DSLs."""
+        """Compile an intent (+ optional anchors) into validated candidate DSLs.
+        Hints support concepts, path, group_by, aggregate, filter, top_n,
+        order_by, limit, and workflow; hints.path must be a list of concept
+        names, while dotted strings are property paths. Use expand,
+        column_stats, or sample for field details."""
         return invoke_tool("plan_query", lambda: service.plan_query(intent, hints))
 
     @mcp.tool()

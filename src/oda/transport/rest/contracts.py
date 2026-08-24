@@ -84,7 +84,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "query_ontology",
         "Read A-Box instances with the validated structured query DSL; date ranges use operators such as invoice_date: {$gte: YYYY-MM-DD}.",
-        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution.",
+        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters and having only for aggregate aliases.",
         QueryRequest,
         "Rows, pagination information, optional digest, and optional attribution references.",
         "validation_error", "unknown_concept", "query_too_expensive", "schema_drift", "db_error",
@@ -132,7 +132,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "plan_query",
         "Compile an analytical intent into validated candidate query DSLs.",
-        "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution.",
+        "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; hints.path must be a list of concept names, while dotted strings are property paths. Use expand, column_stats, or sample for field details.",
         PlanQueryRequest,
         "Candidate DSL queries, grounding context, and notes about unresolved ambiguity.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",

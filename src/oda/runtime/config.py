@@ -95,11 +95,12 @@ class EmbeddingConfig(BaseModel):
 
 
 class ChatConfig(BaseModel):
-    """Demo chat model. No code defaults: model/base_url must be configured
+    """Demo chat model. No code defaults: model/base_url/api_key must be configured
     (env ODA_CHAT_* or this file)."""
 
     model: Optional[str] = None
     base_url: Optional[str] = None
+    api_key: Optional[str] = None
 
 
 class OdaConfig(BaseModel):

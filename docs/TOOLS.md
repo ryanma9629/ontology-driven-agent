@@ -48,7 +48,7 @@ Return the complete definition of one object type.
 
 Read A-Box instances with the validated structured query DSL; date ranges use operators such as invoice_date: {$gte: YYYY-MM-DD}.
 
-**When to use:** Use only after identifying the concept and fields; enable refs when the answer needs data attribution.
+**When to use:** Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters and having only for aggregate aliases.
 
 **Available through:** REST `/tools/query_ontology`, MCP, Demo Agent.
 
@@ -167,7 +167,7 @@ Return a small set of real instances for one object type.
 
 Compile an analytical intent into validated candidate query DSLs.
 
-**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution.
+**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; hints.path must be a list of concept names, while dotted strings are property paths. Use expand, column_stats, or sample for field details.
 
 **Available through:** REST `/tools/plan_query`, MCP, Demo Agent.
 
