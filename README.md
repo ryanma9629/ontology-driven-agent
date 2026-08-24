@@ -31,7 +31,9 @@ uv run oda demo \
   --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
 ```
 
-The demo opens at `http://127.0.0.1:8002` by default. Use the line REPL instead:
+The demo opens at `http://127.0.0.1:8002` by default. The Web UI includes a
+read-only ontology modal for browsing the loaded T-Box definitions and A-Box
+database structure without exposing data rows. Use the line REPL instead:
 
 ```bash
 uv run oda demo --cli \

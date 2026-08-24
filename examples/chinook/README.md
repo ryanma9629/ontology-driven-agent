@@ -48,6 +48,10 @@ uv run oda demo \
   --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
 ```
 
+The Web UI includes a read-only ontology modal. It shows the current T-Box
+domains, concepts, properties, links, and actions, plus the A-Box table/column
+structure used by the demo. It does not show sample rows or business data.
+
 One-line form:
 
 ```bash
@@ -63,9 +67,11 @@ uv run oda demo --cli \
   -v
 ```
 
-Both modes require chat and embedding configuration through `oda.config.yaml`,
-`.env`, or `ODA_*` environment variables. The database setup script only
-recreates the Chinook A-Box source.
+Both demo modes require chat and embedding configuration through
+`oda.config.yaml`, `.env`, or `ODA_*` environment variables. Chat settings are
+only for this reference demo agent; MCP/REST service mode gets the LLM from the
+external agent client. The database setup script only recreates the Chinook
+A-Box source.
 
 Configuration details: [`docs/CONFIGURATION.md`](../../docs/CONFIGURATION.md).
 

@@ -67,19 +67,26 @@ rebuild the recall index:
 uv run oda index --tbox <tbox.yaml> --abox <postgres-dsn>
 ```
 
-## Demo chat model
+## Reference demo agent settings
 
-`oda demo` uses an OpenAI-compatible `/chat/completions` endpoint. The service
-layer itself does not need a chat model; only the bundled reference demo agent
-does.
+These settings are demo-only. `oda serve` and `oda mcp` expose ontology tools
+to an external agent; that agent and its MCP client provide the LLM. The Oda
+service layer itself does not need a chat model.
 
-| Environment variable | Config key | Required for `oda demo` |
+`oda demo` uses an OpenAI-compatible `/chat/completions` endpoint:
+
+| Environment variable | Config key | Required for `oda demo --cli` / ask in Web demo |
 |---|---|---|
 | `ODA_CHAT_MODEL` | `chat.model` | yes |
 | `ODA_CHAT_BASE_URL` | `chat.base_url` | yes |
 | `ODA_CHAT_API_KEY` | falls back to `ODA_EMBEDDING_API_KEY` | yes |
 | `ODA_CHAT_TIMEOUT` | `agent.chat_timeout` | no |
 | `ODA_MAX_TURNS` | `agent.max_turns` | no |
+
+Other `agent.*` fields, such as `max_parallel_tools` and
+`max_clarifications`, also apply only to the bundled reference demo agent.
+They are not service admission controls and are not required for MCP/REST
+deployments.
 
 ## Engine and connection pool
 
@@ -150,6 +157,9 @@ agent:
   chat_timeout: 300
 ```
 
+The `agent` block above is demo-only. The other blocks are service/tool
+settings.
+
 ## Multi-tenancy
 
 For REST deployments, set `ODA_TENANTS` to a tenants YAML file. Each tenant can
@@ -160,6 +170,8 @@ Single-tenant local development can use `--api-key dev` on `oda serve` instead.
 ## Local `.env`
 
 `oda demo`, `oda mcp`, and service construction load `.env` where applicable.
+For MCP/REST service use, configure T-Box, A-Box, embedding, and service
+limits; do not configure `chat.*` unless you also use `oda demo`.
 Use `.env.example` as a template:
 
 ```bash

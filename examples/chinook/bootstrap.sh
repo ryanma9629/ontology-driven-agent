@@ -186,6 +186,7 @@ Run the CLI demo:
 Evaluate recall:
   uv run oda eval-recall --tbox examples/chinook/tbox.yaml --abox "$abox_dsn" --golden examples/chinook/recall_golden.yaml
 
-Note: demo and eval-recall still need your chat and embedding settings in
-oda.config.yaml, .env, or ODA_* environment variables.
+Note: demo needs chat + embedding settings; eval-recall only needs embedding
+settings. Configure them in oda.config.yaml, .env, or ODA_* environment
+variables.
 EOF

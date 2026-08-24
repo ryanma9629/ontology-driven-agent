@@ -112,7 +112,7 @@ def _add_service_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--abox",
         default=None,
-        help="A-Box PostgreSQL DSN (env ODA_ABOX; default: 127.0.0.1:55433/chinook)",
+        help="A-Box PostgreSQL DSN (env ODA_ABOX; required for service commands)",
     )
     parser.add_argument(
         "--dsn",
@@ -985,16 +985,24 @@ Run `oda <command> --help` for command-specific options.""",
     pe.add_argument("--min-recall", type=float, default=None, help="CI gate: min mean recall@k")
 
     def _add_chat_args(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--chat-model", default=None, help="chat model (env ODA_CHAT_MODEL)")
-        parser.add_argument("--chat-base-url", default=None, help="chat base URL (env ODA_CHAT_BASE_URL)")
-        parser.add_argument("--chat-api-key", default=None, help="chat API key (env ODA_CHAT_API_KEY)")
+        parser.add_argument("--chat-model", default=None, help="demo-only chat model (env ODA_CHAT_MODEL)")
+        parser.add_argument(
+            "--chat-base-url",
+            default=None,
+            help="demo-only chat base URL (env ODA_CHAT_BASE_URL)",
+        )
+        parser.add_argument(
+            "--chat-api-key",
+            default=None,
+            help="demo-only chat API key (env ODA_CHAT_API_KEY)",
+        )
         parser.add_argument(
             "--chat-timeout", type=float, default=None,
-            help="chat read timeout in seconds (env ODA_CHAT_TIMEOUT; default 300)",
+            help="demo-only chat read timeout in seconds (env ODA_CHAT_TIMEOUT; default 300)",
         )
         parser.add_argument(
             "--max-turns", type=int, default=None,
-            help="max tool-loop turns per question (env ODA_MAX_TURNS; default 16)",
+            help="demo-only tool-loop turns per question (env ODA_MAX_TURNS; default 8)",
         )
 
     pdemo = sub.add_parser(

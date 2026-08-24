@@ -52,12 +52,6 @@ service:
   question_min_failures: 2
   error_min_failures: 1
 
-agent:
-  max_turns: 8
-  max_parallel_tools: 4
-  max_clarifications: 2
-  chat_timeout: 300
-
 # OpenAI-compatible embedding endpoint — NO code defaults, must be set here
 # or via ODA_EMBEDDING_*.
 embedding:
@@ -65,7 +59,16 @@ embedding:
   base_url: null   # e.g. https://your-embedding-endpoint/v1
   api_key: null    # never commit a real key
 
-# Demo chat model — NO code defaults, must be set here or via ODA_CHAT_*.
+# Reference demo agent settings.
+# These are not used by `oda serve` or `oda mcp`; external MCP clients provide
+# their own LLM/agent loop.
+agent:
+  max_turns: 8
+  max_parallel_tools: 4
+  max_clarifications: 2
+  chat_timeout: 300
+
+# Demo chat model — only needed by `oda demo`.
 chat:
   model: null      # e.g. qwen3.7-plus
   base_url: null   # e.g. https://your-chat-endpoint/v1

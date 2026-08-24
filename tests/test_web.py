@@ -92,6 +92,33 @@ def test_trace_payloads_use_a_progressive_json_tree() -> None:
     assert ".json-node" in styles
 
 
+def test_ontology_modal_static_shell_exists() -> None:
+    page = Path("src/oda/transport/web/static/index.html").read_text(encoding="utf-8")
+    source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")
+    styles = Path("src/oda/transport/web/static/style.css").read_text(encoding="utf-8")
+
+    assert 'id="toggle-ontology"' in page
+    assert 'id="side-pane"' in page
+    assert 'id="ontology-modal"' in page
+    assert 'id="ontology-panel"' in page
+    assert 'id="close-ontology"' in page
+    assert 'class="side-tab' not in page
+    assert 'data-side-tab="ontology"' not in page
+    assert 'data-ontology-tab="overview"' in page
+    assert 'data-ontology-tab="tbox"' in page
+    assert 'data-ontology-tab="abox"' in page
+    assert 'fetch("/ontology")' in source
+    assert "function renderOntology" in source
+    assert "function renderTBoxBrowser" in source
+    assert "function renderABoxBrowser" in source
+    assert "function openOntologyModal" in source
+    assert "function closeOntologyModal" in source
+    assert "setSideTab" not in source
+    assert ".ontology-card" in styles
+    assert ".ontology-tabs" in styles
+    assert ".ontology-modal-body" in styles
+
+
 def test_llm_tool_calls_trace_has_no_leading_icon() -> None:
     source = (Path("src/oda/transport/web/static/app.js")).read_text(encoding="utf-8")
 
@@ -327,6 +354,32 @@ def test_config_get_returns_defaults(engine) -> None:
     assert body["config"]["tbox"] == "examples/chinook/tbox.yaml"
     assert "chat" in body["config"]
     assert "embedding" in body["config"]
+
+
+def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:
+    client = TestClient(_fixed_app(engine))
+
+    response = client.get("/ontology")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["config"]["tbox"] == "examples/chinook/tbox.yaml"
+    assert "oda@" not in body["config"]["abox"]
+    assert body["readiness"]["ok"] is True
+    assert body["tbox"]["summary"]["object_types"] == 10
+    assert body["tbox"]["summary"]["properties"] == 56
+    assert any(domain["name"] == "catalog" for domain in body["tbox"]["domains"])
+    track = next(concept for concept in body["tbox"]["concepts"] if concept["name"] == "Track")
+    assert track["source"] == "track"
+    assert track["key"] == ["track_id"]
+    assert any(prop["name"] == "unit_price" for prop in track["properties"])
+    assert any(link["name"] == "album" and link["target"] == "Album" for link in track["links"])
+    assert body["abox"]["summary"]["tables"] >= 10
+    table = next(table for table in body["abox"]["tables"] if table["name"] == "track")
+    assert "columns" in table
+    assert "foreign_keys" in table
+    assert "samples" not in table["columns"][0]
+    assert "Track" in table["mapped_concepts"]
 
 
 def test_config_apply_updates_and_drops_sessions(engine) -> None:

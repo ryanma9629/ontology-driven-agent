@@ -11,6 +11,13 @@ const copyBtn = $("#copy-trace");
 const questionEl = $("#question");
 const sendEl = $("#send");
 const statusEl = $("#status");
+const sidePaneEl = $("#side-pane");
+const ontologyModalEl = $("#ontology-modal");
+const ontologyStatusEl = $("#ontology-status");
+const ontologyOverviewEl = $("#ontology-overview");
+const ontologyTBoxEl = $("#ontology-tbox");
+const ontologyABoxEl = $("#ontology-abox");
+let ontologyData = null;
 
 function newSessionId() {
   return (crypto.randomUUID && crypto.randomUUID()) ||
@@ -133,6 +140,259 @@ function renderJsonTree(value) {
     tree.appendChild(renderJsonEntry("value", value));
   }
   return tree;
+}
+
+function elem(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function clear(node) {
+  node.replaceChildren();
+}
+
+function card(label, value) {
+  const node = elem("div", "ontology-card");
+  node.append(elem("span", "label", label), elem("span", "value", String(value)));
+  return node;
+}
+
+function smallTable(headers, rows) {
+  const table = elem("table", "ontology-table");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  headers.forEach((header) => headRow.appendChild(elem("th", "", header)));
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement("tbody");
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = elem("td", "ontology-meta", "—");
+    td.colSpan = headers.length;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+  rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    row.forEach((cell) => tr.appendChild(elem("td", "", cell == null ? "" : String(cell))));
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  return table;
+}
+
+function kv(items) {
+  const dl = elem("dl", "ontology-kv");
+  items.forEach(([key, value]) => {
+    dl.append(elem("dt", "", key), elem("dd", "", value == null || value === "" ? "—" : String(value)));
+  });
+  return dl;
+}
+
+function chipList(values) {
+  const wrap = document.createElement("div");
+  (values || []).forEach((value) => wrap.appendChild(elem("span", "ontology-chip", value)));
+  if (!wrap.childNodes.length) wrap.appendChild(elem("span", "ontology-meta", "—"));
+  return wrap;
+}
+
+function renderOverview(data) {
+  clear(ontologyOverviewEl);
+  const t = data.tbox.summary;
+  const a = data.abox.summary;
+  const ready = data.readiness?.ok ? "ready" : "not ready";
+
+  const grid = elem("div", "ontology-grid");
+  grid.append(
+    card("T-Box objects", t.object_types),
+    card("properties", t.properties),
+    card("links", t.links),
+    card("actions", t.actions),
+    card("A-Box tables", a.tables),
+    card("columns", a.columns),
+    card("pgvector", ready),
+  );
+  ontologyOverviewEl.appendChild(grid);
+
+  ontologyOverviewEl.appendChild(elem("div", "ontology-section-title", "Current binding"));
+  ontologyOverviewEl.appendChild(kv([
+    ["tbox", data.config.tbox],
+    ["abox", data.config.abox],
+    ["schemas", (data.abox.schemas || []).join(", ")],
+  ]));
+
+  ontologyOverviewEl.appendChild(elem("div", "ontology-section-title", "Domains"));
+  const domains = elem("div", "ontology-list");
+  (data.tbox.domains || []).forEach((domain) => {
+    const item = elem("details", "");
+    const summary = document.createElement("summary");
+    summary.append(elem("span", "ontology-name", domain.name));
+    summary.append(elem("span", "ontology-meta", domain.description));
+    item.appendChild(summary);
+    domains.appendChild(item);
+  });
+  ontologyOverviewEl.appendChild(domains);
+}
+
+function renderConceptDetail(concept) {
+  const detail = elem("div", "ontology-detail");
+  detail.appendChild(elem("p", "ontology-desc", concept.description));
+  detail.appendChild(kv([
+    ["domain", concept.domain],
+    ["source", concept.source],
+    ["key", (concept.key || []).join(", ")],
+    ["title", concept.title],
+  ]));
+  detail.appendChild(elem("div", "ontology-section-title", "aliases"));
+  detail.appendChild(chipList(concept.aliases));
+
+  detail.appendChild(elem("div", "ontology-section-title", "properties"));
+  detail.appendChild(smallTable(
+    ["name", "type", "source", "description"],
+    (concept.properties || []).map((p) => [p.name, p.type, p.source || p.name, p.description]),
+  ));
+
+  detail.appendChild(elem("div", "ontology-section-title", "links"));
+  detail.appendChild(smallTable(
+    ["name", "cardinality", "target", "inverse", "description"],
+    (concept.links || []).map((l) => [l.name, l.cardinality, l.target, l.inverse || "—", l.description]),
+  ));
+
+  detail.appendChild(elem("div", "ontology-section-title", "actions"));
+  detail.appendChild(smallTable(
+    ["name", "effect", "write", "idempotent", "description"],
+    (concept.actions || []).map((a) => [a.name, a.effect, a.write ? "yes" : "no", a.idempotent ? "yes" : "no", a.description]),
+  ));
+  return detail;
+}
+
+function renderTBoxBrowser(data) {
+  clear(ontologyTBoxEl);
+  const byDomain = new Map();
+  (data.tbox.concepts || []).forEach((concept) => {
+    const domain = concept.domain || "ungrouped";
+    if (!byDomain.has(domain)) byDomain.set(domain, []);
+    byDomain.get(domain).push(concept);
+  });
+  for (const [domain, concepts] of byDomain.entries()) {
+    ontologyTBoxEl.appendChild(elem("div", "ontology-section-title", domain));
+    const list = elem("div", "ontology-list");
+    concepts.forEach((concept) => {
+      const item = elem("details", "");
+      const summary = document.createElement("summary");
+      summary.append(elem("span", "ontology-name", concept.name));
+      summary.append(elem(
+        "span",
+        "ontology-meta",
+        `${(concept.properties || []).length} properties · ${(concept.links || []).length} links · ${(concept.actions || []).length} actions`,
+      ));
+      item.append(summary, renderConceptDetail(concept));
+      list.appendChild(item);
+    });
+    ontologyTBoxEl.appendChild(list);
+  }
+}
+
+function renderTableDetail(table) {
+  const detail = elem("div", "ontology-detail");
+  detail.appendChild(kv([
+    ["schema", table.schema],
+    ["kind", table.kind],
+    ["rows", table.row_count],
+    ["role", table.source_role],
+    ["primary key", (table.primary_key || []).join(", ")],
+    ["mapped", (table.mapped_concepts || []).join(", ")],
+  ]));
+  detail.appendChild(elem("div", "ontology-section-title", "columns"));
+  detail.appendChild(smallTable(
+    ["name", "type", "nullable", "pk", "fk"],
+    (table.columns || []).map((c) => [
+      c.name,
+      c.type,
+      c.nullable ? "yes" : "no",
+      c.primary_key ? "yes" : "no",
+      (c.foreign_key || []).map((fk) => `${fk.target_table}.${fk.target_column}`).join(", "),
+    ]),
+  ));
+  detail.appendChild(elem("div", "ontology-section-title", "foreign keys"));
+  detail.appendChild(smallTable(
+    ["columns", "target"],
+    (table.foreign_keys || []).map((fk) => [
+      (fk.columns || []).join(", "),
+      `${fk.target_schema}.${fk.target_table}(${(fk.target_columns || []).join(", ")})`,
+    ]),
+  ));
+  return detail;
+}
+
+function renderABoxBrowser(data) {
+  clear(ontologyABoxEl);
+  const bySchema = new Map();
+  (data.abox.tables || []).forEach((table) => {
+    if (!bySchema.has(table.schema)) bySchema.set(table.schema, []);
+    bySchema.get(table.schema).push(table);
+  });
+  for (const [schema, tables] of bySchema.entries()) {
+    ontologyABoxEl.appendChild(elem("div", "ontology-section-title", schema));
+    const list = elem("div", "ontology-list");
+    tables.forEach((table) => {
+      const item = elem("details", "");
+      const summary = document.createElement("summary");
+      summary.append(elem("span", "ontology-name", table.name));
+      summary.append(elem(
+        "span",
+        "ontology-meta",
+        `${table.kind} · ${(table.columns || []).length} cols · pk ${(table.primary_key || []).join(", ") || "—"}`,
+      ));
+      item.append(summary, renderTableDetail(table));
+      list.appendChild(item);
+    });
+    ontologyABoxEl.appendChild(list);
+  }
+}
+
+function renderOntology(data) {
+  renderOverview(data);
+  renderTBoxBrowser(data);
+  renderABoxBrowser(data);
+}
+
+function openOntologyModal() {
+  ontologyModalEl.classList.remove("hidden");
+  loadOntology();
+}
+
+function closeOntologyModal() {
+  ontologyModalEl.classList.add("hidden");
+}
+
+async function loadOntology(force = false) {
+  if (ontologyData && !force) return;
+  ontologyStatusEl.classList.remove("error");
+  ontologyStatusEl.textContent = "loading ontology…";
+  try {
+    const res = await fetch("/ontology");
+    const body = await res.json();
+    if (!res.ok || body.ok === false) throw new Error(body.error || `request failed: ${res.status}`);
+    ontologyData = body;
+    renderOntology(body);
+    ontologyStatusEl.textContent = "read-only T-Box and A-Box structure";
+  } catch (err) {
+    ontologyStatusEl.classList.add("error");
+    ontologyStatusEl.textContent = err.message || "failed to load ontology";
+  }
+}
+
+function setOntologyTab(tab) {
+  document.querySelectorAll(".ontology-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.ontologyTab === tab);
+  });
+  for (const view of document.querySelectorAll(".ontology-view")) {
+    view.classList.toggle("active", view.id === `ontology-${tab}`);
+  }
 }
 
 function renderTrace(event) {
@@ -282,7 +542,25 @@ $("#ask-form").addEventListener("submit", async (e) => {
 
 /* ---------- controls ---------- */
 $("#toggle-trace").addEventListener("click", () => {
-  $("#trace-pane").classList.toggle("hidden");
+  sidePaneEl.classList.toggle("hidden");
+});
+$("#toggle-ontology").addEventListener("click", () => {
+  openOntologyModal();
+});
+document.querySelectorAll(".ontology-tab").forEach((btn) => {
+  btn.addEventListener("click", () => setOntologyTab(btn.dataset.ontologyTab));
+});
+$("#refresh-ontology").addEventListener("click", () => {
+  loadOntology(true);
+});
+$("#close-ontology").addEventListener("click", closeOntologyModal);
+ontologyModalEl.addEventListener("click", (event) => {
+  if (event.target === ontologyModalEl) closeOntologyModal();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !ontologyModalEl.classList.contains("hidden")) {
+    closeOntologyModal();
+  }
 });
 $("#new-session").addEventListener("click", () => {
   sessionId = newSessionId();
@@ -395,6 +673,16 @@ $("#cfg-apply").addEventListener("click", async () => {
   messagesEl.innerHTML = "";
   sessionEvents = [];
   renderTraceHistory();
+  ontologyData = null;
+  clear(ontologyOverviewEl);
+  clear(ontologyTBoxEl);
+  clear(ontologyABoxEl);
+  ontologyStatusEl.classList.remove("error");
+  if (!ontologyModalEl.classList.contains("hidden")) {
+    loadOntology(true);
+  } else {
+    ontologyStatusEl.textContent = "Config changed. Open ontology to reload schema.";
+  }
   setBusy(false);
   statusEl.textContent = "config applied";
   connect();

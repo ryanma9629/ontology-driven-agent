@@ -21,11 +21,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import sqlalchemy as sa
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from ...agent import ChatClient, Conversation
+from ...abox.inspection import inspect_database
 from ...application.service import OdaService
 from ...runtime.config import AgentConfig
 
@@ -114,9 +116,117 @@ def create_web_app(
         state["service"] = service
         state["chat"] = chat
 
-    def _ensure_built() -> None:
+    def _ensure_service_built() -> None:
         if state["service"] is None:
+            state["service"] = service_factory(
+                state["config"]["tbox"],
+                state["config"]["abox"],
+                state["config"]["embedding"],
+            )
+
+    def _ensure_built() -> None:
+        if state["service"] is None or state["chat"] is None:
             _build(state["config"])
+
+    def _masked_abox(value: str) -> str:
+        try:
+            return str(sa.engine.make_url(value).render_as_string(hide_password=True))
+        except Exception:  # noqa: BLE001 - config may be an unresolved placeholder
+            return value
+
+    def _tbox_payload(service: OdaService) -> dict:
+        tbox = service.tbox
+        concepts = []
+        for name, object_type in tbox.object_types.items():
+            concepts.append(
+                {
+                    "name": name,
+                    "domain": object_type.domain,
+                    "description": object_type.description,
+                    "aliases": list(object_type.aliases),
+                    "source": object_type.source,
+                    "key": object_type.key_parts,
+                    "title": object_type.title,
+                    "properties": [
+                        {
+                            "name": property_name,
+                            "type": property_def.type,
+                            "description": property_def.description,
+                            "source": property_def.source,
+                            "aliases": list(property_def.aliases),
+                        }
+                        for property_name, property_def in object_type.properties.items()
+                    ],
+                    "links": [
+                        {
+                            "name": link_name,
+                            "target": link.target,
+                            "cardinality": link.cardinality,
+                            "inverse": link.inverse,
+                            "description": link.description,
+                        }
+                        for link_name, link in object_type.links.items()
+                    ],
+                    "actions": [
+                        {
+                            "name": action_name,
+                            "description": action.description,
+                            "effect": action.effect,
+                            "write": bool(action.sql and action.sql.write)
+                            or bool(action.http and action.http.write),
+                            "idempotent": action.idempotent,
+                            "inputs": list(action.inputs),
+                            "outputs": list(action.outputs),
+                        }
+                        for action_name, action in object_type.actions.items()
+                    ],
+                }
+            )
+
+        return {
+            "summary": {
+                "domains": len(tbox.domains),
+                "object_types": len(tbox.object_types),
+                "properties": sum(len(ot.properties) for ot in tbox.object_types.values()),
+                "links": sum(len(ot.links) for ot in tbox.object_types.values()),
+                "actions": sum(len(ot.actions) for ot in tbox.object_types.values()),
+            },
+            "domains": [
+                {"name": name, "description": description}
+                for name, description in tbox.domains.items()
+            ],
+            "concepts": concepts,
+        }
+
+    def _abox_payload(service: OdaService) -> dict:
+        report = inspect_database(
+            service._engine,
+            include_views=True,
+            sample_limit=0,
+            profile_columns=False,
+        )
+        source_to_concepts: dict[str, list[str]] = {}
+        for concept_name, object_type in service.tbox.object_types.items():
+            source_to_concepts.setdefault(object_type.source, []).append(concept_name)
+        tables = []
+        for table in report["tables"]:
+            tables.append(
+                {
+                    **table,
+                    "mapped_concepts": sorted(source_to_concepts.get(table["name"], [])),
+                }
+            )
+        return {
+            "source": report["source"],
+            "schemas": report["schemas"],
+            "summary": {
+                "tables": report["summary"]["table_count"],
+                "views": report["summary"]["view_count"],
+                "columns": report["summary"]["column_count"],
+                "foreign_keys": report["summary"]["foreign_key_count"],
+            },
+            "tables": tables,
+        }
 
     def _get_session(session_id: str) -> _Session:
         _ensure_built()
@@ -166,6 +276,24 @@ def create_web_app(
     @app.get("/config")
     def get_config() -> JSONResponse:
         return JSONResponse({"config": state["config"], "defaults": defaults})
+
+    @app.get("/ontology")
+    def ontology() -> JSONResponse:
+        try:
+            _ensure_service_built()
+            service = state["service"]
+            payload = {
+                "config": {
+                    "tbox": state["config"]["tbox"],
+                    "abox": _masked_abox(state["config"]["abox"]),
+                },
+                "readiness": service.readiness(),
+                "tbox": _tbox_payload(service),
+                "abox": _abox_payload(service),
+            }
+        except Exception as exc:  # noqa: BLE001 — report config/DB problems in the UI
+            return JSONResponse({"ok": False, "error": str(exc)[:500]}, status_code=400)
+        return JSONResponse(payload)
 
     @app.post("/config")
     def apply_config(payload: dict) -> JSONResponse:

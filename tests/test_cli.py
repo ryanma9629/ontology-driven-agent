@@ -169,6 +169,39 @@ def test_mcp_help_exposes_integration_helpers(capsys) -> None:
     assert "copyable MCP client configuration" in help_text
 
 
+@pytest.mark.parametrize("command", ["serve", "mcp", "index", "eval-recall"])
+def test_non_demo_service_commands_do_not_expose_chat_config(capsys, command) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--help"])
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--chat-model" not in help_text
+    assert "--chat-base-url" not in help_text
+    assert "--chat-api-key" not in help_text
+    assert "ODA_CHAT_MODEL" not in help_text
+
+
+def test_service_help_keeps_abox_required_outside_web_demo(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["serve", "--help"])
+
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "required for service commands" in help_text
+    assert "default: 127.0.0.1:55433/chinook" not in help_text
+
+
+def test_demo_help_marks_chat_and_agent_settings_as_demo_only(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["demo", "--help"])
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "demo-only chat model" in help_text
+    assert "demo-only tool-loop turns" in help_text
+
+
 def test_top_level_help_groups_commands_and_hides_development_markers(capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--help"])
