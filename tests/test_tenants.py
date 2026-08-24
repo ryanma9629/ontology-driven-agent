@@ -15,7 +15,7 @@ TEST_DSN_URL = "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
 
 
 def _tenant_service(tenant_id: str, engine, **kwargs) -> OdaService:
-    return OdaService(load_tbox("examples/chinook.yaml"), engine, tenant=tenant_id, **kwargs)
+    return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, tenant=tenant_id, **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -93,7 +93,7 @@ def test_tenant_audit_rows_carry_tenant_id(engine) -> None:
     registry = TenantRegistry()
     registry.register_service(
         "key-bob",
-        OdaService(load_tbox("examples/chinook.yaml"), engine, tenant="bob"),
+        OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, tenant="bob"),
     )
     client = TestClient(create_app(registry))
     _post(

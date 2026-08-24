@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from oda.tbox.loader import TBoxError, load_tbox, parse_tbox
@@ -49,10 +51,81 @@ def test_minimal_valid() -> None:
 
 
 def test_example_file_is_valid() -> None:
-    tbox = load_tbox("examples/chinook.yaml")
+    assert not Path("examples/chinook.yaml").exists()
+    tbox = load_tbox("examples/chinook/tbox.yaml")
     assert tbox.object_types["Invoice"].actions["apply_percent_discount"].effect == "sql"
     assert tbox.object_types["Track"].links["album"].target == "Album"
     assert tbox.warnings == []
+
+
+def test_example_file_is_strict_valid() -> None:
+    tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
+    assert tbox.version == 2
+
+
+def test_strict_requires_version_2_contract() -> None:
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(VALID, strict=True)
+
+    assert any("strict mode requires version: 2" in error for error in exc.value.errors)
+
+
+def test_strict_requires_declared_object_domains() -> None:
+    raw = {
+        "version": 2,
+        "domains": {"sales": "Sales domain."},
+        "object_types": {
+            "Order": {
+                "description": "An order.",
+                "domain": "billing",
+                "source": "orders",
+                "properties": {
+                    "order_id": {"type": "int", "description": "Stable identity."},
+                    "number": {"type": "string", "description": "Display number."},
+                },
+                "key": {"parts": ["order_id"]},
+                "title": "number",
+            }
+        },
+    }
+
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(raw, strict=True)
+
+    assert any("domain 'billing' is not declared" in error for error in exc.value.errors)
+
+
+def test_strict_requires_write_actions_to_declare_idempotency() -> None:
+    raw = {
+        "version": 2,
+        "object_types": {
+            "Order": {
+                "description": "An order.",
+                "source": "orders",
+                "properties": {
+                    "order_id": {"type": "int", "description": "Stable identity."},
+                    "number": {"type": "string", "description": "Display number."},
+                },
+                "key": {"parts": ["order_id"]},
+                "title": "number",
+                "actions": {
+                    "cancel": {
+                        "description": "Cancel this order.",
+                        "effect": "sql",
+                        "sql": {
+                            "write": True,
+                            "statement": "UPDATE orders SET cancelled = true WHERE order_id = :id",
+                        },
+                    }
+                },
+            }
+        },
+    }
+
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(raw, strict=True)
+
+    assert any("actions.cancel: write actions must declare idempotent" in error for error in exc.value.errors)
 
 
 def test_missing_object_type_description() -> None:

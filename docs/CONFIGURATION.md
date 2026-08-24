@@ -1,0 +1,169 @@
+# Oda configuration
+
+Oda configuration can come from CLI flags, environment variables, or a YAML
+config file.
+
+Precedence:
+
+```text
+CLI flags > environment variables > config file > code defaults
+```
+
+The default config file path is `./oda.config.yaml`. Override it with
+`--config <path>` or `ODA_CONFIG`.
+
+Start from the example:
+
+```bash
+cp oda.config.yaml.example oda.config.yaml
+```
+
+## Core service settings
+
+| Setting | CLI | Environment | Config key |
+|---|---|---|---|
+| T-Box YAML path | `--tbox` | `ODA_TBOX` | `tbox` |
+| A-Box PostgreSQL DSN | `--abox` | `ODA_ABOX` | `abox` |
+| Legacy A-Box DSN alias | `--dsn` | `ODA_DSN` | `dsn` |
+| Write-action bypass | `--allow-write-actions` | `ODA_ALLOW_WRITE_ACTIONS=1` | tenant-specific policy |
+
+Prefer `abox` / `ODA_ABOX`. `dsn` / `ODA_DSN` remain only as compatibility
+aliases.
+
+Example:
+
+```yaml
+tbox: examples/chinook/tbox.yaml
+abox: postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook
+```
+
+## Embeddings
+
+Semantic recall requires an OpenAI-compatible embedding endpoint. There are no
+hard-coded vendor defaults.
+
+| Environment variable | Config key | Required |
+|---|---|---|
+| `ODA_EMBEDDING_MODEL` | `embedding.model` | yes |
+| `ODA_EMBEDDING_BASE_URL` | `embedding.base_url` | yes |
+| `ODA_EMBEDDING_API_KEY` | `embedding.api_key` | yes |
+
+Example:
+
+```yaml
+embedding:
+  model: text-embedding-model
+  base_url: https://your-embedding-endpoint/v1
+  api_key: null
+```
+
+Do not commit real API keys. Put secrets in `.env`, environment variables, or
+your deployment secret manager.
+
+The vector dimension is detected automatically. If the embedding model changes,
+rebuild the recall index:
+
+```bash
+uv run oda index --tbox <tbox.yaml> --abox <postgres-dsn>
+```
+
+## Demo chat model
+
+`oda demo` uses an OpenAI-compatible `/chat/completions` endpoint. The service
+layer itself does not need a chat model; only the bundled reference demo agent
+does.
+
+| Environment variable | Config key | Required for `oda demo` |
+|---|---|---|
+| `ODA_CHAT_MODEL` | `chat.model` | yes |
+| `ODA_CHAT_BASE_URL` | `chat.base_url` | yes |
+| `ODA_CHAT_API_KEY` | falls back to `ODA_EMBEDDING_API_KEY` | yes |
+| `ODA_CHAT_TIMEOUT` | `agent.chat_timeout` | no |
+| `ODA_MAX_TURNS` | `agent.max_turns` | no |
+
+## Engine and connection pool
+
+```yaml
+engine:
+  statement_timeout_ms: 5000
+  pool_size: 5
+  max_overflow: 5
+  pool_timeout_seconds: 10
+  pool_recycle_seconds: 1800
+  pool_pre_ping: true
+```
+
+These settings control PostgreSQL statement timeout and SQLAlchemy connection
+pool behavior.
+
+## Query budgets
+
+```yaml
+query:
+  max_depth: 4
+  max_rows: 100
+  max_offset: 10000
+  max_projection_columns: 30
+  max_traverse_links: 4
+  max_deferred_traverse_rows: 500
+  max_response_bytes: 1048576
+```
+
+Static excesses return `query_too_expensive`. Runtime trimming returns
+`truncated: true` with `truncation_reasons`.
+
+## Rate limits
+
+```yaml
+rate_limit:
+  enabled: true
+  requests_per_minute: 120
+  burst: 30
+  max_concurrent_requests: 16
+  max_concurrent_queries: 4
+  max_concurrent_actions: 2
+```
+
+Rate limits are per tenant and in-process in this version.
+
+## Recall, relate, digest, and demo-agent limits
+
+```yaml
+recall:
+  threshold: 0.4
+  token_budget: 2000
+  top_k: 8
+  hard_cap: 16
+
+relate:
+  max_path_depth: 4
+  max_paths: 20
+
+digest:
+  max_distinct: 50
+  max_values: 20
+
+agent:
+  max_turns: 8
+  max_parallel_tools: 4
+  max_clarifications: 2
+  chat_timeout: 300
+```
+
+## Multi-tenancy
+
+For REST deployments, set `ODA_TENANTS` to a tenants YAML file. Each tenant can
+have its own T-Box, A-Box DSN, API key, and write policy.
+
+Single-tenant local development can use `--api-key dev` on `oda serve` instead.
+
+## Local `.env`
+
+`oda demo`, `oda mcp`, and service construction load `.env` where applicable.
+Use `.env.example` as a template:
+
+```bash
+cp .env.example .env
+```
+
+Do not commit `.env`.

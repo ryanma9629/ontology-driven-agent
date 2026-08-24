@@ -32,7 +32,7 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
 
         tenants:
           acme:
-            tbox: examples/chinook.yaml
+            tbox: examples/chinook/tbox.yaml
             dsn: postgresql+psycopg://...
             api_key: secret
             allow_write_actions: false

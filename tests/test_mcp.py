@@ -13,7 +13,7 @@ from oda.tbox.loader import load_tbox
 
 @pytest.fixture(scope="module")
 def mcp(engine):
-    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
     return create_mcp(service)
 
 

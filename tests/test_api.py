@@ -30,7 +30,7 @@ def _make_client(engine, service=None, **kwargs):
     registry = TenantRegistry()
     registry.register_service(
         API_KEY,
-        service or OdaService(load_tbox("examples/chinook.yaml"), engine, **kwargs),
+        service or OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, **kwargs),
     )
     return TestClient(create_app(registry))
 

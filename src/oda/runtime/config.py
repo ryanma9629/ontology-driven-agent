@@ -4,7 +4,7 @@ Precedence (highest wins):
 
 1. Environment variables ``ODA_<SECTION>_<KEY>`` (e.g.
    ``ODA_RECALL_THRESHOLD``, ``ODA_QUERY_MAX_DEPTH``)
-2. YAML config file (default ``./oda.yaml``; override with
+2. YAML config file (default ``./oda.config.yaml``; override with
    ``--config`` or ``ODA_CONFIG``)
 3. Code defaults below
 

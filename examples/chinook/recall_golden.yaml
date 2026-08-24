@@ -1,0 +1,62 @@
+- query: "best selling albums by quantity"
+  expected:
+    - Album
+    - Track
+    - InvoiceLine
+
+- query: "which customers bought the most music"
+  expected:
+    - Customer
+    - Invoice
+    - InvoiceLine
+
+- query: "sales revenue by customer country"
+  expected:
+    - Customer
+    - Invoice
+
+- query: "tracks in jazz genre"
+  expected:
+    - Track
+    - Genre
+
+- query: "artist albums and their tracks"
+  expected:
+    - Artist
+    - Album
+    - Track
+
+- query: "playlist contents and songs"
+  expected:
+    - Playlist
+    - Track
+
+- query: "track file format or media type"
+  expected:
+    - Track
+    - MediaType
+
+- query: "employee support representatives for customers"
+  expected:
+    - Employee
+    - Customer
+
+- query: "employee reporting hierarchy and managers"
+  expected:
+    - Employee
+
+- query: "invoice line items for purchased tracks"
+  expected:
+    - Invoice
+    - InvoiceLine
+    - Track
+
+- query: "album released by artist"
+  expected:
+    - Album
+    - Artist
+
+- query: "billing statements and invoice totals"
+  expected:
+    - Invoice
+    - Customer

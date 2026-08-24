@@ -23,7 +23,7 @@ def client(engine):
     reset_metrics()  # isolate this module's metric assertions
     registry = TenantRegistry()
     registry.register_service(
-        API_KEY, OdaService(load_tbox("examples/chinook.yaml"), engine)
+        API_KEY, OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
     )
     return TestClient(create_app(registry))
 
@@ -77,7 +77,7 @@ def test_runtime_truncation_is_counted_by_reason(engine) -> None:
     registry.register_service(
         API_KEY,
         OdaService(
-            load_tbox("examples/chinook.yaml"),
+            load_tbox("examples/chinook/tbox.yaml"),
             engine,
             config=OdaConfig(query={"max_response_bytes": 150}),
         ),
@@ -103,7 +103,7 @@ def test_deferred_traverse_metric_does_not_export_a_tbox_link_name(engine) -> No
     registry.register_service(
         API_KEY,
         OdaService(
-            load_tbox("examples/chinook.yaml"),
+            load_tbox("examples/chinook/tbox.yaml"),
             engine,
             config=OdaConfig(query={"max_deferred_traverse_rows": 1}),
         ),

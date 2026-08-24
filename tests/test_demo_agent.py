@@ -24,7 +24,7 @@ def _chat_client(handler) -> ChatClient:
 
 @pytest.fixture(scope="module")
 def service(engine):
-    return OdaService(load_tbox("examples/chinook.yaml"), engine)
+    return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
 
 
 def _tool_call_response(tool_calls, call_id="call_1") -> dict:

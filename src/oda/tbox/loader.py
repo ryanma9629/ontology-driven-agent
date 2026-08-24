@@ -73,7 +73,52 @@ def _semantic_errors(raw: dict) -> list[str]:
     return errors
 
 
-def parse_tbox(raw: object) -> TBox:
+def _action_is_write(action) -> bool:
+    if action.effect == "sql":
+        return bool(action.sql and action.sql.write)
+    return bool(action.http and action.http.write)
+
+
+def _strict_errors(tbox: TBox) -> list[str]:
+    """Deterministic production-contract checks.
+
+    These checks deliberately stop at service-readiness. Subjective ontology
+    quality signals such as "too table-shaped" or "weak naming" belong in a
+    future lint command, not in strict validation.
+    """
+    errors: list[str] = []
+    if tbox.version != 2:
+        errors.append("strict mode requires version: 2")
+
+    for warning in tbox.warnings:
+        errors.append(warning)
+
+    for object_name, object_type in tbox.object_types.items():
+        if object_type.domain and object_type.domain not in tbox.domains:
+            # Usually already present as a warning; keep this guard explicit
+            # for programmatically constructed models.
+            error = (
+                f"object_types.{object_name}: domain {object_type.domain!r} "
+                "is not declared in 'domains'"
+            )
+            if error not in errors:
+                errors.append(error)
+
+        for action_name, action in object_type.actions.items():
+            action_path = f"object_types.{object_name}.actions.{action_name}"
+            if _action_is_write(action) and "idempotent" not in action.model_fields_set:
+                errors.append(f"{action_path}: write actions must declare idempotent")
+            for param_name, param in action.inputs.items():
+                if not param.description:
+                    errors.append(f"{action_path}.inputs.{param_name}: strict mode requires description")
+            for param_name, param in action.outputs.items():
+                if not param.description:
+                    errors.append(f"{action_path}.outputs.{param_name}: strict mode requires description")
+
+    return errors
+
+
+def parse_tbox(raw: object, *, strict: bool = False) -> TBox:
     """Validate a parsed YAML mapping and return a TBox.
 
     Raises TBoxError with field-level messages on any failure. Field-level
@@ -92,10 +137,15 @@ def parse_tbox(raw: object) -> TBox:
             errors.append(line)
         raise TBoxError(f"{len(errors)} validation error(s)", errors=errors) from exc
 
+    if strict:
+        errors.extend(_strict_errors(tbox))
+        if errors:
+            raise TBoxError(f"{len(errors)} strict validation error(s)", errors=errors)
+
     return tbox
 
 
-def load_tbox(path: Union[str, Path]) -> TBox:
+def load_tbox(path: Union[str, Path], *, strict: bool = False) -> TBox:
     """Read, parse, and validate the T-Box file at *path*.
 
     Raises TBoxError with formatted, field-level messages on any failure.
@@ -118,4 +168,4 @@ def load_tbox(path: Union[str, Path]) -> TBox:
     if raw is None:
         raise TBoxError("file is empty")
 
-    return parse_tbox(raw)
+    return parse_tbox(raw, strict=strict)

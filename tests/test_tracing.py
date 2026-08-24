@@ -26,7 +26,7 @@ def spans(engine):
 
     registry = TenantRegistry()
     registry.register_service(
-        API_KEY, OdaService(load_tbox("examples/chinook.yaml"), engine)
+        API_KEY, OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
     )
     client = TestClient(create_app(registry))
     recall_response = client.post(

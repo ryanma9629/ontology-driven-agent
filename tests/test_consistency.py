@@ -19,7 +19,7 @@ from oda.tbox.loader import load_tbox
 
 @pytest.fixture(scope="module")
 def mcp_schemas(engine):
-    service = OdaService(load_tbox("examples/chinook.yaml"), engine)
+    service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
     mcp = create_mcp(service)
     tools = asyncio.run(mcp.list_tools())
     return {

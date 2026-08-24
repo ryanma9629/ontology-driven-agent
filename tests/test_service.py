@@ -14,7 +14,7 @@ from oda.tbox.loader import load_tbox, parse_tbox
 
 @pytest.fixture(scope="module")
 def service(engine):
-    return OdaService(load_tbox("examples/chinook.yaml"), engine)
+    return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
 
 
 def test_recall_lazy_indexes(service) -> None:
@@ -182,7 +182,7 @@ def test_invoke_write_blocked_by_default(service) -> None:
 
 def test_invoke_write_allowed_when_enabled(engine) -> None:
     service = OdaService(
-        load_tbox("examples/chinook.yaml"), engine, allow_write_actions=True
+        load_tbox("examples/chinook/tbox.yaml"), engine, allow_write_actions=True
     )
     with engine.begin() as conn:
         conn.execute(sa.text("UPDATE playlist SET name = 'Music' WHERE playlist_id = 1"))

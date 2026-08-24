@@ -1,4 +1,4 @@
-"""Tests for the web UI (oda web): static page, ask endpoint, SSE events."""
+"""Tests for the web UI (oda demo --web): static page, ask endpoint, SSE events."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _content_response(text: str) -> dict:
 
 def _defaults() -> dict:
     return {
-        "tbox": "examples/chinook.yaml",
+        "tbox": "examples/chinook/tbox.yaml",
         "abox": "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
         "chat": {"model": "qwen-test", "base_url": "https://example.com/v1", "api_key": "sk-test"},
         "embedding": {"model": "", "base_url": "", "api_key": ""},
@@ -37,7 +37,7 @@ def _web_app(engine, handler, defaults=None):
 
     def service_factory(tbox, abox, embedding_cfg):
         # tests use the chinook tbox + provided engine regardless of config
-        return OdaService(load_tbox("examples/chinook.yaml"), engine)
+        return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
 
     def chat_factory(chat_cfg):
         return ChatClient(
@@ -267,7 +267,7 @@ def test_tool_trace_stays_with_the_session_that_started_it(engine) -> None:
     made_services: list[OdaService] = []
 
     def service_factory(tbox, abox, embedding_cfg):
-        service = OdaService(load_tbox("examples/chinook.yaml"), engine)
+        service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
         original_expand = service.expand
 
         def slow_expand(concept):
@@ -324,7 +324,7 @@ def test_config_get_returns_defaults(engine) -> None:
     response = client.get("/config")
     assert response.status_code == 200
     body = response.json()
-    assert body["config"]["tbox"] == "examples/chinook.yaml"
+    assert body["config"]["tbox"] == "examples/chinook/tbox.yaml"
     assert "chat" in body["config"]
     assert "embedding" in body["config"]
 
@@ -335,7 +335,7 @@ def test_config_apply_updates_and_drops_sessions(engine) -> None:
     client.post("/ask", json={"session_id": "s1", "question": "hi"})
     assert "s1" in app.state.sessions
 
-    response = client.post("/config", json={"tbox": "examples/chinook.yaml", "abox": "postgresql+psycopg://u@h/d"})
+    response = client.post("/config", json={"tbox": "examples/chinook/tbox.yaml", "abox": "postgresql+psycopg://u@h/d"})
     assert response.status_code == 200
     assert response.json()["ok"] is True
     assert "s1" not in app.state.sessions  # sessions cleared on apply
@@ -362,7 +362,7 @@ def test_lazy_build(engine) -> None:
 
     def service_factory(tbox, abox, embedding_cfg):
         built["count"] += 1
-        return OdaService(load_tbox("examples/chinook.yaml"), engine)
+        return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
 
     def chat_factory(chat_cfg):
         from oda.agent import ChatClient

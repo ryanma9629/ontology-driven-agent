@@ -11,7 +11,7 @@ from oda.tbox.loader import load_tbox, parse_tbox
 
 @pytest.fixture(scope="module")
 def tbox():
-    return load_tbox("examples/chinook.yaml")
+    return load_tbox("examples/chinook/tbox.yaml")
 
 
 def test_relate_customer_to_genre(tbox) -> None:

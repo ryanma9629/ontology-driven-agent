@@ -11,7 +11,7 @@ from oda.tbox.loader import load_tbox
 
 @pytest.fixture(scope="module")
 def service(engine):
-    return OdaService(load_tbox("examples/chinook.yaml"), engine)
+    return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
 
 
 def test_plan_query_grounds_explicit_hints(service) -> None:

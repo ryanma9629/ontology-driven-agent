@@ -6,7 +6,10 @@ relevant hits in the top-k / number of expected concepts.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 
 from oda.context.recall.eval import evaluate
 
@@ -74,3 +77,17 @@ def test_aggregate_means() -> None:
     # precisions: 1/3, 1/3, 1/3 ; recalls: 1.0, 1.0, 0.5
     assert agg["mean_precision_at_k"] == pytest.approx(1 / 3)
     assert agg["mean_recall_at_k"] == pytest.approx((1.0 + 1.0 + 0.5) / 3)
+
+
+def test_chinook_recall_golden_file_is_valid() -> None:
+    path = Path("examples/chinook/recall_golden.yaml")
+    golden = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    assert isinstance(golden, list)
+    assert len(golden) >= 8
+    for item in golden:
+        assert isinstance(item["query"], str)
+        assert item["query"].strip()
+        assert isinstance(item["expected"], list)
+        assert item["expected"]
+        assert all(isinstance(name, str) and name for name in item["expected"])

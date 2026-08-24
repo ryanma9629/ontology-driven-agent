@@ -245,6 +245,7 @@ object_types:
           statement: "INSERT INTO playlist_track (playlist_id, track_id) VALUES (:id, :track_id) ON CONFLICT DO NOTHING"
       notify:
         description: "Notify an external service about this playlist."
+        idempotent: false
         effect: http
         http:
           method: POST

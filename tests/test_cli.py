@@ -1,10 +1,13 @@
 """CLI surface regression tests."""
 
+import importlib
+import json
 from pathlib import Path
 
 import pytest
 
-from oda.transport.cli.main import main
+cli = importlib.import_module("oda.transport.cli.main")
+main = cli.main
 
 
 def test_demo_has_no_textual_tui_path() -> None:
@@ -28,3 +31,228 @@ def test_demo_loads_dotenv_before_requiring_the_abox_dsn() -> None:
     demo = source[source.index("def _run_demo"):]
 
     assert demo.index("load_dotenv()") < demo.index("_require_dsn(args, _DEMO_PARSER)")
+
+
+def test_feedback_command_is_not_user_visible(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+
+    assert exc.value.code == 0
+    assert "feedback" not in capsys.readouterr().out
+
+
+def test_feedback_command_is_rejected() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["feedback", "report"])
+
+    assert exc.value.code == 2
+
+
+def test_web_command_is_not_user_visible(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "demo,web" not in help_text
+    assert "\n  web " not in help_text
+
+
+def test_web_command_is_rejected(monkeypatch) -> None:
+    monkeypatch.setattr(cli, "_run_web", lambda args: 99)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["web"])
+
+    assert exc.value.code == 2
+
+
+def test_demo_help_exposes_cli_and_web_modes(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["demo", "--help"])
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--cli" in help_text
+    assert "--web" in help_text
+    assert "--host" in help_text
+    assert "--port" in help_text
+
+
+def test_demo_defaults_to_web(monkeypatch) -> None:
+    monkeypatch.setattr(cli, "_run_web", lambda args: 41)
+    monkeypatch.setattr(cli, "_run_demo", lambda args: 42)
+
+    assert main(["demo"]) == 41
+
+
+def test_demo_cli_mode_uses_repl_runner(monkeypatch) -> None:
+    monkeypatch.setattr(cli, "_run_web", lambda args: 41)
+    monkeypatch.setattr(cli, "_run_demo", lambda args: 42)
+
+    assert main(["demo", "--cli"]) == 42
+
+
+def test_validate_strict_passes_chinook_contract(capsys) -> None:
+    code = main(["validate", "examples/chinook/tbox.yaml", "--strict"])
+
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "strict contract checks passed" in output
+
+
+def test_mcp_print_config_outputs_copyable_client_json(capsys) -> None:
+    code = main([
+        "mcp",
+        "--print-config",
+        "--tbox",
+        "examples/chinook/tbox.yaml",
+        "--abox",
+        "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
+    ])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    server = payload["mcpServers"]["oda"]
+    assert server["command"] == "uv"
+    assert server["args"] == [
+        "--directory",
+        str(Path.cwd().resolve()),
+        "run",
+        "oda",
+        "mcp",
+        "--tbox",
+        "examples/chinook/tbox.yaml",
+        "--abox",
+        "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
+    ]
+
+
+def test_mcp_smoke_test_checks_service_and_lists_tools(monkeypatch, capsys) -> None:
+    class FakeService:
+        def readiness(self):
+            return {"ok": True, "checks": {"tbox": "ok", "database": "ok", "pgvector": "ok"}}
+
+        def recall(self, query, top_k=None, threshold=None):
+            assert query == "music customer invoice"
+            assert top_k == 3
+            return {"cards": [{"name": "Customer"}, {"name": "Invoice"}]}
+
+    monkeypatch.setattr(cli, "_make_service", lambda args: FakeService())
+
+    code = main([
+        "mcp",
+        "smoke-test",
+        "--tbox",
+        "examples/chinook/tbox.yaml",
+        "--abox",
+        "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
+    ])
+
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "MCP client config" in output
+    assert "13 tools" in output
+    assert "recall_ontology smoke: ok" in output
+    assert "Customer, Invoice" in output
+    assert "Claude Desktop, Cursor, pi" in output
+
+
+def test_mcp_help_exposes_integration_helpers(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["mcp", "--help"])
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--print-config" in help_text
+    assert "smoke-test" in help_text
+    assert "copyable MCP client configuration" in help_text
+
+
+def test_top_level_help_groups_commands_and_hides_development_markers(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    for marker in ("SPEC", "ADR-", "F1-B", "§"):
+        assert marker not in help_text
+    for heading in (
+        "Service entrypoints:",
+        "T-Box tools:",
+        "A-Box and mapping tools:",
+        "Operations:",
+    ):
+        assert heading in help_text
+    assert "tbox-lint" in help_text
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (
+            ["tbox-lint", "--help"],
+            [
+                "Review a valid T-Box for deterministic ontology quality warnings",
+                "--fail-on",
+                "--json",
+            ],
+        ),
+        (
+            ["index", "--help"],
+            [
+                "Build or refresh the semantic recall index",
+                "Use this after changing the T-Box",
+            ],
+        ),
+        (
+            ["snapshots", "--help"],
+            [
+                "Manage indexed T-Box snapshots",
+                "list",
+                "gc",
+            ],
+        ),
+        (
+            ["approvals", "--help"],
+            [
+                "Manage pending write-action approvals",
+                "list",
+                "approve",
+                "deny",
+            ],
+        ),
+        (
+            ["eval-recall", "--help"],
+            [
+                "Evaluate ontology recall against a golden query set",
+                "--golden",
+                "--min-recall",
+            ],
+        ),
+        (
+            ["snapshots", "list", "--help"],
+            [
+                "--abox",
+                "--dsn",
+            ],
+        ),
+        (
+            ["approvals", "list", "--help"],
+            [
+                "--abox",
+                "--dsn",
+            ],
+        ),
+    ],
+)
+def test_subcommand_help_is_user_facing_and_specific(capsys, argv, expected) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    for marker in ("SPEC", "ADR-", "F1-B", "§"):
+        assert marker not in help_text
+    for phrase in expected:
+        assert phrase in help_text

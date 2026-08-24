@@ -4,7 +4,7 @@
       "command": "uv",
       "args": [
         "run", "oda", "mcp",
-        "--tbox", "examples/chinook.yaml",
+        "--tbox", "examples/chinook/tbox.yaml",
         "--abox", "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
       ]
     }

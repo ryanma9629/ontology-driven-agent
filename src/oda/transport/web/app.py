@@ -1,9 +1,9 @@
-"""Web UI for the demo agent (``oda web``): chat pane + trace pane.
+"""Web UI for the demo agent (``oda demo --web``): chat pane + trace pane.
 
 The app is built around factories so the T-Box / A-Box / chat / embedding
 settings are all editable from the page: nothing is constructed at startup
 (lazy build), and applying a config rebuilds the service + chat client and
-drops all sessions. ``uv run oda web`` therefore always starts, with the
+drops all sessions. ``uv run oda demo --web`` therefore always starts, with the
 settings resolvable in the browser.
 
 A browser tab drives its own in-memory ``Conversation`` (one per

@@ -12,7 +12,7 @@ from oda.tbox.loader import load_tbox
 
 @pytest.fixture(scope="module")
 def tbox():
-    return load_tbox("examples/chinook.yaml")
+    return load_tbox("examples/chinook/tbox.yaml")
 
 
 def test_register_and_list(engine, tbox) -> None:

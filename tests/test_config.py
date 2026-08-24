@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from oda.runtime.config import load_config
 
 
@@ -27,7 +29,7 @@ def test_defaults_without_file_or_env(monkeypatch) -> None:
 def test_yaml_file_overrides_defaults(tmp_path) -> None:
     path = tmp_path / "oda.yaml"
     path.write_text(
-        "tbox: examples/chinook.yaml\n"
+        "tbox: examples/chinook/tbox.yaml\n"
         "recall:\n"
         "  threshold: 0.55\n"
         "  top_k: 12\n"
@@ -40,7 +42,7 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
         "  max_parallel_tools: 8\n"
     )
     config = load_config(str(path))
-    assert config.tbox == "examples/chinook.yaml"
+    assert config.tbox == "examples/chinook/tbox.yaml"
     assert config.recall.threshold == 0.55
     assert config.recall.top_k == 12
     assert config.recall.token_budget == 2000  # untouched default
@@ -48,6 +50,24 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
     assert config.query.max_response_bytes == 2048
     assert config.rate_limit.max_concurrent_queries == 2
     assert config.agent.max_parallel_tools == 8
+
+
+def test_example_configuration_file_is_loadable(monkeypatch) -> None:
+    """The user-copyable config example must stay valid for OdaConfig."""
+    for name in (
+        "ODA_EMBEDDING_MODEL",
+        "ODA_EMBEDDING_BASE_URL",
+        "ODA_EMBEDDING_API_KEY",
+        "ODA_CHAT_MODEL",
+        "ODA_CHAT_BASE_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    config = load_config(str(Path("oda.config.yaml.example")))
+    assert config.engine.pool_size == 5
+    assert config.query.max_response_bytes == 1048576
+    assert config.rate_limit.enabled is True
+    assert config.embedding.model is None
+    assert config.chat.model is None
 
 
 def test_env_overrides_yaml(monkeypatch, tmp_path) -> None:
@@ -112,7 +132,7 @@ def test_engine_defaults_flow_from_config(monkeypatch) -> None:
     assert len(distribution) == 3  # capped by the config default
 
     monkeypatch.setattr(DEFAULT_CONFIG.relate, "max_paths", 1)
-    tbox = load_tbox("examples/chinook.yaml")
+    tbox = load_tbox("examples/chinook/tbox.yaml")
     assert len(relate_paths(tbox, "Customer", "Genre")) == 1
 
 

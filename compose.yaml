@@ -7,7 +7,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      ODA_TBOX: examples/chinook.yaml
+      ODA_TBOX: examples/chinook/tbox.yaml
       ODA_DSN: postgresql+psycopg://postgres:oda@host.docker.internal:55433/chinook
       ODA_API_KEY: dev
       # Embedding endpoint (required; no hash fallback):

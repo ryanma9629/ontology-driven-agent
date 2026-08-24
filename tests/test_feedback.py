@@ -18,7 +18,7 @@ API_KEY = "test-key"
 @pytest.fixture(scope="module")
 def service(engine):
     ensure_table(engine)
-    return OdaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
+    return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, tenant="acme")
 
 
 def test_record_and_report_suggests_aliases(service, engine) -> None:
@@ -64,7 +64,7 @@ def test_service_delegates_feedback_report_to_feedback_operations(service, monke
 def test_rest_feedback_endpoint(engine) -> None:
     registry = TenantRegistry()
     registry.register_service(
-        API_KEY, OdaService(load_tbox("examples/chinook.yaml"), engine, tenant="acme")
+        API_KEY, OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, tenant="acme")
     )
     client = TestClient(create_app(registry))
     ok = client.post(

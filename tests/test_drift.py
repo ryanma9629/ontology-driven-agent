@@ -10,7 +10,7 @@ from oda.tbox.loader import load_tbox, parse_tbox
 
 
 def test_chinook_mapping_has_no_issues(engine) -> None:
-    issues = check_mapping(engine, load_tbox("examples/chinook.yaml"))
+    issues = check_mapping(engine, load_tbox("examples/chinook/tbox.yaml"))
     assert issues == []
 
 
@@ -33,7 +33,7 @@ def test_missing_table_reported(engine, tmp_path) -> None:
 
 
 def test_missing_column_reported(engine, tmp_path) -> None:
-    tbox = load_tbox("examples/chinook.yaml")
+    tbox = load_tbox("examples/chinook/tbox.yaml")
     # add a property that maps to a non-existent column
     tbox.object_types["Track"].properties["bogus"] = tbox.object_types[
         "Track"
@@ -44,7 +44,7 @@ def test_missing_column_reported(engine, tmp_path) -> None:
 
 
 def test_missing_fk_column_reported(engine, tmp_path) -> None:
-    tbox = load_tbox("examples/chinook.yaml")
+    tbox = load_tbox("examples/chinook/tbox.yaml")
     tbox.object_types["Invoice"].links["customer"].source.via = "no_such_fk"
     issues = check_mapping(engine, tbox)
     paths = [i.path for i in issues]
@@ -81,7 +81,7 @@ def test_jsonpath_base_column_checked(engine, tmp_path) -> None:
 
 
 def test_missing_join_table_reported(engine, tmp_path) -> None:
-    tbox = load_tbox("examples/chinook.yaml")
+    tbox = load_tbox("examples/chinook/tbox.yaml")
     tbox.object_types["Playlist"].links["tracks"].source.join_table = "no_join_table"
     issues = check_mapping(engine, tbox)
     assert "object_types.Playlist.links.tracks" in [i.path for i in issues]
