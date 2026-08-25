@@ -10,8 +10,9 @@ from typing import Any, Callable, Optional
 from pydantic import ValidationError
 
 from ..application.service import OdaService
-from ..runtime.config import DEFAULT_CONFIG
+from ..application.workflows import QueryWorkflowExecutor
 from ..errors import OdaError, repair_hint
+from ..runtime.config import DEFAULT_CONFIG
 from .chat import ChatClient
 from .prompts import TOOL_SPECS, WIND_DOWN_PROMPT
 
@@ -165,7 +166,9 @@ def _run_traced_tool(
             enriched = dict(outcome)
             enriched["data"] = {
                 **outcome["data"],
-                "execution": _execute_query_workflow(service, workflow["steps"]),
+                "execution": QueryWorkflowExecutor(service.query).execute(
+                    workflow["steps"]
+                ),
             }
             outcome = enriched
 
@@ -183,143 +186,6 @@ def _run_traced_tool(
             payload,
         )
     return outcome
-
-
-def _execute_query_workflow(service: OdaService, steps: list[dict]) -> dict:
-    """Execute validated workflow steps, resolving predecessor bindings."""
-    completed: dict[str, dict] = {}
-    rendered: list[dict] = []
-    for step in steps:
-        dsl = json.loads(json.dumps(step["dsl"]))
-        skip_reason: Optional[str] = None
-        for binding in step.get("bindings") or []:
-            if not isinstance(binding, dict):
-                return {
-                    "ok": False,
-                    "error": {
-                        "code": "validation_error",
-                        "message": (
-                            f"workflow step {step['id']!r}: bindings must be "
-                            "objects with from_step, from_path, and to_filter"
-                        ),
-                    },
-                }
-            missing = [
-                field for field in ("from_step", "from_path", "to_filter")
-                if field not in binding
-            ]
-            if missing:
-                return {
-                    "ok": False,
-                    "error": {
-                        "code": "validation_error",
-                        "message": (
-                            f"workflow step {step['id']!r}: binding missing "
-                            f"required field(s): {missing}"
-                        ),
-                    },
-                }
-            source_step = binding["from_step"]
-            from_path = binding["from_path"]
-            source = completed.get(source_step, {}).get("items") or []
-            mode = binding.get("mode", "scalar")
-            if mode not in {"scalar", "in"}:
-                return {
-                    "ok": False,
-                    "error": {
-                        "code": "validation_error",
-                        "message": (
-                            f"workflow step {step['id']!r}: binding mode must be "
-                            "'scalar' or 'in'"
-                        ),
-                    },
-                }
-            if not source:
-                message = (
-                    f"workflow step {step['id']!r}: source step {source_step} "
-                    f"returned 0 rows; cannot bind {from_path!r}"
-                )
-                if mode == "in":
-                    skip_reason = message
-                    break
-                return {
-                    "ok": False,
-                    "error": {
-                        "code": "workflow_binding_empty_source",
-                        "message": message,
-                        "details": {
-                            "step": step["id"],
-                            "source_step": source_step,
-                            "from_path": from_path,
-                        },
-                    },
-                }
-            if from_path not in source[0]:
-                available_paths = sorted(source[0])
-                return {
-                    "ok": False,
-                    "error": {
-                        "code": "workflow_binding_path_missing",
-                        "message": (
-                            f"workflow step {step['id']!r}: source step {source_step} "
-                            f"does not expose {from_path!r}; available paths: "
-                            f"{available_paths}"
-                        ),
-                        "details": {
-                            "step": step["id"],
-                            "source_step": source_step,
-                            "from_path": from_path,
-                            "available_paths": available_paths,
-                        },
-                    },
-                }
-            if mode == "in":
-                values = [
-                    row[from_path]
-                    for row in source
-                    if from_path in row and row[from_path] is not None
-                ]
-                if not values:
-                    skip_reason = (
-                        f"workflow step {step['id']!r}: source step {source_step} "
-                        f"had no non-null values for {from_path!r}"
-                    )
-                    break
-                dsl.setdefault("where", {})[binding["to_filter"]] = {"$in": values}
-            else:
-                dsl.setdefault("where", {})[binding["to_filter"]] = source[0][
-                    from_path
-                ]
-        if skip_reason is not None:
-            skipped = {
-                "items": [],
-                "truncated": False,
-                "skipped": True,
-                "skip_reason": skip_reason,
-            }
-            completed[step["id"]] = skipped
-            rendered.append({"id": step["id"], "dsl": dsl, **skipped})
-            continue
-        try:
-            result = service.query(dsl, include_refs=True)
-        except OdaError as exc:
-            return {
-                "ok": False,
-                "error": {
-                    "code": exc.code,
-                    "message": f"workflow step {step['id']!r}: {exc.message}",
-                },
-            }
-        completed[step["id"]] = result
-        rendered.append(
-            {
-                "id": step["id"],
-                "dsl": dsl,
-                "items": result["items"],
-                "truncated": result.get("truncated", False),
-            }
-        )
-    return {"ok": True, "data": {"steps": rendered}}
 
 
 def _trace_json_value(value: Any) -> Any:

@@ -1,4 +1,4 @@
-"""Deterministic runtime evaluation for executable single-Query Rules."""
+"""Deterministic runtime evaluation for executable Rule plans."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pydantic_core import to_jsonable_python
 from ..errors import OdaError
 from ..tbox.model import ScalarType, TBox
 from .compiler import RuleCompiler
-from .plan import QueryNode
+from .plan import DependencyRuleNode, QueryNode, RulePlan, SetNode
 from .results import SubjectKey
 
 DecisionState = Literal["matched", "not_matched", "indeterminate"]
@@ -36,6 +36,19 @@ class RuleMatch:
     subject: dict[str, Any]
     values: dict[str, Any]
     evidence: tuple[RuleEvidence, ...]
+
+
+@dataclass
+class RuleStepResult:
+    records: dict[SubjectKey, RuleMatch]
+    assessed: set[SubjectKey]
+    complete: bool
+
+
+@dataclass
+class _RowBudget:
+    maximum: int
+    used: int = 0
 
 
 _KEY_ADAPTERS: dict[ScalarType, TypeAdapter[Any]] = {
@@ -57,18 +70,23 @@ _KEY_ADAPTERS: dict[ScalarType, TypeAdapter[Any]] = {
 
 
 class RuleEvaluator:
-    """Compile and evaluate deterministic one-node Rule plans."""
+    """Compile and evaluate deterministic Rule plans."""
 
     def __init__(
         self,
         tbox: TBox,
         snapshot_hash: str,
         query_runner: Callable[..., dict[str, Any]],
+        *,
+        max_dependency_depth: int = 5,
+        max_intermediate_rows: int = 10_000,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = snapshot_hash
         self._query_runner = query_runner
         self._compiler = RuleCompiler(tbox)
+        self._max_dependency_depth = max_dependency_depth
+        self._max_intermediate_rows = max_intermediate_rows
 
     def evaluate(
         self,
@@ -80,12 +98,23 @@ class RuleEvaluator:
         include_evidence: bool = True,
         explain: bool = False,
     ) -> dict[str, Any]:
-        plan = self._compiler.compile(rule, inputs)
-        if len(plan.nodes) != 1 or not isinstance(plan.nodes[0], QueryNode):
-            raise OdaError(
-                "rule_backend_unsupported",
-                "this evaluator supports only single-Query Rule implementations",
+        try:
+            plan = self._compiler.compile(
+                rule,
+                inputs,
+                max_dependency_depth=self._max_dependency_depth,
             )
+        except OdaError as exc:
+            if (
+                exc.code == "validation_error"
+                and "rule dependency depth exceeds maximum" in exc.message
+            ):
+                raise OdaError(
+                    "rule_evaluation_incomplete",
+                    exc.message,
+                    details={"rule": rule},
+                ) from exc
+            raise
 
         page_limit = self._validate_limit(limit)
         normalized_subjects = self._normalize_subjects(
@@ -105,14 +134,13 @@ class RuleEvaluator:
             definition.implementation.model_dump(mode="json", by_alias=True),
         )
         offset = self._decode_cursor(cursor, fingerprint)
-        node = plan.nodes[0]
-        records, query_count = self._execute_query_node(
-            node,
-            plan.subject,
-            plan.subject_key_parts,
-            plan.result_binding.subject_key,
+        evaluation, explanation_steps = self._execute_plan(
+            plan,
             normalized_subjects,
+            _RowBudget(self._max_intermediate_rows),
+            depth=0,
         )
+        records = evaluation.records
 
         response: dict[str, Any] = {
             "rule": plan.rule,
@@ -140,10 +168,18 @@ class RuleEvaluator:
             for subject in normalized_subjects:
                 key = _subject_key_from_values(plan.subject_key_parts, subject)
                 match = records.get(key)
-                if match is None:
+                if match is None and key not in evaluation.assessed:
                     decision: dict[str, Any] = {
                         "subject": _json_value(subject),
                         "state": "indeterminate",
+                        "values": {},
+                    }
+                    if include_evidence:
+                        decision["evidence"] = []
+                elif match is None:
+                    decision = {
+                        "subject": _json_value(subject),
+                        "state": "not_matched",
                         "values": {},
                     }
                     if include_evidence:
@@ -157,8 +193,38 @@ class RuleEvaluator:
             response["decisions"] = decisions
 
         if explain:
-            response["explanation"] = {
-                "steps": [
+            response["explanation"] = {"steps": explanation_steps}
+        return response
+
+    def _execute_plan(
+        self,
+        plan: RulePlan,
+        subjects: list[dict[str, Any]] | None,
+        budget: _RowBudget,
+        *,
+        depth: int,
+    ) -> tuple[RuleStepResult, list[dict[str, Any]]]:
+        if depth > self._max_dependency_depth:
+            raise OdaError(
+                "rule_evaluation_incomplete",
+                f"rule dependency depth exceeds maximum {self._max_dependency_depth}",
+                details={"rule": plan.rule},
+            )
+
+        results: dict[str, RuleStepResult] = {}
+        explanation: list[dict[str, Any]] = []
+        for node in plan.nodes:
+            if isinstance(node, QueryNode):
+                records, query_count = self._execute_query_node(
+                    node,
+                    plan.subject,
+                    plan.subject_key_parts,
+                    plan.result_binding.subject_key,
+                    subjects,
+                    budget,
+                )
+                result = RuleStepResult(records, set(records), True)
+                explanation.append(
                     {
                         "id": node.id,
                         "type": "query",
@@ -166,9 +232,88 @@ class RuleEvaluator:
                         "matches": len(records),
                         "complete": True,
                     }
-                ]
-            }
-        return response
+                )
+            elif isinstance(node, DependencyRuleNode):
+                dependency = self._compiler.compile(node.rule, node.inputs)
+                if dependency.subject != plan.subject:
+                    raise OdaError(
+                        "validation_error",
+                        f"workflow dependency {dependency.rule!r} has incompatible subject "
+                        f"{dependency.subject!r}; expected {plan.subject!r}",
+                    )
+                result, _ = self._execute_plan(
+                    dependency,
+                    subjects,
+                    budget,
+                    depth=depth + 1,
+                )
+                explanation.append(
+                    {
+                        "id": node.id,
+                        "type": "rule",
+                        "rule": node.rule,
+                        "matches": len(result.records),
+                        "complete": result.complete,
+                    }
+                )
+            else:
+                input_results = [results[input_id] for input_id in node.inputs]
+                result = self._execute_set_node(node, input_results)
+                explanation.append(
+                    {
+                        "id": node.id,
+                        "type": "set",
+                        "operator": node.operator,
+                        "matches": len(result.records),
+                        "complete": result.complete,
+                    }
+                )
+            results[node.id] = result
+
+        final = results[plan.result_step]
+        assessed = (
+            results[plan.assessed_step].assessed
+            if plan.assessed_step is not None
+            else set(final.records)
+        )
+        return (
+            RuleStepResult(final.records, set(assessed), final.complete),
+            explanation,
+        )
+
+    @staticmethod
+    def _execute_set_node(
+        node: SetNode,
+        inputs: list[RuleStepResult],
+    ) -> RuleStepResult:
+        key_sets = [set(result.records) for result in inputs]
+        if node.operator == "all_of":
+            keys = set.intersection(*key_sets)
+        elif node.operator == "any_of":
+            keys = set.union(*key_sets)
+        else:
+            keys = key_sets[0].difference(*key_sets[1:])
+
+        records: dict[SubjectKey, RuleMatch] = {}
+        for key in sorted(keys, key=_subject_sort_key):
+            sources = [result.records[key] for result in inputs if key in result.records]
+            subject = sources[0].subject
+            evidence_sources = sources[:1] if node.operator == "exclude" else sources
+            evidence: list[RuleEvidence] = []
+            seen: set[str] = set()
+            for source in evidence_sources:
+                for item in source.evidence:
+                    identity = _canonical_json({"step": item.step, "ref": item.ref})
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    evidence.append(item)
+            records[key] = RuleMatch(dict(subject), {}, tuple(evidence))
+        return RuleStepResult(
+            records=records,
+            assessed=set(records),
+            complete=all(result.complete for result in inputs),
+        )
 
     @staticmethod
     def _validate_limit(limit: int | None) -> int | None:
@@ -238,6 +383,7 @@ class RuleEvaluator:
         key_parts: tuple[str, ...],
         result_bindings: Mapping[str, str],
         subjects: list[dict[str, Any]] | None,
+        budget: _RowBudget,
     ) -> tuple[dict[SubjectKey, RuleMatch], int]:
         base_query = node.query.model_dump(
             mode="python", by_alias=True, exclude_none=True
@@ -280,50 +426,92 @@ class RuleEvaluator:
                     )
 
         candidates: list[tuple[SubjectKey, str, RuleMatch]] = []
+        query_count = 0
         for query, requested in queries:
-            response = self._query_runner(query, include_refs=True)
-            if not isinstance(response, Mapping):
-                raise OdaError(
-                    "rule_evaluation_incomplete",
-                    "query step returned an invalid response",
+            query_cursor: str | None = None
+            seen_cursors: set[str] = set()
+            while True:
+                response = (
+                    self._query_runner(query, include_refs=True)
+                    if query_cursor is None
+                    else self._query_runner(
+                        query, query_cursor, include_refs=True
+                    )
                 )
-            if response.get("truncated"):
-                raise OdaError(
-                    "rule_evaluation_incomplete",
-                    f"Rule query step {node.id!r} returned a truncated intermediate result",
-                    details={"rule_step": node.id},
-                )
-            items = response.get("items")
-            if not isinstance(items, list):
-                raise OdaError(
-                    "rule_evaluation_incomplete",
-                    "query step did not return an item list",
-                )
-            response_ref = response.get("ref")
-            for row in items:
-                if not isinstance(row, Mapping):
+                query_count += 1
+                if not isinstance(response, Mapping):
                     raise OdaError(
                         "rule_evaluation_incomplete",
-                        "query step returned a non-object row",
+                        "query step returned an invalid response",
+                        details={"rule_step": node.id},
                     )
-                match, key = self._bind_match(
-                    node.id,
-                    subject_type,
-                    key_parts,
-                    result_bindings,
-                    row,
-                    response_ref,
+                items = response.get("items")
+                if not isinstance(items, list):
+                    raise OdaError(
+                        "rule_evaluation_incomplete",
+                        "query step did not return an item list",
+                        details={"rule_step": node.id},
+                    )
+                if budget.used + len(items) > budget.maximum:
+                    raise OdaError(
+                        "rule_evaluation_incomplete",
+                        f"Rule query step {node.id!r} exceeded the intermediate row budget",
+                        details={"rule_step": node.id},
+                    )
+                budget.used += len(items)
+                response_ref = response.get("ref")
+                for row in items:
+                    if not isinstance(row, Mapping):
+                        raise OdaError(
+                            "rule_evaluation_incomplete",
+                            "query step returned a non-object row",
+                            details={"rule_step": node.id},
+                        )
+                    match, key = self._bind_match(
+                        node.id,
+                        subject_type,
+                        key_parts,
+                        result_bindings,
+                        row,
+                        response_ref,
+                    )
+                    if requested is not None and key not in requested:
+                        continue
+                    candidates.append((key, _match_sort_key(match), match))
+
+                truncated = bool(
+                    response.get("truncated")
+                    or response.get("truncation_reasons")
+                    or response.get("truncation_reason")
                 )
-                if requested is not None and key not in requested:
-                    continue
-                candidates.append((key, _match_sort_key(match), match))
+                if not truncated:
+                    break
+                next_cursor = response.get("next_cursor")
+                if (
+                    not isinstance(next_cursor, str)
+                    or not next_cursor
+                    or next_cursor in seen_cursors
+                ):
+                    raise OdaError(
+                        "rule_evaluation_incomplete",
+                        f"Rule query step {node.id!r} returned a truncated intermediate result",
+                        details={"rule_step": node.id},
+                    )
+                if budget.used >= budget.maximum:
+                    raise OdaError(
+                        "rule_evaluation_incomplete",
+                        f"Rule query step {node.id!r} exhausted the intermediate row budget",
+                        details={"rule_step": node.id},
+                    )
+                seen_cursors.add(next_cursor)
+                query_cursor = next_cursor
         records: dict[SubjectKey, RuleMatch] = {}
         for key, _, match in sorted(
             candidates,
             key=lambda candidate: (_subject_sort_key(candidate[0]), candidate[1]),
         ):
             records.setdefault(key, match)
-        return records, len(queries)
+        return records, query_count
 
     def _bind_match(
         self,
@@ -491,7 +679,8 @@ def _canonical_json(value: Any) -> str:
 
 __all__ = [
     "DecisionState",
-    "RuleEvidence",
     "RuleEvaluator",
+    "RuleEvidence",
     "RuleMatch",
+    "RuleStepResult",
 ]

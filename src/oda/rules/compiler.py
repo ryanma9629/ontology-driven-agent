@@ -41,7 +41,13 @@ class RuleCompiler:
         }
         self.compile(reference.name, samples)
 
-    def compile(self, rule_name: str, inputs: Mapping[str, Any]) -> RulePlan:
+    def compile(
+        self,
+        rule_name: str,
+        inputs: Mapping[str, Any],
+        *,
+        max_dependency_depth: int | None = None,
+    ) -> RulePlan:
         reference = self.registry.resolve(rule_name)
         rule = reference.rule
         implementation = rule.implementation
@@ -52,7 +58,14 @@ class RuleCompiler:
             )
 
         # Re-check the dependency graph for programmatically constructed T-Boxes.
-        self.registry.dependency_order(reference.name, max_depth=max(1, len(self.tbox.rules)))
+        self.registry.dependency_order(
+            reference.name,
+            max_depth=(
+                max(1, len(self.tbox.rules))
+                if max_dependency_depth is None
+                else max_dependency_depth
+            ),
+        )
         bound_inputs = bind_rule_values(rule, inputs)
         constants = bind_rule_constants(rule)
         self._validate_subject_key(rule)

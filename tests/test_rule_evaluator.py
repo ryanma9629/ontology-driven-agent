@@ -1,4 +1,4 @@
-"""Deterministic evaluation tests for executable single-Query Rules."""
+"""Deterministic evaluation tests for executable Rules."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from oda.context.recall import tbox_hash
 from oda.errors import OdaError
 from oda.rules.evaluator import RuleEvaluator
 from oda.tbox.loader import load_tbox
+from oda.tbox.rules import RuleDef
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tbox_rules.yaml"
@@ -40,7 +41,13 @@ class RowQueryRunner:
         self.response_ref = response_ref
         self.queries: list[dict[str, Any]] = []
 
-    def __call__(self, query: dict[str, Any], *, include_refs: bool) -> dict[str, Any]:
+    def __call__(
+        self,
+        query: dict[str, Any],
+        cursor: str | None = None,
+        *,
+        include_refs: bool,
+    ) -> dict[str, Any]:
         assert include_refs is True
         self.queries.append(deepcopy(query))
         selected = [row for row in self.rows if self._matches_scope(row, query["where"])]
@@ -81,10 +88,16 @@ class RevalidatingQueryRunner(RowQueryRunner):
         super().__init__(rows)
         self.tbox = tbox
 
-    def __call__(self, query: dict[str, Any], *, include_refs: bool) -> dict[str, Any]:
+    def __call__(
+        self,
+        query: dict[str, Any],
+        cursor: str | None = None,
+        *,
+        include_refs: bool,
+    ) -> dict[str, Any]:
         parsed = Query.model_validate(query)
         validate_query_semantics(self.tbox, parsed)
-        return super().__call__(query, include_refs=include_refs)
+        return super().__call__(query, cursor, include_refs=include_refs)
 
 
 @pytest.fixture(scope="module")
@@ -104,6 +117,151 @@ def _row(customer_id: str, **values: Any) -> dict[str, Any]:
         "balance_delta": "-25.00",
         "ref": {"fingerprint": "query-fp", "schema_ver": "snapshot", "row_key": customer_id},
         **values,
+    }
+
+
+class ScriptedQueryRunner:
+    """Return literal response pages in invocation order."""
+
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self.responses = responses
+        self.calls: list[tuple[dict[str, Any], str | None]] = []
+
+    def __call__(
+        self,
+        query: dict[str, Any],
+        cursor: str | None = None,
+        *,
+        include_refs: bool,
+    ) -> dict[str, Any]:
+        assert include_refs is True
+        self.calls.append((deepcopy(query), cursor))
+        if not self.responses:
+            raise AssertionError("unexpected query invocation")
+        return deepcopy(self.responses.pop(0))
+
+
+def _response(
+    *rows: dict[str, Any],
+    truncated: bool = False,
+    next_cursor: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "items": list(rows),
+        "truncated": truncated,
+        "next_cursor": next_cursor,
+        "truncation_reasons": ["row_limit"] if truncated else [],
+    }
+
+
+def _rule_row(customer_id: str, ref: str) -> dict[str, Any]:
+    return {
+        "customer_id": customer_id,
+        "balance_delta": "-1.00",
+        "ref": {"fingerprint": ref, "row_key": customer_id},
+    }
+
+
+def _query_rule(
+    display_name: str,
+    *,
+    inputs: dict[str, Any] | None = None,
+) -> RuleDef:
+    return RuleDef.model_validate(
+        {
+            "display_name": display_name,
+            "description": f"{display_name} query rule.",
+            "subject": "Customer",
+            "statement": f"{display_name} matches selected customers.",
+            "uses": {"object_types": ["BalanceSnapshot"]},
+            "inputs": inputs or {},
+            "outcome": {
+                "name": display_name.lower().replace(" ", "_"),
+                "description": f"{display_name} matched.",
+            },
+            "implementation": {
+                "query": {
+                    "select": "BalanceSnapshot",
+                    "where": (
+                        {"snapshot_date": {"$lte": {"$input": "as_of"}}}
+                        if inputs
+                        else {"balance_delta": {"$lt": 0}}
+                    ),
+                    "project": ["customer_id", "balance_delta"],
+                },
+                "result": {
+                    "subject_key": {"customer_id": "customer_id"},
+                    "scope_bindings": {"customer_id": "customer_id"},
+                },
+            },
+        }
+    )
+
+
+def _workflow_rule(
+    display_name: str,
+    steps: list[dict[str, Any]],
+    *,
+    result_step: str,
+    assessed_step: str | None = None,
+    dependencies: list[str] | None = None,
+    inputs: dict[str, Any] | None = None,
+) -> RuleDef:
+    scope_bindings = [
+        {
+            "step": step["id"],
+            "subject_key": "customer_id",
+            "to_filter": "customer_id",
+        }
+        for step in steps
+        if "query" in step
+    ]
+    return RuleDef.model_validate(
+        {
+            "display_name": display_name,
+            "description": f"{display_name} workflow rule.",
+            "subject": "Customer",
+            "statement": f"{display_name} composes deterministic steps.",
+            "uses": {
+                "object_types": ["BalanceSnapshot"]
+                if any("query" in step for step in steps)
+                else [],
+                "rules": dependencies or [],
+            },
+            "inputs": inputs or {},
+            "outcome": {
+                "name": display_name.lower().replace(" ", "_"),
+                "description": f"{display_name} matched.",
+            },
+            "implementation": {
+                "workflow": {
+                    "steps": steps,
+                    "result_step": result_step,
+                    "assessed_step": assessed_step,
+                },
+                "result": {
+                    "subject_key": {"customer_id": "customer_id"},
+                    "scope_bindings": scope_bindings,
+                },
+            },
+        }
+    )
+
+
+def _with_rules(tbox, rules: dict[str, RuleDef]):
+    augmented = deepcopy(tbox)
+    augmented.rules.update(rules)
+    return augmented
+
+
+def _query_step(step_id: str) -> dict[str, Any]:
+    return {
+        "id": step_id,
+        "query": {
+            "select": "BalanceSnapshot",
+            "where": {"balance_delta": {"$lt": 0}},
+            "project": ["customer_id", "balance_delta"],
+        },
     }
 
 
@@ -411,3 +569,364 @@ def test_truncated_query_result_fails_closed(tbox) -> None:
         )
 
     assert exc.value.code == "rule_evaluation_incomplete"
+
+
+@pytest.mark.parametrize(
+    ("operator", "expected_subjects"),
+    [
+        ("all_of", ["c-2"]),
+        ("any_of", ["c-1", "c-2", "c-3"]),
+        ("exclude", ["c-1"]),
+    ],
+)
+def test_set_workflows_compose_subject_membership(
+    tbox, operator, expected_subjects
+) -> None:
+    composite = _workflow_rule(
+        "Composite rule",
+        [
+            _query_step("first"),
+            _query_step("second"),
+            {
+                "id": "combined",
+                "combine": {"operator": operator, "inputs": ["first", "second"]},
+            },
+        ],
+        result_step="combined",
+    )
+    augmented = _with_rules(tbox, {"CompositeRule": composite})
+    runner = ScriptedQueryRunner(
+        [
+            _response(_rule_row("c-1", "first-1"), _rule_row("c-2", "first-2")),
+            _response(_rule_row("c-2", "second-2"), _rule_row("c-3", "second-3")),
+        ]
+    )
+
+    result = RuleEvaluator(augmented, tbox_hash(augmented), runner).evaluate(
+        "CompositeRule", {}
+    )
+
+    assert [match["subject"]["customer_id"] for match in result["matches"]] == (
+        expected_subjects
+    )
+    assert all(match["values"] == {} for match in result["matches"])
+
+
+def test_nested_rule_dependencies_bind_inputs_and_inherit_subject_scope(tbox) -> None:
+    date_input = {"type": "date", "description": "Assessment date."}
+    leaf = _query_rule("Leaf rule", inputs={"as_of": date_input})
+    middle = _workflow_rule(
+        "Middle rule",
+        [
+            {
+                "id": "leaf",
+                "rule": "LeafRule",
+                "inputs": {"as_of": {"$input": "cutoff"}},
+            }
+        ],
+        result_step="leaf",
+        dependencies=["LeafRule"],
+        inputs={"cutoff": date_input},
+    )
+    top = _workflow_rule(
+        "Top rule",
+        [
+            {
+                "id": "middle",
+                "rule": "MiddleRule",
+                "inputs": {"cutoff": {"$input": "as_of"}},
+            }
+        ],
+        result_step="middle",
+        dependencies=["MiddleRule"],
+        inputs={"as_of": date_input},
+    )
+    augmented = _with_rules(
+        tbox,
+        {"LeafRule": leaf, "MiddleRule": middle, "TopRule": top},
+    )
+    runner = ScriptedQueryRunner([_response(_rule_row("c-1", "leaf"))])
+
+    result = RuleEvaluator(augmented, tbox_hash(augmented), runner).evaluate(
+        "TopRule",
+        {"as_of": "2026-08-25"},
+        subjects=[{"customer_id": "c-1"}],
+    )
+
+    assert result["decisions"][0]["state"] == "matched"
+    assert runner.calls[0][0]["where"] == {
+        "snapshot_date": {"$lte": date(2026, 8, 25)},
+        "customer_id": {"$in": ["c-1"]},
+    }
+
+
+def test_set_workflow_merges_evidence_in_input_order_and_deduplicates(tbox) -> None:
+    children = {
+        "FirstRule": _query_rule("First rule"),
+        "SecondRule": _query_rule("Second rule"),
+        "DuplicateRule": _query_rule("Duplicate rule"),
+    }
+    composite = _workflow_rule(
+        "Evidence rule",
+        [
+            {"id": "first", "rule": "FirstRule"},
+            {"id": "second", "rule": "SecondRule"},
+            {"id": "duplicate", "rule": "DuplicateRule"},
+            {
+                "id": "combined",
+                "combine": {
+                    "operator": "any_of",
+                    "inputs": ["first", "second", "duplicate"],
+                },
+            },
+        ],
+        result_step="combined",
+        dependencies=list(children),
+    )
+    augmented = _with_rules(tbox, {**children, "EvidenceRule": composite})
+    shared = {"fingerprint": "shared", "row_key": "c-1"}
+    distinct = {"fingerprint": "distinct", "row_key": "c-1"}
+    runner = ScriptedQueryRunner(
+        [
+            _response({"customer_id": "c-1", "balance_delta": "-1", "ref": shared}),
+            _response({"customer_id": "c-1", "balance_delta": "-2", "ref": distinct}),
+            _response({"customer_id": "c-1", "balance_delta": "-3", "ref": shared}),
+        ]
+    )
+
+    result = RuleEvaluator(augmented, tbox_hash(augmented), runner).evaluate(
+        "EvidenceRule", {}
+    )
+
+    assert result["matches"][0]["evidence"] == [
+        {"step": "result", "ref": shared},
+        {"step": "result", "ref": distinct},
+    ]
+
+
+def test_exclude_retains_evidence_from_first_input_only(tbox) -> None:
+    composite = _workflow_rule(
+        "Exclude evidence rule",
+        [
+            _query_step("included"),
+            _query_step("excluded"),
+            {
+                "id": "remaining",
+                "combine": {
+                    "operator": "exclude",
+                    "inputs": ["included", "excluded"],
+                },
+            },
+        ],
+        result_step="remaining",
+    )
+    augmented = _with_rules(tbox, {"ExcludeEvidenceRule": composite})
+    runner = ScriptedQueryRunner(
+        [
+            _response(_rule_row("c-1", "included")),
+            _response(_rule_row("c-2", "excluded")),
+        ]
+    )
+
+    result = RuleEvaluator(augmented, tbox_hash(augmented), runner).evaluate(
+        "ExcludeEvidenceRule", {}
+    )
+
+    assert result["matches"][0]["evidence"] == [
+        {
+            "step": "included",
+            "ref": {"fingerprint": "included", "row_key": "c-1"},
+        }
+    ]
+
+
+def test_assessed_step_distinguishes_not_matched_from_indeterminate(tbox) -> None:
+    assessed = _workflow_rule(
+        "Assessed rule",
+        [_query_step("matches"), _query_step("assessed")],
+        result_step="matches",
+        assessed_step="assessed",
+    )
+    augmented = _with_rules(tbox, {"AssessedRule": assessed})
+    runner = ScriptedQueryRunner(
+        [
+            _response(_rule_row("c-1", "matched")),
+            _response(
+                _rule_row("c-1", "assessed-1"),
+                _rule_row("c-2", "assessed-2"),
+            ),
+        ]
+    )
+
+    result = RuleEvaluator(augmented, tbox_hash(augmented), runner).evaluate(
+        "AssessedRule",
+        {},
+        subjects=[
+            {"customer_id": "c-1"},
+            {"customer_id": "c-2"},
+            {"customer_id": "c-3"},
+        ],
+    )
+
+    assert [decision["state"] for decision in result["decisions"]] == [
+        "matched",
+        "not_matched",
+        "indeterminate",
+    ]
+    assert result["decisions"][1]["values"] == {}
+    assert result["decisions"][1]["evidence"] == []
+    assert result["decisions"][2]["evidence"] == []
+
+
+def test_dependency_depth_budget_fails_closed(tbox) -> None:
+    leaf = _query_rule("Depth leaf")
+    middle = _workflow_rule(
+        "Depth middle",
+        [{"id": "leaf", "rule": "DepthLeaf"}],
+        result_step="leaf",
+        dependencies=["DepthLeaf"],
+    )
+    top = _workflow_rule(
+        "Depth top",
+        [{"id": "middle", "rule": "DepthMiddle"}],
+        result_step="middle",
+        dependencies=["DepthMiddle"],
+    )
+    augmented = _with_rules(
+        tbox,
+        {"DepthLeaf": leaf, "DepthMiddle": middle, "DepthTop": top},
+    )
+
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(
+            augmented,
+            tbox_hash(augmented),
+            ScriptedQueryRunner([]),
+            max_dependency_depth=1,
+        ).evaluate("DepthTop", {})
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+
+
+def test_rule_dependency_requires_compatible_subject(tbox) -> None:
+    date_input = {"type": "date", "description": "Assessment date."}
+    incompatible = _workflow_rule(
+        "Incompatible parent",
+        [
+            {
+                "id": "account",
+                "rule": "CustomerAccountBalanceDecline",
+                "inputs": {"as_of": {"$input": "as_of"}},
+            }
+        ],
+        result_step="account",
+        dependencies=["CustomerAccountBalanceDecline"],
+        inputs={"as_of": date_input},
+    )
+    augmented = _with_rules(tbox, {"IncompatibleParent": incompatible})
+
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(augmented, tbox_hash(augmented), ScriptedQueryRunner([])).evaluate(
+            "IncompatibleParent", {"as_of": "2026-08-25"}
+        )
+
+    assert exc.value.code == "validation_error"
+    assert "incompatible subject" in exc.value.message
+
+
+def test_truncated_intermediate_step_fails_closed(tbox) -> None:
+    composite = _workflow_rule(
+        "Truncated composite",
+        [
+            _query_step("first"),
+            _query_step("second"),
+            {
+                "id": "combined",
+                "combine": {"operator": "all_of", "inputs": ["first", "second"]},
+            },
+        ],
+        result_step="combined",
+    )
+    augmented = _with_rules(tbox, {"CompositeRule": composite})
+    runner = ScriptedQueryRunner(
+        [_response(_rule_row("c-1", "first"), truncated=True)]
+    )
+
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(augmented, tbox_hash(augmented), runner).evaluate(
+            "CompositeRule", inputs={}
+        )
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+
+
+def test_row_limit_pages_are_exhausted_before_set_composition(tbox) -> None:
+    composite = _workflow_rule(
+        "Paged composite",
+        [
+            _query_step("first"),
+            _query_step("second"),
+            {
+                "id": "combined",
+                "combine": {"operator": "all_of", "inputs": ["first", "second"]},
+            },
+        ],
+        result_step="combined",
+    )
+    augmented = _with_rules(tbox, {"PagedComposite": composite})
+    runner = ScriptedQueryRunner(
+        [
+            _response(
+                _rule_row("c-1", "first-1"),
+                truncated=True,
+                next_cursor="first-page-2",
+            ),
+            _response(_rule_row("c-2", "first-2")),
+            _response(_rule_row("c-2", "second-2")),
+        ]
+    )
+
+    result = RuleEvaluator(augmented, tbox_hash(augmented), runner).evaluate(
+        "PagedComposite", {}
+    )
+
+    assert [cursor for _, cursor in runner.calls] == [None, "first-page-2", None]
+    assert [match["subject"] for match in result["matches"]] == [
+        {"customer_id": "c-2"}
+    ]
+
+
+def test_intermediate_row_budget_fails_closed_before_another_page(tbox) -> None:
+    composite = _workflow_rule(
+        "Budget composite",
+        [
+            _query_step("first"),
+            _query_step("second"),
+            {
+                "id": "combined",
+                "combine": {"operator": "any_of", "inputs": ["first", "second"]},
+            },
+        ],
+        result_step="combined",
+    )
+    augmented = _with_rules(tbox, {"BudgetComposite": composite})
+    runner = ScriptedQueryRunner(
+        [
+            _response(
+                _rule_row("c-1", "first-1"),
+                truncated=True,
+                next_cursor="first-page-2",
+            )
+        ]
+    )
+
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(
+            augmented,
+            tbox_hash(augmented),
+            runner,
+            max_intermediate_rows=1,
+        ).evaluate("BudgetComposite", {})
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+    assert [cursor for _, cursor in runner.calls] == [None]
