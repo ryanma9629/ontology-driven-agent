@@ -126,6 +126,13 @@ class OdaService:
             self.tbox,
             self.snapshot_hash,
             lambda query, **kwargs: self.query(query, **kwargs),
+            max_steps=self._config.rules.max_steps,
+            max_dependency_depth=self._config.rules.max_dependency_depth,
+            max_subjects_per_call=self._config.rules.max_subjects_per_call,
+            max_intermediate_rows=self._config.rules.max_intermediate_rows,
+            max_matches_per_page=self._config.rules.max_matches_per_page,
+            timeout_seconds=self._config.rules.timeout_seconds,
+            emit=self._emit,
         )
         self._actions = ActionOperations(
             tbox=self.tbox,

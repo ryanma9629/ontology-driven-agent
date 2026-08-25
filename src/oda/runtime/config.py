@@ -20,7 +20,7 @@ from typing import Optional, Type
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter
 
-_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "rate_limit", "agent", "embedding", "chat")
+_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "rate_limit", "agent", "embedding", "chat", "rules")
 
 
 class EngineConfig(BaseModel):
@@ -103,6 +103,17 @@ class ChatConfig(BaseModel):
     api_key: Optional[str] = None
 
 
+class RuleConfig(BaseModel):
+    """Hard bounds for deterministic Rule evaluation."""
+
+    max_steps: int = Field(default=12, ge=1)
+    max_dependency_depth: int = Field(default=5, ge=1)
+    max_subjects_per_call: int = Field(default=1000, ge=1)
+    max_intermediate_rows: int = Field(default=10000, ge=1)
+    max_matches_per_page: int = Field(default=500, ge=1)
+    timeout_seconds: float = Field(default=30.0, gt=0)
+
+
 class OdaConfig(BaseModel):
     tbox: Optional[str] = None
     abox: Optional[str] = None  # A-Box data source DSN (primary name)
@@ -117,6 +128,7 @@ class OdaConfig(BaseModel):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     chat: ChatConfig = Field(default_factory=ChatConfig)
+    rules: RuleConfig = Field(default_factory=RuleConfig)
 
     @property
     def effective_abox(self) -> Optional[str]:

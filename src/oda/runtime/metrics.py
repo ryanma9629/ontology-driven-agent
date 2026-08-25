@@ -18,6 +18,7 @@ _FORBIDDEN_LABEL_NAMES = frozenset(
         "object_id",
         "query",
         "request_id",
+        "rule",
         "row_key",
         "sql",
         "tenant",

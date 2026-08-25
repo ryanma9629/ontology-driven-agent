@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import date
@@ -832,6 +833,8 @@ def test_dependency_depth_budget_fails_closed(tbox) -> None:
         ).evaluate("DepthTop", {})
 
     assert exc.value.code == "rule_evaluation_incomplete"
+    assert exc.value.details["rule"] == "DepthTop"
+    assert exc.value.details["rule_step"] == "evaluation"
 
 
 def test_rule_dependency_requires_compatible_subject(tbox) -> None:
@@ -956,3 +959,95 @@ def test_intermediate_row_budget_fails_closed_before_another_page(tbox) -> None:
 
     assert exc.value.code == "rule_evaluation_incomplete"
     assert [cursor for _, cursor in runner.calls] == [None]
+    assert exc.value.details["rule"] == "BudgetComposite"
+    assert exc.value.details["rule_step"] == "first"
+
+
+def test_subject_count_budget_fails_with_rule_and_step_details(tbox) -> None:
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(
+            tbox,
+            tbox_hash(tbox),
+            RowQueryRunner([]),
+            max_subjects_per_call=1,
+        ).evaluate(
+            "CustomerBalanceDecline",
+            {"as_of": "2026-08-25"},
+            subjects=[{"customer_id": "c-1"}, {"customer_id": "c-2"}],
+        )
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+    assert exc.value.details["rule"] == "CustomerBalanceDecline"
+    assert exc.value.details["rule_step"] == "evaluation"
+
+
+def test_page_size_budget_fails_with_rule_and_step_details(tbox) -> None:
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(
+            tbox,
+            tbox_hash(tbox),
+            RowQueryRunner([]),
+            max_matches_per_page=1,
+        ).evaluate("CustomerBalanceDecline", {"as_of": "2026-08-25"}, limit=2)
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+    assert exc.value.details["rule"] == "CustomerBalanceDecline"
+    assert exc.value.details["rule_step"] == "evaluation"
+
+
+def test_step_count_budget_fails_with_rule_and_step_details(tbox) -> None:
+    composite = _workflow_rule(
+        "Step budget",
+        [_query_step("first"), _query_step("second"), {"id": "combined", "combine": {"operator": "any_of", "inputs": ["first", "second"]}}],
+        result_step="combined",
+    )
+    augmented = _with_rules(tbox, {"StepBudget": composite})
+    runner = ScriptedQueryRunner([_response(), _response()])
+
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(
+            augmented, tbox_hash(augmented), runner, max_steps=1
+        ).evaluate("StepBudget", {})
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+    assert exc.value.details["rule"] == "StepBudget"
+    assert exc.value.details["rule_step"] == "second"
+
+
+def test_wall_clock_budget_fails_with_rule_and_step_details(tbox) -> None:
+    class SlowRunner(RowQueryRunner):
+        def __call__(self, query, cursor=None, *, include_refs):
+            time.sleep(0.01)
+            return super().__call__(query, cursor, include_refs=include_refs)
+
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(
+            tbox,
+            tbox_hash(tbox),
+            SlowRunner([]),
+            timeout_seconds=0.001,
+        ).evaluate("CustomerBalanceDecline", {"as_of": "2026-08-25"})
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+    assert exc.value.details["rule"] == "CustomerBalanceDecline"
+    assert exc.value.details["rule_step"] == "result"
+
+
+def test_rule_evaluation_emits_lifecycle_traces(tbox) -> None:
+    traces: list[tuple[str, dict[str, Any]]] = []
+
+    RuleEvaluator(
+        tbox,
+        tbox_hash(tbox),
+        RowQueryRunner([_row("c-1")]),
+        emit=lambda kind, **payload: traces.append((kind, payload)),
+    ).evaluate("CustomerBalanceDecline", {"as_of": "2026-08-25"})
+
+    assert [kind for kind, _ in traces] == [
+        "rule_evaluation_started",
+        "rule_plan_compiled",
+        "rule_step_started",
+        "rule_step_finished",
+        "rule_evaluation_finished",
+    ]
+    assert {payload["rule"] for _, payload in traces} == {"CustomerBalanceDecline"}
