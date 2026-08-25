@@ -80,10 +80,12 @@ def test_rule_docs_define_the_supported_authoring_and_operations_boundary() -> N
     for required in (
         "oda_rule_evaluations_total",
         "oda_rule_evaluation_duration_seconds",
+        "oda_rule_evaluation_steps_total",
         "oda_rule_matches_total",
         "oda_rule_evaluation_incomplete_total",
     ):
         assert required in metrics
+    assert "step_type" in metrics
     assert "rule_evaluation_incomplete" in slo
 
     for text in (readme, capabilities):

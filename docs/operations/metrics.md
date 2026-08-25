@@ -6,9 +6,10 @@ server, storage system, or dashboard runtime.
 
 ## Label policy
 
-Metrics may use only bounded labels: `tool`, `ok`, Rule evaluation `status`, HTTP `method`, normalized
-HTTP `route`, numeric HTTP `status`, `code`, readiness `check`, query `budget`,
-truncation `reason`, and admission `reason`. Do not add tenant IDs, API keys,
+Metrics may use only bounded labels: `tool`, `ok`, Rule evaluation `status` and
+`step_type`, HTTP `method`, normalized HTTP `route`, numeric HTTP `status`,
+`code`, readiness `check`, query `budget`, truncation `reason`, and admission
+`reason`. Do not add tenant IDs, API keys,
 request IDs, DSL, SQL, concepts, Rule names, object keys, or result values as metric labels.
 Use the request ID in structured logs and traces to investigate an individual
 request instead. The in-process registry rejects the known sensitive label
@@ -43,6 +44,7 @@ not an exported metric label.
 | `oda_recall_exact_total` | counter | `tool` | Exact recall matches returned to an agent. |
 | `oda_rule_evaluations_total` | counter | `status` | Completed executable Rule evaluations: `success`, `error`, or `incomplete`. |
 | `oda_rule_evaluation_duration_seconds` | summary count/sum | `status` | End-to-end deterministic Rule evaluation duration. |
+| `oda_rule_evaluation_steps_total` | counter | `step_type` | Rule plan steps entered, with bounded types `query`, `rule`, or `set`. |
 | `oda_rule_matches_total` | counter | none | Positive matches returned by successful Rule evaluations. |
 | `oda_rule_evaluation_incomplete_total` | counter | `reason` | Safe evaluation aborts, normalized by bound reason such as `timeout`, `intermediate_rows`, or `dependency_depth`. |
 
