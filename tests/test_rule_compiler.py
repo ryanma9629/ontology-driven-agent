@@ -373,3 +373,99 @@ def test_parse_tbox_surfaces_static_implementation_errors() -> None:
 
     assert any("rules.RecentEvent.implementation" in error for error in exc.value.errors)
     assert any("not found" in error for error in exc.value.errors)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            {
+                "select": "Event",
+                "group_by": ["customer_id"],
+                "aggregate": [{"function": "sum", "property": "amount", "alias": "total"}],
+                "order_by": [{"property": "missing"}],
+            },
+            "order_by",
+        ),
+        (
+            {
+                "select": "Event",
+                "group_by": ["customer_id"],
+                "aggregate": [{"function": "sum", "property": "amount", "alias": "total"}],
+                "having": {"total": {"$gt": "bad"}},
+            },
+            "expects a number",
+        ),
+        (
+            {
+                "select": "Event",
+                "compare": {
+                    "entity": "customer_id",
+                    "time": "observed_on",
+                    "metric": "amount",
+                    "mode": "previous_period",
+                    "delta_alias": "change",
+                },
+                "where_compare": {"change": {"$lt": "bad"}},
+            },
+            "expects a number",
+        ),
+    ],
+)
+def test_validate_definition_rejects_semantics_relational_compiler_would_reject(
+    query: dict[str, object], expected: str
+) -> None:
+    rule = _single_rule(
+        implementation={
+            "query": query,
+            "result": {
+                "subject_key": {"customer_id": "customer_id"},
+                "scope_bindings": {},
+            },
+        }
+    )
+
+    with pytest.raises(OdaError, match=expected):
+        RuleCompiler(_unchecked_tbox(rule)).validate_definition("RecentEvent")
+
+
+def test_compile_rejects_result_binding_omitted_by_explicit_projection() -> None:
+    rule = _single_rule()
+    rule["implementation"]["query"]["project"] = ["amount"]
+
+    with pytest.raises(OdaError, match="does not output.*customer_id") as exc:
+        RuleCompiler(_unchecked_tbox(rule)).compile(
+            "RecentEvent", {"as_of": "2026-08-25"}
+        )
+
+    assert exc.value.code == "validation_error"
+
+
+def test_set_result_requires_each_contributing_query_to_output_subject_binding() -> None:
+    rule = _workflow_rule()
+    rule["implementation"]["workflow"]["steps"][1]["query"]["project"] = ["amount"]
+
+    with pytest.raises(OdaError, match="events.*does not output.*customer_id"):
+        RuleCompiler(_unchecked_tbox(rule, BaseRule=_semantic_rule())).compile(
+            "RecentEvent", {"as_of": "2026-08-25"}
+        )
+
+
+def test_assessed_step_query_must_output_subject_binding() -> None:
+    rule = _workflow_rule()
+    workflow = rule["implementation"]["workflow"]
+    workflow["steps"] = [
+        {"id": "base", "rule": "BaseRule"},
+        {
+            "id": "events",
+            "query": {"select": "Event", "project": ["amount"]},
+        },
+    ]
+    workflow["result_step"] = "base"
+    workflow["assessed_step"] = "events"
+    rule["implementation"]["result"]["scope_bindings"] = []
+
+    with pytest.raises(OdaError, match="events.*does not output.*customer_id"):
+        RuleCompiler(_unchecked_tbox(rule, BaseRule=_semantic_rule())).compile(
+            "RecentEvent", {"as_of": "2026-08-25"}
+        )

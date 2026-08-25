@@ -60,7 +60,10 @@ def _rule_tbox(*, collision: bool = False):
                     },
                     "outcome": {"name": "eligible_customer", "description": "Customer is eligible."},
                     "implementation": {
-                        "query": {"select": "Customer", "where": {"email": {"$ne": None}}},
+                        "query": {
+                            "select": "Customer",
+                            "where": {"email": {"$not_null": True}},
+                        },
                         "result": {
                             "subject_key": {"customer_id": "customer_id"},
                             "scope_bindings": {},
@@ -78,9 +81,8 @@ def _rule_tbox(*, collision: bool = False):
                     "implementation": {
                         "query": {
                             "select": "Customer",
-                            "group_by": ["email"],
-                            "aggregate": [{"function": "count", "property": "email", "alias": "emails"}],
-                            "order_by": [{"property": "email", "direction": "asc"}],
+                            "where": {"email": {"$not_null": True}},
+                            "project": ["customer_id"],
                         },
                         "result": {
                             "subject_key": {"customer_id": "customer_id"},

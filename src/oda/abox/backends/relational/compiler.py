@@ -464,7 +464,7 @@ class _Builder:
         return value
 
     def value_condition(self, col: Any, ptype: str, path: str, cond: Any) -> Any:
-        if isinstance(cond, bool) or isinstance(cond, (str, int, float)):
+        if not isinstance(cond, (dict, list)):
             return col == self._checked(cond, ptype, path, "$eq")
         if isinstance(cond, list):
             return col.in_([self._checked(item, ptype, path, "$in") for item in cond])

@@ -12,7 +12,11 @@ from pydantic import ValidationError
 
 from ..abox.query.dsl import Query
 from ..abox.query.errors import QueryError
-from ..abox.query.validation import validate_property_path, validate_query_semantics
+from ..abox.query.validation import (
+    query_output_paths,
+    validate_property_path,
+    validate_query_semantics,
+)
 from ..errors import OdaError
 from ..tbox.model import TBox
 from ..tbox.rules import RuleDef, RuleWorkflowScopeBinding
@@ -62,7 +66,9 @@ class RuleCompiler:
                     f"rule {reference.name!r} single-query scope_bindings must be a mapping",
                 )
             scope = self._validate_scope_mapping(rule, query, bindings)
-            self._validate_result_paths(query, implementation.result.subject_key)
+            self._validate_result_paths(
+                query, implementation.result.subject_key, step_id="result"
+            )
             nodes: tuple[RulePlanNode, ...] = (
                 QueryNode(id="result", query=query, scope_bindings=scope),
             )
@@ -79,7 +85,6 @@ class RuleCompiler:
                 constants,
             )
             declared_nodes: list[RulePlanNode] = []
-            queries: dict[str, Query] = {}
             for step in workflow.steps:
                 if step.query is not None:
                     query = self._compile_query(
@@ -89,7 +94,6 @@ class RuleCompiler:
                         bound_inputs,
                         constants,
                     )
-                    queries[step.id] = query
                     declared_nodes.append(
                         QueryNode(
                             id=step.id,
@@ -144,10 +148,12 @@ class RuleCompiler:
                 )
             result_step = workflow.result_step
             assessed_step = workflow.assessed_step
-
-            result_query = queries.get(result_step)
-            if result_query is not None:
-                self._validate_result_paths(result_query, implementation.result.subject_key)
+            self._validate_workflow_result_paths(
+                nodes,
+                result_step,
+                assessed_step,
+                implementation.result.subject_key,
+            )
 
         return RulePlan(
             rule=reference.name,
@@ -270,19 +276,50 @@ class RuleCompiler:
                 f"invalid scope filter path {path!r}: {exc.message}",
             ) from exc
 
-    def _validate_result_paths(self, query: Query, bindings: Mapping[str, str]) -> None:
-        aliases: set[str] = set()
-        if query.compare is not None:
-            aliases.update(query.compare.output_aliases)
-            aliases.add(query.compare.entity)
-            if query.compare.mode == "previous_period":
-                aliases.add(query.compare.time)
-        aliases.update(spec.effective_alias for spec in query.aggregate)
-        for item in query.group_by:
-            aliases.add(item if isinstance(item, str) else item.date_bucket.alias)
+    def _validate_result_paths(
+        self,
+        query: Query,
+        bindings: Mapping[str, str],
+        *,
+        step_id: str,
+    ) -> None:
+        outputs = query_output_paths(self.tbox, query)
         for path in bindings.values():
-            if path not in aliases:
-                validate_property_path(self.tbox, query.select, path)
+            if path not in outputs:
+                raise OdaError(
+                    "validation_error",
+                    f"Rule Query step {step_id!r} does not output result binding "
+                    f"path {path!r}",
+                )
+
+    def _validate_workflow_result_paths(
+        self,
+        nodes: tuple[RulePlanNode, ...],
+        result_step: str,
+        assessed_step: str | None,
+        bindings: Mapping[str, str],
+    ) -> None:
+        by_id = {node.id: node for node in nodes}
+        validated: set[str] = set()
+
+        def validate_queries(step_id: str) -> None:
+            node = by_id[step_id]
+            if isinstance(node, QueryNode):
+                if node.id not in validated:
+                    self._validate_result_paths(
+                        node.query,
+                        bindings,
+                        step_id=node.id,
+                    )
+                    validated.add(node.id)
+                return
+            if isinstance(node, SetNode):
+                for input_id in node.inputs:
+                    validate_queries(input_id)
+
+        validate_queries(result_step)
+        if assessed_step is not None:
+            validate_queries(assessed_step)
 
     def _topological_order(self, nodes: list[RulePlanNode]) -> list[RulePlanNode]:
         by_id = {node.id: node for node in nodes}

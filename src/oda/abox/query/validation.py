@@ -150,12 +150,25 @@ def _validate_filter(tbox: TBox, query: Query, path: str, cond: Any) -> None:
         _validate_relationship_path(tbox, query.select, path, next(iter(relationship_ops)))
         return
     property_type = validate_property_path(tbox, query.select, path)
+    _validate_condition(cond, property_type, path)
+
+
+def _validate_condition(cond: Any, value_type: str, path: str) -> None:
     for operator, value in _values(cond):
         if operator == "$contains" and not isinstance(value, str):
             raise QueryError(
                 "validation_error", f"filter {path!r}: $contains expects a string"
             )
-        _validate_typed_value(value, property_type, path, operator)
+        _validate_typed_value(value, value_type, path, operator)
+
+
+def _aggregate_type(function: str, property_type: str | None) -> str:
+    if function == "count":
+        return "int"
+    if function in {"sum", "avg", "median"}:
+        return "decimal"
+    assert property_type is not None
+    return property_type
 
 
 def validate_query_semantics(tbox: TBox, query: Query) -> None:
@@ -185,9 +198,10 @@ def validate_query_semantics(tbox: TBox, query: Query) -> None:
                         f"property {name!r} not found on object type {link.target!r}",
                     )
 
+    group_types: dict[str, str] = {}
     for item in query.group_by:
         if isinstance(item, str):
-            validate_property_path(tbox, query.select, item)
+            group_types[item] = validate_property_path(tbox, query.select, item)
         else:
             bucket = item.date_bucket
             property_type = validate_property_path(tbox, query.select, bucket.property)
@@ -196,16 +210,41 @@ def validate_query_semantics(tbox: TBox, query: Query) -> None:
                     "validation_error",
                     f"date_bucket property {bucket.property!r} must be date or datetime, got {property_type!r}",
                 )
+            group_types[bucket.alias] = "datetime"
 
+    aggregate_types: dict[str, str] = {}
     for aggregate in query.aggregate:
-        if aggregate.property_ is None:
-            continue
-        property_type = validate_property_path(tbox, query.select, aggregate.property_)
+        property_type = (
+            validate_property_path(tbox, query.select, aggregate.property_)
+            if aggregate.property_ is not None
+            else None
+        )
         if aggregate.function in {"sum", "avg", "median"} and property_type not in _NUMERIC_TYPES:
             raise QueryError(
                 "validation_error",
                 f"aggregate {aggregate.function!r} on {aggregate.property_!r} requires a numeric type, got {property_type!r}",
             )
+        aggregate_types[aggregate.effective_alias] = _aggregate_type(
+            aggregate.function, property_type
+        )
+
+    if query.group_by or query.aggregate:
+        orderable = {**group_types, **aggregate_types}
+        for order in query.order_by:
+            if order.property not in orderable:
+                raise QueryError(
+                    "validation_error",
+                    f"order_by {order.property!r} must be a group key or aggregate "
+                    f"alias ({list(orderable)!r})",
+                )
+        for alias, cond in query.having.items():
+            value_type = aggregate_types.get(alias)
+            if value_type is None:
+                raise QueryError(
+                    "validation_error",
+                    f"having key {alias!r} must be an aggregate alias",
+                )
+            _validate_condition(cond, value_type, alias)
 
     if query.compare is not None:
         compare = query.compare
@@ -225,10 +264,47 @@ def validate_query_semantics(tbox: TBox, query: Query) -> None:
         if compare.mode == "between":
             _validate_typed_value(compare.from_, time_type, compare.time, "$eq")
             _validate_typed_value(compare.to, time_type, compare.time, "$eq")
+        compare_types = {alias: "decimal" for alias in compare.output_aliases}
+        for alias, cond in query.where_compare.items():
+            _validate_condition(cond, compare_types[alias], alias)
 
-    if not query.aggregate and query.compare is None:
+    if not query.group_by and not query.aggregate and query.compare is None:
         for order in query.order_by:
             validate_property_path(tbox, query.select, order.property)
 
 
-__all__ = ["validate_property_path", "validate_query_semantics"]
+def query_output_paths(tbox: TBox, query: Query) -> set[str]:
+    """Return the row paths emitted by a semantically valid Query."""
+    base = _base_object_type(tbox, query.select)
+    if query.compare is not None:
+        paths = {query.compare.entity, *query.compare.output_aliases}
+        if query.compare.mode == "previous_period":
+            paths.add(query.compare.time)
+        return paths
+    if query.group_by or query.aggregate:
+        paths = {
+            item if isinstance(item, str) else item.date_bucket.alias
+            for item in query.group_by
+        }
+        paths.update(aggregate.effective_alias for aggregate in query.aggregate)
+        return paths
+
+    base_paths = (
+        list(query.project)
+        if query.project is not None
+        else [*base.key_parts, *base.properties]
+    )
+    paths = set(base_paths)
+    for traverse in query.traverse:
+        link = base.links[traverse.link]
+        target = _base_object_type(tbox, link.target)
+        projected = (
+            list(traverse.project)
+            if traverse.project is not None
+            else [*target.key_parts, *target.properties]
+        )
+        paths.update(f"{traverse.link}.{name}" for name in projected)
+    return paths
+
+
+__all__ = ["query_output_paths", "validate_property_path", "validate_query_semantics"]

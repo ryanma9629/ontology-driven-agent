@@ -6,6 +6,7 @@ import json
 
 from oda.tbox.lint import lint_tbox
 from oda.tbox.loader import parse_tbox
+from oda.tbox.model import TBox
 from oda.transport.cli.main import main
 
 
@@ -182,7 +183,9 @@ def test_lint_reports_deterministic_rule_authoring_findings() -> None:
         },
     }
 
-    findings = lint_tbox(parse_tbox(raw))
+    # Lint can inspect programmatically constructed drafts; parse_tbox correctly
+    # rejects this undeclared implementation dependency as a hard Task 5 error.
+    findings = lint_tbox(TBox.model_validate(raw))
 
     assert {finding.code for finding in findings} >= {
         "rule_missing_aliases",

@@ -189,6 +189,48 @@ def test_backend_neutral_semantic_validator_is_shared_by_relational_compiler() -
         assert exc.value.code == "unknown_concept"
 
 
+def test_relational_compiler_accepts_bare_typed_equality_values() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Observation": {
+                    "description": "A typed observation.",
+                    "source": "observations",
+                    "key": {"parts": ["observation_id"]},
+                    "title": "observation_id",
+                    "properties": {
+                        "observation_id": {"type": "uuid", "description": "Identity."},
+                        "amount": {"type": "decimal", "description": "Amount."},
+                        "as_of": {"type": "date", "description": "Date."},
+                        "observed_at": {"type": "datetime", "description": "Date and time."},
+                        "cutoff": {"type": "time", "description": "Time."},
+                    },
+                }
+            },
+        }
+    )
+    query = Query(
+        select="Observation",
+        where={
+            "observation_id": UUID(int=0),
+            "amount": Decimal("1.23"),
+            "as_of": date(2026, 8, 25),
+            "observed_at": datetime(2026, 8, 25, 12, 30),
+            "cutoff": time(12, 30),
+        },
+    )
+
+    compiled = build_query(tbox, query)
+
+    params = compiled.statement.compile().params.values()
+    assert UUID(int=0) in params
+    assert Decimal("1.23") in params
+    assert date(2026, 8, 25) in params
+    assert datetime(2026, 8, 25, 12, 30) in params
+    assert time(12, 30) in params
+
+
 # -- aggregation (group_by / aggregate / having) -------------------------
 
 
