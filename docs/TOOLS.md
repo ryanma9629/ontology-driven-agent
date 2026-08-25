@@ -44,7 +44,7 @@ Return the complete definition of one object type or Rule.
 
 **Successful result:** The requested object type or Rule T-Box definition, including applicable metadata.
 
-**Handle errors:** `validation_error`, `unknown_concept`, `db_error`.
+**Handle errors:** `validation_error`, `unknown_concept`, `ambiguous_concept`, `db_error`.
 
 ## `query_ontology`
 
@@ -320,9 +320,9 @@ This tool accepts no inputs.
 
 ## `relate`
 
-Find ontology link paths between two object types.
+Find ontology paths between two object types or Rules.
 
-**When to use:** Use when a task spans two concepts and you need the valid semantic join path.
+**When to use:** Use when a task spans two ontology concepts and you need the valid typed semantic path.
 
 **Available through:** REST `/tools/relate`, MCP, Demo Agent.
 
@@ -337,7 +337,7 @@ Find ontology link paths between two object types.
 
 **Successful result:** Relationship paths and their metadata between the requested concepts.
 
-**Handle errors:** `validation_error`, `unknown_concept`, `db_error`.
+**Handle errors:** `validation_error`, `unknown_concept`, `ambiguous_concept`, `db_error`.
 
 ## `property_values`
 

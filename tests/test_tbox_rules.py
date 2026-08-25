@@ -119,6 +119,22 @@ def test_rule_enum_value_declarations_are_validated() -> None:
         parse_tbox(_v3_rule(inputs={"segment": {"type": "enum", "description": "Segment."}}))
 
 
+def test_semantic_only_rule_rejects_enum_constant_outside_allowed_values() -> None:
+    with pytest.raises(TBoxError, match="allowed values"):
+        parse_tbox(
+            _v3_rule(
+                constants={
+                    "segment": {
+                        "type": "enum",
+                        "value": "enterprise",
+                        "values": ["retail", "business"],
+                        "description": "Customer segment.",
+                    }
+                }
+            )
+        )
+
+
 def test_rule_workflow_rejects_duplicate_step_ids() -> None:
     implementation = {
         "workflow": {

@@ -1053,6 +1053,36 @@ def test_rule_evaluation_emits_lifecycle_traces(tbox) -> None:
     assert {payload["rule"] for _, payload in traces} == {"CustomerBalanceDecline"}
 
 
+def test_unexpected_runner_failure_reports_error_without_matches(tbox) -> None:
+    from oda.runtime.metrics import get_metrics, reset_metrics
+
+    traces: list[tuple[str, dict[str, Any]]] = []
+
+    def failing_runner(*args, **kwargs):
+        raise RuntimeError("runner failed")
+
+    reset_metrics()
+    with pytest.raises(RuntimeError, match="runner failed"):
+        RuleEvaluator(
+            tbox,
+            tbox_hash(tbox),
+            failing_runner,
+            emit=lambda kind, **payload: traces.append((kind, payload)),
+        ).evaluate("CustomerBalanceDecline", {"as_of": "2026-08-25"})
+
+    rendered = get_metrics().render()
+    assert 'oda_rule_evaluations_total{status="error"} 1' in rendered
+    assert 'oda_rule_evaluations_total{status="success"}' not in rendered
+    assert "oda_rule_matches_total" not in rendered
+    kind, payload = traces[-1]
+    assert kind == "rule_evaluation_finished"
+    assert payload["rule"] == "CustomerBalanceDecline"
+    assert payload["rule_step"] == "result"
+    assert payload["status"] == "error"
+    assert payload["matches"] == 0
+    assert payload["duration_seconds"] >= 0
+
+
 def test_native_optimizer_incomplete_result_fails_closed(tbox) -> None:
     class IncompleteOptimizer:
         def supports(self, plan, *, include_evidence):

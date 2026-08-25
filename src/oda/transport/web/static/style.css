@@ -367,6 +367,7 @@ body { display: flex; flex-direction: column; }
 .ontology-dependencies { margin-bottom: 8px; }
 .ontology-implementation { border: 1px solid var(--border); border-radius: 6px; margin-top: 10px; }
 .ontology-implementation > summary { cursor: pointer; padding: 8px 10px; color: var(--muted); }
+.ontology-implementation-code { overflow: auto; padding: 10px; border-radius: 6px; background: var(--surface); white-space: pre-wrap; }
 .ontology-detail {
   border-top: 1px solid var(--border);
   padding: 8px 10px 10px;

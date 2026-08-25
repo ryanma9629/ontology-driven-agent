@@ -189,7 +189,10 @@ def create_web_app(
             if rule.implementation is not None:
                 implementation = {
                     "kind": "query" if rule.implementation.query is not None else "workflow",
-                    "result": rule.implementation.result.model_dump(mode="json"),
+                    "backend_available": service._rule_evaluator.backend_available(name),
+                    **rule.implementation.model_dump(
+                        mode="json", by_alias=True, exclude_none=True
+                    ),
                 }
             rules.append(
                 {

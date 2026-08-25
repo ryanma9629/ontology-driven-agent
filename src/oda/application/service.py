@@ -409,7 +409,11 @@ class OdaService:
     def expand(self, concept: str, kind: OntologyKind | None = None) -> dict:
         resolved = self._introspection.resolve(concept, kind)
         if resolved.kind == "rule":
-            return self._introspection.expand_rule(resolved.name, self.snapshot_hash)
+            return self._introspection.expand_rule(
+                resolved.name,
+                self.snapshot_hash,
+                self._rule_evaluator.backend_available(resolved.name),
+            )
         result = self._exploration.expand(resolved.name)
         result["concept"]["kind"] = "object_type"
         return result

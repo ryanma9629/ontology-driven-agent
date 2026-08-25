@@ -115,9 +115,17 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
 
     @mcp.tool()
     @guard
-    def relate(concept_a: str, concept_b: str) -> dict:
-        """Find the link paths between two T-Box concepts (with instance counts)."""
-        return invoke_tool("relate", lambda: service.relate(concept_a, concept_b))
+    def relate(
+        concept_a: str,
+        concept_b: str,
+        kind_a: Optional[OntologyKind] = None,
+        kind_b: Optional[OntologyKind] = None,
+    ) -> dict:
+        """Find paths between object types or Rules (with instance counts)."""
+        return invoke_tool(
+            "relate",
+            lambda: service.relate(concept_a, concept_b, kind_a, kind_b),
+        )
 
     @mcp.tool()
     @guard

@@ -137,6 +137,7 @@
       "error_codes": [
         "validation_error",
         "unknown_concept",
+        "ambiguous_concept",
         "db_error"
       ],
       "examples": [],
@@ -889,8 +890,8 @@
     },
     {
       "name": "relate",
-      "summary": "Find ontology link paths between two object types.",
-      "when_to_use": "Use when a task spans two concepts and you need the valid semantic join path.",
+      "summary": "Find ontology paths between two object types or Rules.",
+      "when_to_use": "Use when a task spans two ontology concepts and you need the valid typed semantic path.",
       "input_schema": {
         "properties": {
           "concept_a": {
@@ -904,6 +905,10 @@
           "kind_a": {
             "anyOf": [
               {
+                "enum": [
+                  "object_type",
+                  "rule"
+                ],
                 "type": "string"
               },
               {
@@ -916,6 +921,10 @@
           "kind_b": {
             "anyOf": [
               {
+                "enum": [
+                  "object_type",
+                  "rule"
+                ],
                 "type": "string"
               },
               {
@@ -937,6 +946,7 @@
       "error_codes": [
         "validation_error",
         "unknown_concept",
+        "ambiguous_concept",
         "db_error"
       ],
       "examples": [],

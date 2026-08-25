@@ -54,6 +54,14 @@ def test_ready_checks_tbox_database_and_pgvector(client) -> None:
         "checks": {
             "tenants": [{"tbox": "ok", "database": "ok", "pgvector": "ok"}]
         },
+        "rules": {
+            "total": 1,
+            "semantic_only": 0,
+            "declared_executable": 1,
+            "backend_available": 1,
+            "backend_unavailable": 0,
+            "status": "ok",
+        },
     }
 
 

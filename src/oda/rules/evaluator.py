@@ -56,6 +56,7 @@ class RuleBudget:
     steps: int = 0
     deadline: float = float("inf")
     rule: str = ""
+    current_step: str = "evaluation"
 
 
 _KEY_ADAPTERS: dict[ScalarType, TypeAdapter[Any]] = {
@@ -110,8 +111,9 @@ class RuleEvaluator:
     def readiness_summary(self) -> dict[str, int | str]:
         """Compile Rule declarations without querying the A-Box.
 
-        When an optimizer is active, its declared capability is the readiness
-        contract; a Rule it declines is reported as backend-unavailable.
+        The backend-neutral evaluator is the execution fallback.  An optional
+        optimizer declining a plan therefore does not make that plan
+        unavailable.
         """
         semantic_only = 0
         declared_executable = 0
@@ -122,19 +124,7 @@ class RuleEvaluator:
                 semantic_only += 1
                 continue
             declared_executable += 1
-            try:
-                samples = {
-                    input_name: self._compiler._sample_value(input_def.type, input_def.values)
-                    for input_name, input_def in definition.inputs.items()
-                }
-                plan = self._compiler.compile(name, samples)
-                if (
-                    self._optimizer is not None
-                    and not self._optimizer.supports(plan, include_evidence=False)
-                ):
-                    backend_unavailable += 1
-                    continue
-            except Exception:
+            if not self.backend_available(name):
                 backend_unavailable += 1
             else:
                 backend_available += 1
@@ -146,6 +136,21 @@ class RuleEvaluator:
             "backend_unavailable": backend_unavailable,
             "status": "degraded" if backend_unavailable else "ok",
         }
+
+    def backend_available(self, rule: str) -> bool | None:
+        """Return static fallback capability without querying the A-Box."""
+        definition = self.tbox.rules[rule]
+        if definition.implementation is None:
+            return None
+        try:
+            samples = {
+                input_name: self._compiler._sample_value(input_def.type, input_def.values)
+                for input_name, input_def in definition.inputs.items()
+            }
+            self._compiler.compile(rule, samples)
+        except Exception:
+            return False
+        return True
 
     def evaluate(
         self,
@@ -327,6 +332,9 @@ class RuleEvaluator:
                 reason = (exc.details or {}).get("reason", "incomplete")
                 get_metrics().inc("oda_rule_evaluation_incomplete_total", reason=reason)
             raise
+        except Exception:
+            status = "error"
+            raise
         finally:
             duration = clock.monotonic() - started
             metrics = get_metrics()
@@ -337,6 +345,7 @@ class RuleEvaluator:
             self._trace(
                 "rule_evaluation_finished",
                 rule=rule,
+                rule_step=budget.current_step,
                 status=status,
                 matches=matches,
                 duration_seconds=duration,
@@ -498,6 +507,7 @@ class RuleEvaluator:
         return limit
 
     def _enter_step(self, budget: RuleBudget, step: str, step_type: str) -> None:
+        budget.current_step = step
         self._check_deadline(budget, step)
         if budget.steps >= budget.max_steps:
             raise self._incomplete(

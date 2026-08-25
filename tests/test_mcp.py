@@ -142,6 +142,30 @@ def test_relate_tool(mcp) -> None:
     assert result["data"]["paths"][0]["concepts"] == ["Customer", "Invoice", "InvoiceLine", "Track", "Genre"]
 
 
+def test_relate_tool_exposes_and_forwards_collision_kinds() -> None:
+    class Service:
+        @contextmanager
+        def admit_tool(self, _tool):
+            yield
+
+        def relate(self, concept_a, concept_b, kind_a=None, kind_b=None):
+            assert (concept_a, concept_b, kind_a, kind_b) == (
+                "EligibleCustomer", "Customer", "rule", "object_type"
+            )
+            return {"paths": []}
+
+    result = _call(
+        create_mcp(Service()),
+        "relate",
+        concept_a="EligibleCustomer",
+        concept_b="Customer",
+        kind_a="rule",
+        kind_b="object_type",
+    )
+
+    assert result == {"ok": True, "data": {"paths": []}}
+
+
 def test_property_values_tool(mcp) -> None:
     result = _call(mcp, "property_values", concept="Customer", property="country")
     assert result["ok"] is True

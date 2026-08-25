@@ -486,6 +486,11 @@ def test_ontology_endpoint_returns_read_only_rule_metadata(engine) -> None:
         "state": "evaluable",
         "implementation": {
             "kind": "query",
+            "backend_available": True,
+            "query": {
+                "select": "Invoice",
+                "where": {"total": {"$gt": {"$constant": "minimum_total"}}},
+            },
             "result": {"subject_key": {"invoice_id": "invoice_id"}, "scope_bindings": {}},
         },
     }
@@ -495,14 +500,15 @@ def test_ontology_endpoint_returns_read_only_rule_metadata(engine) -> None:
     assert created_services  # the route built its read-only service lazily
 
 
-def test_ontology_rule_payload_excludes_execution_internals_and_credentials(engine) -> None:
+def test_ontology_rule_payload_discloses_safe_implementation_without_credentials(engine) -> None:
     app, _ = _app_with_rules(engine)
 
     payload = TestClient(app).get("/ontology").text.lower()
 
     assert "minimum_total" in payload
-    assert "select" not in payload
-    assert "where" not in payload
+    assert '"select":"invoice"' in payload
+    assert '"where"' in payload
+    assert '"backend_available":true' in payload
     assert "sql" not in payload
     assert ":oda@" not in payload
     assert "sk-test" not in payload
@@ -523,6 +529,8 @@ def test_ontology_rules_dom_contract_exists() -> None:
     assert '"constants"' in source
     assert '"inputs"' in source
     assert 'elem("details", "ontology-implementation")' in source
+    assert "rule.implementation.query" in source
+    assert '"ontology-implementation-code"' in source
     assert ".ontology-rule-state" in styles
     assert ".ontology-implementation" in styles
 

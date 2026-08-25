@@ -161,8 +161,8 @@ def test_expand_unknown_concept(service) -> None:
     assert exc.value.code == "unknown_concept"
 
 
-def test_rule_expand_exposes_semantics_and_evaluability(engine) -> None:
-    service = OdaService(_rule_tbox(), engine)
+def test_rule_expand_exposes_semantics_and_evaluability() -> None:
+    service = OdaService(_rule_tbox(), sa.create_engine("sqlite://"))
 
     definition = service.expand("EligibleCustomer", kind="rule")
 
@@ -180,7 +180,36 @@ def test_rule_expand_exposes_semantics_and_evaluability(engine) -> None:
     }
     assert concept["implementation_present"] is True
     assert concept["evaluable"] is True
+    assert concept["backend_available"] is True
+    assert concept["implementation"] == {
+        "kind": "query",
+        "query": {
+            "select": "Customer",
+            "where": {"email": {"$not_null": True}},
+        },
+        "result": {
+            "subject_key": {"customer_id": "customer_id"},
+            "scope_bindings": {},
+        },
+    }
     assert concept["snapshot_hash"] == service.snapshot_hash
+
+
+def test_rule_expand_distinguishes_declaration_from_backend_availability(
+    monkeypatch,
+) -> None:
+    service = OdaService(_rule_tbox(), sa.create_engine("sqlite://"))
+    monkeypatch.setattr(
+        service._rule_evaluator,
+        "backend_available",
+        lambda rule: False,
+    )
+
+    concept = service.expand("EligibleCustomer", kind="rule")["concept"]
+
+    assert concept["implementation_present"] is True
+    assert concept["evaluable"] is True
+    assert concept["backend_available"] is False
 
 
 def test_discovery_requires_kind_for_colliding_rule_and_object_type(engine) -> None:

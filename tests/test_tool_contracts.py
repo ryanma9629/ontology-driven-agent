@@ -76,6 +76,10 @@ def test_rule_aware_discovery_contract_metadata_describes_ontology_kinds() -> No
         assert "object type" in contracts[name].summary.lower()
         assert "Rule" in descriptions[name]
 
+    assert "ambiguous_concept" in contracts["expand"].error_codes
+    assert "ambiguous_concept" in contracts["relate"].error_codes
+    assert "object types or Rules" in contracts["relate"].summary
+
 
 def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
     from oda.transport.rest.contracts import (

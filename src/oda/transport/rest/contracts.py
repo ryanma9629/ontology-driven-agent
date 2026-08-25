@@ -262,7 +262,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         "Use after recall to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata.",
         ExpandRequest,
         "The requested object type or Rule T-Box definition, including applicable metadata.",
-        "validation_error", "unknown_concept", "db_error",
+        "validation_error", "unknown_concept", "ambiguous_concept", "db_error",
     ),
     _tool(
         "query_ontology",
@@ -291,11 +291,11 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     ),
     _tool(
         "relate",
-        "Find ontology link paths between two object types.",
-        "Use when a task spans two concepts and you need the valid semantic join path.",
+        "Find ontology paths between two object types or Rules.",
+        "Use when a task spans two ontology concepts and you need the valid typed semantic path.",
         RelateRequest,
         "Relationship paths and their metadata between the requested concepts.",
-        "validation_error", "unknown_concept", "db_error",
+        "validation_error", "unknown_concept", "ambiguous_concept", "db_error",
     ),
     _tool(
         "property_values",

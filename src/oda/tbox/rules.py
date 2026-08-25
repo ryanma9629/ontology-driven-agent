@@ -45,6 +45,8 @@ class RuleConstantDef(BaseModel):
             raise ValueError("'values' is only valid for constants of type 'enum'")
         parsed = _SCALAR_ADAPTERS[self.type].validate_python(self.value)
         self.value = _SCALAR_ADAPTERS[self.type].dump_python(parsed, mode="json")
+        if self.type == "enum" and self.value not in self.values:
+            raise ValueError("constant enum value must be one of its declared allowed values")
         return self
 
 

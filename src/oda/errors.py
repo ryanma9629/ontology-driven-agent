@@ -113,8 +113,8 @@ def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
             "action definition returned by expand."
         ),
         "relate": (
-            "Retry relate with concept_a and concept_b as exact object type names "
-            "from recall_ontology or list_concepts."
+            "Retry relate with exact concept names from recall_ontology or "
+            "list_concepts, and provide kind_a/kind_b when a name is ambiguous."
         ),
         "property_values": (
             "Retry property_values with an exact concept and scalar property path; "

@@ -50,9 +50,22 @@ class RuleIntrospection:
                 pass
         raise OdaError("unknown_concept", f"unknown concept {name!r}")
 
-    def expand_rule(self, name: str, snapshot_hash: str) -> dict:
+    def expand_rule(
+        self,
+        name: str,
+        snapshot_hash: str,
+        backend_available: bool | None = None,
+    ) -> dict:
         rule = self.resolve(name, "rule")
         definition = self._tbox.rules[rule.name]
+        implementation = None
+        if definition.implementation is not None:
+            implementation = {
+                "kind": "query" if definition.implementation.query is not None else "workflow",
+                **definition.implementation.model_dump(
+                    mode="json", by_alias=True, exclude_none=True
+                ),
+            }
         return {
             "concept": {
                 "kind": "rule",
@@ -80,6 +93,8 @@ class RuleIntrospection:
                 },
                 "implementation_present": definition.implementation is not None,
                 "evaluable": definition.implementation is not None,
+                "implementation": implementation,
+                "backend_available": backend_available,
                 "snapshot_hash": snapshot_hash,
             }
         }

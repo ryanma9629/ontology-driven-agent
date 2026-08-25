@@ -431,9 +431,15 @@ function renderRuleDetail(rule) {
     const body = elem("div", "ontology-detail");
     body.appendChild(kv([
       ["kind", rule.implementation.kind],
+      ["backend available", rule.implementation.backend_available ? "yes" : "no"],
       ["subject key", JSON.stringify(rule.implementation.result.subject_key)],
       ["scope bindings", JSON.stringify(rule.implementation.result.scope_bindings)],
     ]));
+    const definition = rule.implementation.query || rule.implementation.workflow;
+    body.appendChild(elem("div", "ontology-section-title", `${rule.implementation.kind} definition`));
+    const code = elem("pre", "ontology-implementation-code");
+    code.textContent = JSON.stringify(definition, null, 2);
+    body.appendChild(code);
     implementation.appendChild(body);
     detail.appendChild(implementation);
   }

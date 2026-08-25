@@ -47,7 +47,12 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         elif name == "ontology_domains":
             data = service.domains()
         elif name == "relate":
-            data = service.relate(arguments["concept_a"], arguments["concept_b"])
+            data = service.relate(
+                arguments["concept_a"],
+                arguments["concept_b"],
+                arguments.get("kind_a"),
+                arguments.get("kind_b"),
+            )
         elif name == "property_lookup":
             data = service.property_lookup(arguments["property"])
         elif name == "list_concepts":
@@ -90,9 +95,12 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         return {"ok": True, "data": data}
     except OdaError as exc:
         hint = exc.hint or repair_hint(name, exc.code, exc.message)
+        error = {"code": exc.code, "message": exc.message, "hint": hint}
+        if exc.details:
+            error["details"] = exc.details
         return {
             "ok": False,
-            "error": {"code": exc.code, "message": exc.message, "hint": hint},
+            "error": error,
         }
     except KeyError as exc:
         field = str(exc.args[0]) if exc.args else "unknown"

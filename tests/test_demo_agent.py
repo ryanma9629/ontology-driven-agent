@@ -5,6 +5,7 @@ The chat endpoint is mocked (httpx MockTransport); no real LLM is used.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import io
 import json
 
@@ -95,6 +96,63 @@ def test_demo_runner_forwards_rule_kind_for_discovery_tools(tool, arguments, exp
 
     result = _run_tool(Service(), tool, arguments)  # type: ignore[arg-type]
     assert result["ok"] is True
+
+
+def test_demo_runner_forwards_collision_kinds_for_relate() -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    class Service:
+        def relate(self, concept_a, concept_b, kind_a=None, kind_b=None):
+            assert (concept_a, concept_b, kind_a, kind_b) == (
+                "EligibleCustomer", "Customer", "rule", "object_type"
+            )
+            return {"paths": []}
+
+    result = _run_tool(
+        Service(),  # type: ignore[arg-type]
+        "relate",
+        {
+            "concept_a": "EligibleCustomer",
+            "concept_b": "Customer",
+            "kind_a": "rule",
+            "kind_b": "object_type",
+        },
+    )
+
+    assert result == {"ok": True, "data": {"paths": []}}
+
+
+def test_demo_rule_error_preserves_structured_details() -> None:
+    from oda.agent.tool_runner import _run_tool
+    from oda.errors import OdaError
+
+    class Service:
+        @contextmanager
+        def admit_tool(self, _tool):
+            yield
+
+        def evaluate_rule(self, **kwargs):
+            raise OdaError(
+                "rule_evaluation_incomplete",
+                "step budget exhausted",
+                details={
+                    "rule": "EligibleCustomer",
+                    "rule_step": "eligible",
+                    "reason": "step_budget",
+                },
+            )
+
+    result = _run_tool(
+        Service(),  # type: ignore[arg-type]
+        "evaluate_rule",
+        {"rule": "EligibleCustomer"},
+    )
+
+    assert result["error"]["details"] == {
+        "rule": "EligibleCustomer",
+        "rule_step": "eligible",
+        "reason": "step_budget",
+    }
 
 
 def test_prompt_does_not_expose_verify_tool() -> None:

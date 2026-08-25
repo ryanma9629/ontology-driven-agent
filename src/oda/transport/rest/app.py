@@ -63,8 +63,8 @@ class FeedbackRequest(BaseModel):
 class RelateRequest(BaseModel):
     concept_a: str
     concept_b: str
-    kind_a: Optional[str] = None
-    kind_b: Optional[str] = None
+    kind_a: OntologyKind | None = None
+    kind_b: OntologyKind | None = None
 
 
 class PropertyValuesRequest(BaseModel):
