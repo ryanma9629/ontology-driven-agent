@@ -131,6 +131,38 @@ def test_plan_query_accepts_date_bucket_group_by_hint(service) -> None:
     assert service.query(dsl)["items"]
 
 
+def test_plan_query_accepts_explicit_compare_hint(service) -> None:
+    result = service.plan_query(
+        "customer spend change between two invoice dates",
+        {
+            "concepts": ["Invoice"],
+            "compare": {
+                "entity": "customer.customer_id",
+                "time": "invoice_date",
+                "metric": "total",
+                "mode": "between",
+                "from": "2021-01-01",
+                "to": "2021-02-01",
+                "start_alias": "spend_start",
+                "end_alias": "spend_end",
+                "delta_alias": "spend_delta",
+            },
+            "where_compare": {"spend_delta": {"$lt": 0}},
+            "order_by": [{"property": "spend_delta", "direction": "asc"}],
+            "limit": 5,
+        },
+    )
+
+    dsl = result["candidates"][0]["dsl"]
+    assert dsl["select"] == "Invoice"
+    assert dsl["compare"]["mode"] == "between"
+    assert dsl["compare"]["from"] == "2021-01-01"
+    assert dsl["where_compare"] == {"spend_delta": {"$lt": 0}}
+    assert dsl["order_by"] == [{"property": "spend_delta", "direction": "asc"}]
+    assert "aggregate" not in dsl
+    service.query(dsl)
+
+
 def test_plan_query_recalls_concepts_from_intent(service) -> None:
     result = service.plan_query("customer invoice spend")
     assert result["cannot_plan"]["code"] == "insufficient_hints"
@@ -228,6 +260,49 @@ def test_plan_query_compiles_dependent_multi_hop_aggregate_workflow(service) -> 
     assert service.query(workflow[0]["dsl"])["items"]
 
 
+def test_plan_query_workflow_accepts_in_binding_from_compare_output(service) -> None:
+    result = service.plan_query(
+        "customers with spend decrease, then inspect their invoices",
+        {
+            "workflow": [
+                {
+                    "id": "decreased",
+                    "concepts": ["Invoice"],
+                    "compare": {
+                        "entity": "customer.customer_id",
+                        "time": "invoice_date",
+                        "metric": "total",
+                        "mode": "between",
+                        "from": "2021-01-01",
+                        "to": "2021-02-01",
+                        "delta_alias": "spend_delta",
+                    },
+                    "where_compare": {"spend_delta": {"$lt": 0}},
+                    "limit": 20,
+                },
+                {
+                    "id": "invoices",
+                    "concepts": ["Invoice"],
+                    "depends_on": ["decreased"],
+                    "bindings": [
+                        {
+                            "from_step": "decreased",
+                            "from_path": "customer.customer_id",
+                            "to_filter": "customer.customer_id",
+                            "mode": "in",
+                        }
+                    ],
+                    "group_by": ["billing_country"],
+                    "aggregate": [{"function": "sum", "property": "total", "alias": "revenue"}],
+                },
+            ]
+        },
+    )
+
+    workflow = result["workflow"]["steps"]
+    assert workflow[1]["bindings"][0]["mode"] == "in"
+
+
 def test_plan_query_rejects_unknown_workflow_dependency(service) -> None:
     result = service.plan_query(
         "x",
@@ -235,3 +310,38 @@ def test_plan_query_rejects_unknown_workflow_dependency(service) -> None:
     )
     assert "cannot_plan" in result
     assert "missing" in result["cannot_plan"]["reason"]
+
+
+def test_plan_query_rejects_non_object_workflow_binding(service) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    result = _run_tool(
+        service,
+        "plan_query",
+        {
+            "intent": "dependent analysis",
+            "hints": {
+                "workflow": [
+                    {
+                        "id": "winner",
+                        "concepts": ["InvoiceLine"],
+                        "group_by": ["track.album.title"],
+                        "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                    },
+                    {
+                        "id": "buyers",
+                        "concepts": ["InvoiceLine"],
+                        "depends_on": ["winner"],
+                        "bindings": ["winner.track.album.title -> track.album.title"],
+                        "group_by": ["invoice.customer.country"],
+                        "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                    },
+                ]
+            },
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "validation_error"
+    assert "bindings" in result["error"]["message"]
+    assert "from_step" in result["error"]["hint"]

@@ -18,10 +18,10 @@ import httpx
 import sqlalchemy as sa
 
 from ..abox.actions.operations import ActionOperations, _action_key_params
+from ..abox.backends.relational.compiler import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
+from ..abox.backends.relational.executor import QueryExecutor
 from ..abox.exploration import ExplorationOperations
 from ..abox.query.dsl import Query
-from ..abox.query.executor import QueryExecutor
-from ..abox.query.rewrite import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
 from ..context.digest import build_digest
 from ..context.planning import QueryPlanner
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash

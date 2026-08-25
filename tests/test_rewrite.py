@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 
 from oda.abox.query.dsl import Query
 from oda.abox.query.errors import QueryError
-from oda.abox.query.rewrite import build_query
+from oda.abox.backends.relational.compiler import build_query
 from oda.tbox.loader import parse_tbox
 
 TBOX_RAW = {
@@ -101,6 +101,16 @@ TBOX_RAW = {
             "description": "Inline query source, must be rejected in v1.",
             "source": "SELECT * FROM orders WHERE active",
             "properties": {"amount": {"type": "decimal", "description": "Amount."}},
+        },
+        "MetricSnapshot": {
+            "description": "A periodic metric observed for one business entity.",
+            "source": "snapshots",
+            "key": "id",
+            "properties": {
+                "entity_id": {"type": "string", "description": "Business entity id."},
+                "snapshot_date": {"type": "date", "description": "Snapshot date."},
+                "aum": {"type": "decimal", "description": "AUM balance."},
+            },
         },
     }
 }
@@ -217,6 +227,82 @@ def test_v2_composite_link_compiles_every_property_pair(v2_tbox) -> None:
     text = sql(compiled)
     assert "orders.tenant_id = customers.tenant_id" in text
     assert "orders.customer_number = customers.customer_number" in text
+
+
+def test_compare_between_compiles_delta_and_compare_filter(tbox) -> None:
+    compiled = build_query(
+        tbox,
+        Query.model_validate(
+            {
+                "select": "MetricSnapshot",
+                "compare": {
+                    "entity": "entity_id",
+                    "time": "snapshot_date",
+                    "metric": "aum",
+                    "mode": "between",
+                    "from": "2025-07-31",
+                    "to": "2026-06-30",
+                    "start_alias": "aum_start",
+                    "end_alias": "aum_end",
+                    "delta_alias": "aum_delta",
+                    "delta_rate_alias": "aum_delta_rate",
+                },
+                "where_compare": {"aum_delta": {"$lt": 0}},
+                "order_by": [{"property": "aum_delta", "direction": "asc"}],
+                "limit": 5,
+            }
+        ),
+    )
+
+    text = sql(compiled)
+    assert "GROUP BY snapshots.entity_id" in text
+    assert "FILTER (WHERE snapshots.snapshot_date = '2025-07-31')" in text
+    assert "FILTER (WHERE snapshots.snapshot_date = '2026-06-30')" in text
+    assert "HAVING" in text
+    assert "< 0" in text
+    assert [column.path for column in compiled.output_columns] == [
+        "entity_id",
+        "aum_start",
+        "aum_end",
+        "aum_delta",
+        "aum_delta_rate",
+    ]
+
+
+def test_compare_previous_period_compiles_lag_window(tbox) -> None:
+    compiled = build_query(
+        tbox,
+        Query.model_validate(
+            {
+                "select": "MetricSnapshot",
+                "compare": {
+                    "entity": "entity_id",
+                    "time": "snapshot_date",
+                    "metric": "aum",
+                    "mode": "previous_period",
+                    "previous_alias": "previous_aum",
+                    "current_alias": "current_aum",
+                    "delta_alias": "aum_delta",
+                },
+                "where_compare": {"aum_delta": {"$lt": 0}},
+                "order_by": [{"property": "snapshot_date", "direction": "desc"}],
+                "limit": 5,
+            }
+        ),
+    )
+
+    text = sql(compiled)
+    assert "lag(snapshots.aum) OVER (PARTITION BY snapshots.entity_id ORDER BY snapshots.snapshot_date)" in text
+    assert "anon_1.__previous IS NOT NULL" in text
+    assert "anon_1.__current - anon_1.__previous < 0" in text
+    assert [column.path for column in compiled.output_columns] == [
+        "entity_id",
+        "snapshot_date",
+        "previous_aum",
+        "current_aum",
+        "aum_delta",
+        "delta_rate",
+    ]
 
 
 def test_v2_composite_many_to_many_link_joins_every_key_part(v2_tbox) -> None:

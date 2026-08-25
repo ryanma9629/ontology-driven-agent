@@ -222,6 +222,61 @@ def group_by_key(item: GroupByItem) -> str:
     return item if isinstance(item, str) else item.date_bucket.alias
 
 
+class CompareSpec(BaseModel):
+    """A safe cross-row metric comparison.
+
+    ``between`` compares one metric for the same entity at two explicit time
+    points. ``previous_period`` compares every row with the immediately
+    preceding row for the same entity ordered by the time property.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    entity: str
+    time: str
+    metric: str
+    mode: Literal["between", "previous_period"]
+    from_: Optional[Any] = Field(None, alias="from")
+    to: Optional[Any] = None
+    start_alias: str = "start_value"
+    end_alias: str = "end_value"
+    previous_alias: str = "previous_value"
+    current_alias: str = "current_value"
+    delta_alias: str = "delta"
+    delta_rate_alias: Optional[str] = "delta_rate"
+
+    @model_validator(mode="after")
+    def _check(self) -> "CompareSpec":
+        for field_name in ("entity", "time", "metric"):
+            value = getattr(self, field_name)
+            if not _PATH_RE.match(value):
+                raise ValueError(f"compare {field_name} {value!r} must be a dotted snake_case path")
+        for field_name in (
+            "start_alias",
+            "end_alias",
+            "previous_alias",
+            "current_alias",
+            "delta_alias",
+            "delta_rate_alias",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and not _SINGLE_SNAKE_RE.match(value):
+                raise ValueError(f"compare {field_name} {value!r} must be snake_case")
+        if self.mode == "between" and (self.from_ is None or self.to is None):
+            raise ValueError("compare mode 'between' requires 'from' and 'to'")
+        return self
+
+    @property
+    def output_aliases(self) -> list[str]:
+        if self.mode == "between":
+            aliases = [self.start_alias, self.end_alias, self.delta_alias]
+        else:
+            aliases = [self.previous_alias, self.current_alias, self.delta_alias]
+        if self.delta_rate_alias is not None:
+            aliases.append(self.delta_rate_alias)
+        return aliases
+
+
 class Query(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -233,6 +288,8 @@ class Query(BaseModel):
     aggregate: list[AggregateSpec] = Field(default_factory=list)
     having: dict[str, Any] = Field(default_factory=dict)
     top_n: Optional[TopNSpec] = None
+    compare: Optional[CompareSpec] = None
+    where_compare: dict[str, Any] = Field(default_factory=dict)
     order_by: list[OrderBy] = Field(default_factory=list)
     limit: int = Field(100, ge=1)
     offset: int = Field(0, ge=0)
@@ -280,8 +337,42 @@ class Query(BaseModel):
             _validate_filter_value(key, cond)
         return v
 
+    @field_validator("where_compare")
+    @classmethod
+    def _where_compare_syntax(cls, v: dict[str, Any]) -> dict[str, Any]:
+        for key, cond in v.items():
+            if not _SINGLE_SNAKE_RE.match(key):
+                raise ValueError(f"where_compare key {key!r} must be a compare output alias")
+            _validate_filter_value(key, cond)
+        return v
+
     @model_validator(mode="after")
     def _aggregate_mode(self) -> "Query":
+        if self.compare is not None:
+            if self.project is not None:
+                raise ValueError("project is not allowed together with compare")
+            if self.traverse:
+                raise ValueError("traverse is not allowed together with compare")
+            if self.group_by or self.aggregate or self.having or self.top_n is not None:
+                raise ValueError("compare cannot be combined with group_by/aggregate/having/top_n")
+            aliases = set(self.compare.output_aliases)
+            for key in self.where_compare:
+                if key not in aliases:
+                    raise ValueError(
+                        f"where_compare key {key!r} must be a compare output alias: {sorted(aliases)}"
+                    )
+            orderable = set(aliases) | {self.compare.entity}
+            if self.compare.mode == "previous_period":
+                orderable.add(self.compare.time)
+            for spec in self.order_by:
+                if spec.property not in orderable:
+                    raise ValueError(
+                        f"order_by {spec.property!r} must be a compare output alias or "
+                        f"compare entity/time path: {sorted(orderable)}"
+                    )
+            return self
+        if self.where_compare:
+            raise ValueError("where_compare requires compare")
         aggregated = bool(self.group_by or self.aggregate)
         if not aggregated:
             if self.having:

@@ -1,6 +1,6 @@
-"""Rewrite query_ontology DSL queries into SQLAlchemy Core SELECTs (SPEC §6).
+"""Compile query_ontology DSL queries into relational SQLAlchemy SELECTs (SPEC §6).
 
-The engine is mapping-only: it needs no database connection. It resolves
+The compiler is mapping-only: it needs no database connection. It resolves
 the DSL against the T-Box (SPEC §4/§5), builds the SQL with SQLAlchemy
 Core, and reports the output columns so the executor can shape results
 under T-Box names only.
@@ -26,9 +26,9 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from ...tbox.model import ObjectType, TBox
-from .dsl import Query, group_by_key
-from .errors import QueryError
+from ....tbox.model import ObjectType, TBox
+from ...query.dsl import Query, group_by_key
+from ...query.errors import QueryError
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -118,7 +118,7 @@ class _Builder:
         max_deferred_traverse_rows: Optional[int] = None,
         max_response_bytes: Optional[int] = None,
     ) -> None:
-        from ...runtime.config import DEFAULT_CONFIG
+        from ....runtime.config import DEFAULT_CONFIG
 
         qc = DEFAULT_CONFIG.query
         self.tbox = tbox
@@ -654,6 +654,168 @@ class _Builder:
             )
         return sa.func.date_trunc(bucket.grain, expr), bucket.alias, "datetime"
 
+    # -- comparison -----------------------------------------------------
+
+    def _compare_exprs_between(self, query: Query) -> tuple[list[tuple[Any, str, str]], dict[str, tuple[Any, str]]]:
+        spec = query.compare
+        entity_expr, entity_type = self.resolve_path_expr(spec.entity)
+        time_expr, time_type = self.resolve_path_expr(spec.time)
+        metric_expr, metric_type = self.resolve_path_expr(spec.metric)
+        if time_type not in {"date", "datetime"}:
+            raise QueryError(
+                "validation_error",
+                f"compare time {spec.time!r} must be date or datetime, got {time_type!r}",
+            )
+        if metric_type not in _NUMERIC_TYPES:
+            raise QueryError(
+                "validation_error",
+                f"compare metric {spec.metric!r} must be numeric, got {metric_type!r}",
+            )
+
+        start_value = self._checked(spec.from_, time_type, spec.time, "$eq")
+        end_value = self._checked(spec.to, time_type, spec.time, "$eq")
+        self.where.append(time_expr.in_([start_value, end_value]))
+
+        start_expr = sa.func.max(metric_expr).filter(time_expr == start_value)
+        end_expr = sa.func.max(metric_expr).filter(time_expr == end_value)
+        delta_expr = end_expr - start_expr
+        columns: list[tuple[Any, str, str]] = [
+            (entity_expr, spec.entity, entity_type),
+            (start_expr, spec.start_alias, "decimal"),
+            (end_expr, spec.end_alias, "decimal"),
+            (delta_expr, spec.delta_alias, "decimal"),
+        ]
+        aliases: dict[str, tuple[Any, str]] = {
+            spec.entity: (entity_expr, entity_type),
+            spec.start_alias: (start_expr, "decimal"),
+            spec.end_alias: (end_expr, "decimal"),
+            spec.delta_alias: (delta_expr, "decimal"),
+        }
+        if spec.delta_rate_alias is not None:
+            delta_rate_expr = delta_expr / sa.func.nullif(start_expr, 0)
+            columns.append((delta_rate_expr, spec.delta_rate_alias, "decimal"))
+            aliases[spec.delta_rate_alias] = (delta_rate_expr, "decimal")
+        return columns, aliases
+
+    def _compare_exprs_previous_period(
+        self, query: Query, base_table: sa.FromClause
+    ) -> tuple[sa.Select, list[tuple[Any, str, str]], dict[str, tuple[Any, str]]]:
+        spec = query.compare
+        entity_expr, entity_type = self.resolve_path_expr(spec.entity)
+        time_expr, time_type = self.resolve_path_expr(spec.time)
+        metric_expr, metric_type = self.resolve_path_expr(spec.metric)
+        if time_type not in {"date", "datetime"}:
+            raise QueryError(
+                "validation_error",
+                f"compare time {spec.time!r} must be date or datetime, got {time_type!r}",
+            )
+        if metric_type not in _NUMERIC_TYPES:
+            raise QueryError(
+                "validation_error",
+                f"compare metric {spec.metric!r} must be numeric, got {metric_type!r}",
+            )
+
+        previous_expr = sa.func.lag(metric_expr).over(
+            partition_by=entity_expr,
+            order_by=time_expr,
+        )
+        inner: sa.Select = sa.select(
+            entity_expr.label("__entity"),
+            time_expr.label("__time"),
+            metric_expr.label("__current"),
+            previous_expr.label("__previous"),
+        ).select_from(base_table)
+        for target, condition in self.joins:
+            inner = inner.join(target, condition)
+        if self.where:
+            inner = inner.where(sa.and_(*self.where))
+        sub = inner.subquery()
+
+        entity_col = sub.c["__entity"]
+        time_col = sub.c["__time"]
+        current_col = sub.c["__current"]
+        previous_col = sub.c["__previous"]
+        delta_expr = current_col - previous_col
+        columns: list[tuple[Any, str, str]] = [
+            (entity_col, spec.entity, entity_type),
+            (time_col, spec.time, time_type),
+            (previous_col, spec.previous_alias, "decimal"),
+            (current_col, spec.current_alias, "decimal"),
+            (delta_expr, spec.delta_alias, "decimal"),
+        ]
+        aliases: dict[str, tuple[Any, str]] = {
+            spec.entity: (entity_col, entity_type),
+            spec.time: (time_col, time_type),
+            spec.previous_alias: (previous_col, "decimal"),
+            spec.current_alias: (current_col, "decimal"),
+            spec.delta_alias: (delta_expr, "decimal"),
+        }
+        if spec.delta_rate_alias is not None:
+            delta_rate_expr = delta_expr / sa.func.nullif(previous_col, 0)
+            columns.append((delta_rate_expr, spec.delta_rate_alias, "decimal"))
+            aliases[spec.delta_rate_alias] = (delta_rate_expr, "decimal")
+        return sub, columns, aliases
+
+    def finish_compare(self, query: Query, include_refs: bool = False) -> CompiledQuery:
+        name, ot, table = self.node(())
+        effective_limit = min(query.limit, self._max_rows)
+        truncated = query.limit > self._max_rows
+        spec = query.compare
+
+        if spec.mode == "between":
+            columns, aliases = self._compare_exprs_between(query)
+            output = [OutputColumn(path, ptype) for _, path, ptype in columns]
+            stmt: sa.Select = sa.select(
+                *[expr.label(f"o{i}") for i, (expr, _, _) in enumerate(columns)]
+            ).select_from(table)
+            for target, condition in self.joins:
+                stmt = stmt.join(target, condition)
+            if self.where:
+                stmt = stmt.where(sa.and_(*self.where))
+            entity_expr = columns[0][0]
+            stmt = stmt.group_by(entity_expr)
+            having = [
+                self.value_condition(aliases[key][0], aliases[key][1], key, cond)
+                for key, cond in query.where_compare.items()
+            ]
+            if having:
+                stmt = stmt.having(sa.and_(*having))
+            for order in query.order_by:
+                target = aliases.get(order.property)
+                if target is None:
+                    raise QueryError(
+                        "validation_error",
+                        f"order_by {order.property!r} must be a compare output alias or entity/time path",
+                    )
+                stmt = stmt.order_by(target[0].desc() if order.direction == "desc" else target[0].asc())
+            stmt = stmt.limit(effective_limit).offset(query.offset)
+            return CompiledQuery(
+                stmt, output, truncated, effective_limit, query.offset, flat=True,
+                include_refs=include_refs, max_response_bytes=self._max_response_bytes,
+            )
+
+        sub, columns, aliases = self._compare_exprs_previous_period(query, table)
+        output = [OutputColumn(path, ptype) for _, path, ptype in columns]
+        stmt = sa.select(
+            *[expr.label(f"o{i}") for i, (expr, _, _) in enumerate(columns)]
+        ).select_from(sub)
+        stmt = stmt.where(sub.c["__previous"].is_not(None))
+        for key, cond in query.where_compare.items():
+            stmt = stmt.where(self.value_condition(aliases[key][0], aliases[key][1], key, cond))
+        for order in query.order_by:
+            target = aliases.get(order.property)
+            if target is None:
+                raise QueryError(
+                    "validation_error",
+                    f"order_by {order.property!r} must be a compare output alias or entity/time path",
+                )
+            stmt = stmt.order_by(target[0].desc() if order.direction == "desc" else target[0].asc())
+        stmt = stmt.limit(effective_limit).offset(query.offset)
+        return CompiledQuery(
+            stmt, output, truncated, effective_limit, query.offset, flat=True,
+            include_refs=include_refs, max_response_bytes=self._max_response_bytes,
+        )
+
     def finish_aggregate(self, query: Query, include_refs: bool = False) -> CompiledQuery:
         name, ot, table = self.node(())
         group: list[tuple[Any, str, str]] = [self._group_expr(item) for item in query.group_by]
@@ -1001,7 +1163,7 @@ def build_query(
     if base_ot is None:
         raise QueryError("unknown_concept", f"unknown object type {query.select!r}")
 
-    from ...runtime.config import DEFAULT_CONFIG
+    from ....runtime.config import DEFAULT_CONFIG
 
     qc = DEFAULT_CONFIG.query
     max_offset = qc.max_offset if max_offset is None else max_offset
@@ -1034,6 +1196,17 @@ def build_query(
 
     for path, cond in query.where.items():
         builder.where.append(builder.filter_condition(path, cond))
+
+    if query.compare is not None:
+        compiled = builder.finish_compare(query, include_refs=include_refs)
+        visible = len(compiled.output_columns)
+        if visible > builder._max_projection_columns:
+            raise QueryError(
+                "query_too_expensive",
+                f"query projects {visible} columns, exceeding the limit of {builder._max_projection_columns}",
+                budget="max_projection_columns",
+            )
+        return compiled
 
     if query.group_by or query.aggregate:
         compiled = builder.finish_aggregate(query, include_refs=include_refs)

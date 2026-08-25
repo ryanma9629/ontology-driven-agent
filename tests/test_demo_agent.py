@@ -233,6 +233,153 @@ def test_query_ontology_top_level_include_refs_wins_over_misplaced_value(service
     assert include_refs is True
 
 
+def test_query_workflow_supports_in_binding_from_multiple_rows() -> None:
+    from oda.agent.tool_runner import _execute_query_workflow
+
+    class Service:
+        def __init__(self) -> None:
+            self.queries: list[dict] = []
+
+        def query(self, dsl, include_refs=False):
+            self.queries.append(dsl)
+            if len(self.queries) == 1:
+                return {
+                    "items": [
+                        {"customer_id": "c1"},
+                        {"customer_id": "c2"},
+                    ],
+                    "truncated": False,
+                }
+            return {"items": [{"country": "USA", "count": 2}], "truncated": False}
+
+    service = Service()
+    result = _execute_query_workflow(
+        service,  # type: ignore[arg-type]
+        [
+            {"id": "customers", "dsl": {"select": "Customer"}},
+            {
+                "id": "invoices",
+                "dsl": {"select": "Invoice"},
+                "depends_on": ["customers"],
+                "bindings": [
+                    {
+                        "from_step": "customers",
+                        "from_path": "customer_id",
+                        "to_filter": "customer.customer_id",
+                        "mode": "in",
+                    }
+                ],
+            },
+        ],
+    )
+
+    assert result["ok"] is True
+    assert service.queries[1]["where"] == {"customer.customer_id": {"$in": ["c1", "c2"]}}
+
+
+def test_query_workflow_skips_in_binding_when_source_step_returns_no_rows() -> None:
+    from oda.agent.tool_runner import _execute_query_workflow
+
+    class Service:
+        def __init__(self) -> None:
+            self.queries: list[dict] = []
+
+        def query(self, dsl, include_refs=False):
+            self.queries.append(dsl)
+            return {"items": [], "truncated": False}
+
+    service = Service()
+    result = _execute_query_workflow(
+        service,  # type: ignore[arg-type]
+        [
+            {"id": "decliners", "dsl": {"select": "CustomerBalanceSnapshot"}},
+            {
+                "id": "trx_by_direction",
+                "dsl": {"select": "BankTransaction"},
+                "depends_on": ["decliners"],
+                "bindings": [
+                    {
+                        "from_step": "decliners",
+                        "from_path": "customer_id",
+                        "to_filter": "customer_id",
+                        "mode": "in",
+                    }
+                ],
+            },
+        ],
+    )
+
+    assert result["ok"] is True
+    assert len(service.queries) == 1
+    skipped = result["data"]["steps"][1]
+    assert skipped["skipped"] is True
+    assert skipped["items"] == []
+    assert "decliners returned 0 rows" in skipped["skip_reason"]
+
+
+def test_query_workflow_reports_empty_source_for_scalar_binding() -> None:
+    from oda.agent.tool_runner import _execute_query_workflow
+
+    class Service:
+        def query(self, dsl, include_refs=False):
+            return {"items": [], "truncated": False}
+
+    result = _execute_query_workflow(
+        Service(),  # type: ignore[arg-type]
+        [
+            {"id": "winner", "dsl": {"select": "Album"}},
+            {
+                "id": "buyers",
+                "dsl": {"select": "InvoiceLine"},
+                "depends_on": ["winner"],
+                "bindings": [
+                    {
+                        "from_step": "winner",
+                        "from_path": "title",
+                        "to_filter": "track.album.title",
+                    }
+                ],
+            },
+        ],
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "workflow_binding_empty_source"
+    assert "winner returned 0 rows" in result["error"]["message"]
+
+
+def test_query_workflow_reports_available_paths_when_binding_path_is_missing() -> None:
+    from oda.agent.tool_runner import _execute_query_workflow
+
+    class Service:
+        def query(self, dsl, include_refs=False):
+            return {"items": [{"customer.customer_id": "c1", "aum_delta": -100}], "truncated": False}
+
+    result = _execute_query_workflow(
+        Service(),  # type: ignore[arg-type]
+        [
+            {"id": "decliners", "dsl": {"select": "CustomerBalanceSnapshot"}},
+            {
+                "id": "trx_by_direction",
+                "dsl": {"select": "BankTransaction"},
+                "depends_on": ["decliners"],
+                "bindings": [
+                    {
+                        "from_step": "decliners",
+                        "from_path": "customer_id",
+                        "to_filter": "customer_id",
+                        "mode": "in",
+                    }
+                ],
+            },
+        ],
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "workflow_binding_path_missing"
+    assert result["error"]["details"]["available_paths"] == ["aum_delta", "customer.customer_id"]
+
+
 def test_agent_recalls_then_answers(service) -> None:
     calls: list[dict] = []
 
@@ -722,6 +869,48 @@ def test_query_workflow_binds_a_predecessor_result(service) -> None:
     )
     assert result["ok"] is True
     assert result["data"]["steps"][1]["dsl"]["where"]["track.album.title"] == result["data"]["steps"][0]["items"][0]["track.album.title"]
+
+
+def test_query_workflow_rejects_non_object_binding(service) -> None:
+    from oda.agent.tool_runner import _execute_query_workflow
+
+    result = _execute_query_workflow(
+        service,
+        [
+            {
+                "id": "winner",
+                "dsl": {
+                    "select": "InvoiceLine",
+                    "group_by": ["track.album.title"],
+                    "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                    "limit": 1,
+                },
+                "depends_on": [],
+                "bindings": [],
+            },
+            {
+                "id": "buyers",
+                "dsl": {
+                    "select": "InvoiceLine",
+                    "group_by": ["invoice.customer.country"],
+                    "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
+                },
+                "depends_on": ["winner"],
+                "bindings": ["winner.track.album.title -> track.album.title"],
+            },
+        ],
+    )
+
+    assert result == {
+        "ok": False,
+        "error": {
+            "code": "validation_error",
+            "message": (
+                "workflow step 'buyers': bindings must be objects with "
+                "from_step, from_path, and to_filter"
+            ),
+        },
+    }
 
 
 def test_conversation_reports_outcome_and_attempts(service) -> None:

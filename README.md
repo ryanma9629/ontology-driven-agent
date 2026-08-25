@@ -8,6 +8,12 @@ contract.
 The main product form is an MCP / REST backend. The Web and CLI demo agent are
 reference front-ends for testing the service locally.
 
+Oda is currently a working framework and demo for an ontology service layer,
+not a complete industrial-grade ontology platform. It intentionally focuses on
+the core service contract, T-Box grounding, safe DSL-based A-Box access, and
+local reproducibility; production hardening and broader backend coverage should
+be added according to deployment needs.
+
 ## Five-minute start
 
 Prerequisites: Python 3.12+, `uv`, Docker, and an OpenAI-compatible embedding

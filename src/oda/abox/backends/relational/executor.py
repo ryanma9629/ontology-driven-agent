@@ -1,4 +1,4 @@
-"""Execute a CompiledQuery against PostgreSQL and shape results (SPEC §6-§9).
+"""Execute a relational CompiledQuery and shape results (SPEC §6-§9).
 
 The executor owns pagination and result shaping:
 
@@ -11,7 +11,7 @@ The executor owns pagination and result shaping:
   flat keys, and inline ``traverse`` output nests under the link name
   (``customer.name`` -> ``item["customer"]["name"]``).
 
-Only 1:1 / N:1 links may be traversed inline (enforced at rewrite time);
+Only 1:1 / N:1 links may be traversed inline (enforced at compile time);
 1:N / M:N traversal would multiply rows and break LIMIT semantics.
 """
 
@@ -23,8 +23,8 @@ from typing import Any, Optional
 
 import sqlalchemy as sa
 
-from .errors import QueryError
-from .rewrite import CompiledQuery, OutputColumn
+from ...query.errors import QueryError
+from .compiler import CompiledQuery, OutputColumn
 
 
 @dataclass

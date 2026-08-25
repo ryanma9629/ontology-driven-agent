@@ -6,9 +6,9 @@ import re
 from typing import Any, Callable, Optional
 
 from ..abox.query.dsl import AggregateSpec, Query, group_by_key
-from ..abox.query.rewrite import resolve_path
+from ..abox.backends.relational.compiler import resolve_path
 from ..tbox.model import TBox
-from .plan import PlanHints
+from .plan import PlanHints, WorkflowStep
 
 
 def _tokens(text: str) -> set[str]:
@@ -76,6 +76,7 @@ class QueryPlanner:
             }
 
         aliases = {aggregate.effective_alias for aggregate in parsed.aggregate}
+        compare_outputs = self._compare_output_paths(parsed)
         group_keys = {group_by_key(item) for item in parsed.group_by}
         property_paths_to_check = [
             item for item in parsed.group_by if isinstance(item, str)
@@ -84,6 +85,12 @@ class QueryPlanner:
         ] + [
             aggregate.property_ for aggregate in parsed.aggregate if aggregate.property_ is not None
         ]
+        if parsed.compare is not None:
+            property_paths_to_check += [
+                parsed.compare.entity,
+                parsed.compare.time,
+                parsed.compare.metric,
+            ]
         if parsed.top_n is not None:
             property_paths_to_check += parsed.top_n.partition_by
         invalid = [
@@ -93,8 +100,14 @@ class QueryPlanner:
         for path_ref, cond in parsed.filter.items():
             if not self._filter_resolves(select, path_ref, cond):
                 invalid.append(path_ref)
+        for path_ref in parsed.where_compare:
+            if path_ref not in compare_outputs:
+                invalid.append(path_ref)
         for order in parsed.order_by:
-            if (
+            if parsed.compare is not None:
+                if order.property not in compare_outputs:
+                    invalid.append(order.property)
+            elif (
                 order.property not in aliases
                 and order.property not in group_keys
                 and not self._resolves(select, order.property)
@@ -111,15 +124,24 @@ class QueryPlanner:
         if invalid:
             return self._unresolved_path_result(select, sorted(set(invalid)))
 
-        aggregates = parsed.aggregate or [AggregateSpec(function="count")]
         base: dict[str, Any] = {"select": select, "limit": min(parsed.limit, 100)}
         if parsed.group_by:
             base["group_by"] = list(parsed.group_by)
         if parsed.filter:
             base["where"] = dict(parsed.filter)
+        if parsed.compare is not None:
+            base["compare"] = parsed.compare.model_dump(by_alias=True, exclude_none=True)
+        if parsed.where_compare:
+            base["where_compare"] = dict(parsed.where_compare)
         if parsed.top_n is not None:
             base["top_n"] = parsed.top_n.model_dump(by_alias=True, exclude_none=True)
-        base["aggregate"] = [aggregate.model_dump(by_alias=True, exclude_none=True) for aggregate in aggregates]
+        aggregates = parsed.aggregate
+        if parsed.compare is None:
+            aggregates = parsed.aggregate or [AggregateSpec(function="count")]
+            base["aggregate"] = [
+                aggregate.model_dump(by_alias=True, exclude_none=True)
+                for aggregate in aggregates
+            ]
 
         candidates: list[dict] = []
         first = dict(base)
@@ -133,45 +155,52 @@ class QueryPlanner:
         if not candidates:
             return {"cannot_plan": {"reason": "could not form a valid query from the given hints", "suggestion": "simplify the intent or provide fewer constraints"}}
 
-        confidence = 0.9 if parsed.aggregate else 0.6
+        confidence = 0.9 if parsed.aggregate or parsed.compare else 0.6
         if not parsed.path and len(concepts) >= 2:
             confidence = min(confidence, 0.7)
-        rationale = f"concepts={concepts}; path={path}; measure={'+'.join(aggregate.effective_alias for aggregate in aggregates)}"
+        measure = (
+            parsed.compare.delta_alias
+            if parsed.compare is not None
+            else "+".join(aggregate.effective_alias for aggregate in aggregates)
+        )
+        rationale = f"concepts={concepts}; path={path}; measure={measure}"
         self._emit("plan_query", intent=intent, candidates=len(candidates))
         for candidate in candidates:
             candidate["confidence"] = confidence
             candidate["rationale"] = rationale
         return {"candidates": candidates}
 
-    def _compile_workflow(self, intent: str, steps: list[dict]) -> dict:
-        ids = [step.get("id") for step in steps]
-        if not ids or any(not isinstance(step_id, str) or not step_id for step_id in ids):
+    def _compile_workflow(self, intent: str, steps: list[WorkflowStep]) -> dict:
+        ids = [step.id for step in steps]
+        if not ids:
             return {"cannot_plan": {"reason": "workflow steps require unique non-empty ids"}}
         if len(set(ids)) != len(ids):
             return {"cannot_plan": {"reason": "workflow step ids must be unique"}}
         compiled: list[dict] = []
         known: set[str] = set()
         outputs: dict[str, set[str]] = {}
-        reserved = {"id", "depends_on", "bindings", "intent"}
         for raw in steps:
-            step_id = raw["id"]
-            dependencies = list(raw.get("depends_on") or [])
+            step_id = raw.id
+            dependencies = list(raw.depends_on)
             unknown = [dependency for dependency in dependencies if dependency not in known]
             if unknown:
                 return {"cannot_plan": {"reason": f"workflow step {step_id!r} depends on unknown or later step(s): {unknown}"}}
-            hints = {key: value for key, value in raw.items() if key not in reserved}
-            result = self.plan(raw.get("intent") or intent, hints)
+            hints = raw.model_dump(
+                exclude={"id", "depends_on", "bindings", "intent"},
+                exclude_none=True,
+            )
+            result = self.plan(raw.intent or intent, hints)
             if "cannot_plan" in result:
                 return result
             dsl = result["candidates"][0]["dsl"]
-            bindings = list(raw.get("bindings") or [])
+            bindings = [binding.model_dump() for binding in raw.bindings]
             output_paths = {
                 _dsl_group_key(item) for item in dsl.get("group_by") or []
             } | {
                 item.get("alias")
                 or f"{item['function']}_{item.get('property', '').replace('.', '_')}"
                 for item in dsl.get("aggregate") or []
-            }
+            } | _dsl_compare_output_paths(dsl.get("compare"))
             for binding in bindings:
                 source_step, source_path, target_filter = binding.get("from_step"), binding.get("from_path"), binding.get("to_filter")
                 if source_step not in dependencies or source_path not in outputs.get(source_step, set()):
@@ -223,9 +252,15 @@ class QueryPlanner:
             parsed.group_by
             or parsed.aggregate
             or parsed.filter
+            or parsed.compare
+            or parsed.where_compare
             or parsed.top_n
             or parsed.order_by
         )
+
+    @staticmethod
+    def _compare_output_paths(parsed: PlanHints) -> set[str]:
+        return _compare_spec_output_paths(parsed.compare)
 
     def _unresolved_path_result(self, select: str, invalid: list[str]) -> dict:
         for path_ref in invalid:
@@ -353,6 +388,38 @@ def _dsl_group_key(item: Any) -> str:
     if isinstance(item, dict) and "date_bucket" in item:
         return item["date_bucket"]["alias"]
     return group_by_key(item)
+
+
+def _compare_spec_output_paths(compare: Any) -> set[str]:
+    if compare is None:
+        return set()
+    paths = {compare.entity}
+    if compare.mode == "previous_period":
+        paths.add(compare.time)
+        paths.update({compare.previous_alias, compare.current_alias})
+    else:
+        paths.update({compare.start_alias, compare.end_alias})
+    paths.add(compare.delta_alias)
+    if compare.delta_rate_alias is not None:
+        paths.add(compare.delta_rate_alias)
+    return paths
+
+
+def _dsl_compare_output_paths(compare: Any) -> set[str]:
+    if not isinstance(compare, dict):
+        return set()
+    paths = {compare["entity"], compare["delta_alias"]}
+    if compare["mode"] == "previous_period":
+        paths.add(compare["time"])
+        paths.add(compare.get("previous_alias", "previous_value"))
+        paths.add(compare.get("current_alias", "current_value"))
+    else:
+        paths.add(compare.get("start_alias", "start_value"))
+        paths.add(compare.get("end_alias", "end_value"))
+    delta_rate_alias = compare.get("delta_rate_alias", "delta_rate")
+    if delta_rate_alias is not None:
+        paths.add(delta_rate_alias)
+    return paths
 
 
 def _compact_query_dsl(dsl: dict[str, Any]) -> dict[str, Any]:

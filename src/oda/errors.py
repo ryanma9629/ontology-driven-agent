@@ -40,7 +40,7 @@ def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
     if tool == "plan_query" and "Extra inputs are not permitted" in message:
         return (
             "plan_query hints support only concepts, path, group_by, aggregate, "
-            "filter, top_n, order_by, limit, and workflow. For field details, "
+            "filter, compare, where_compare, top_n, order_by, limit, and workflow. For field details, "
             "use expand, column_stats, or sample instead of inventing hint fields."
         )
     if tool == "plan_query" and "path:" in message and "valid list" in message:
@@ -49,6 +49,13 @@ def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
             "[\"Customer\", \"Invoice\", \"InvoiceLine\", \"Track\", \"Genre\"]. "
             "Do not pass a string such as 'Customer -> Invoice'; dotted strings "
             "are property paths for group_by, filter, aggregate.property, or order_by."
+        )
+    if tool == "plan_query" and "workflow" in message and "bindings" in message:
+        return (
+            "Workflow bindings must be objects with from_step, from_path, and "
+            "to_filter, plus optional mode \"scalar\" or \"in\". For example {\"from_step\":\"winner\", "
+            "\"from_path\":\"track.album.title\", "
+            "\"to_filter\":\"track.album.title\"}. Do not pass bindings as strings."
         )
     if tool == "query_ontology" and "having key" in message and "aggregate alias" in message:
         return (
@@ -100,7 +107,8 @@ def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
         ),
         "plan_query": (
             "Retry plan_query with intent plus optional hints using only concepts, "
-            "path, group_by, aggregate, filter, top_n, order_by, limit, and workflow."
+            "path, group_by, aggregate, filter, compare, where_compare, top_n, "
+            "order_by, limit, and workflow."
         ),
         "property_lookup": (
             "Retry property_lookup with the property name as a string."

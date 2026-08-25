@@ -13,10 +13,15 @@ from typing import Any, Callable, Optional
 import sqlalchemy as sa
 
 from ..errors import OdaError
-from .query.dsl import Query
-from .query.executor import QueryExecutor
-from .query.rewrite import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query, resolve_path
 from ..tbox.model import TBox
+from .backends.relational.compiler import (
+    _JSONPATH_RE,
+    _SIMPLE_IDENT_RE,
+    build_query,
+    resolve_path,
+)
+from .backends.relational.executor import QueryExecutor
+from .query.dsl import Query
 
 
 def _normalize_limit(value: Any, field: str) -> int:

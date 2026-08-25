@@ -7,7 +7,8 @@ Status: accepted (grilling session consensus). Companion to the glossary in [`..
 Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 
 - T-Box loader/validator (`oda validate`, `oda validate --strict`) — §4
-- Query DSL + SQL rewrite + executor with pagination (`oda.abox.query`) — §6, §9
+- Backend-neutral Query DSL (`oda.abox.query`) plus the relational backend
+  compiler/executor (`oda.abox.backends.relational`) with pagination — §6, §9
 - Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
 - REST + MCP transports with 12 agent-facing tools and the §8 envelope — §7, §8
 - T-Box retrieval: `relate` (path search), `property_values` (value domains),
@@ -16,7 +17,8 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
   `plan_query` (grounded query authoring),
   `query_ontology.digest` (result summary) — §7
 - Query DSL: aggregation (`group_by`/`aggregate`/`having`), `top_n` per group,
-  `distinct`, `median`, 1:N/M:N N+1 traverse — §6
+  `distinct`, `median`, cross-row metric comparison (`compare`/`where_compare`),
+  1:N/M:N N+1 traverse — §6
 - Multi-tenancy with API-key auth (`ODA_TENANTS`) — §12
 - Action audit (writes mandatory, failures recorded via savepoints), approval flow (`oda approvals`), idempotency keys — §10, §13, ADR-0006
 - Snapshot registry + GC (`oda index`, `oda snapshots`) — §11, ADR-0005
@@ -69,10 +71,9 @@ Deviations from this document, as implemented:
 - **`ontology_domains` is always on** in v1 (the opt-in flag is not yet implemented).
 - **MCP auth** — stdio trusts the local process; streamable-HTTP MCP inherits the REST API key when mounted, otherwise runs per-tenant.
 - **Snapshot GC is age-based** — service-side session-pinning is out of scope per ADR-0009.
-- **Raw SQL expression properties are not alias-safe** — an expression like
-  `first_name || ' ' || last_name` is emitted unqualified, so it is
-  ambiguous inside self-referential joins (e.g. `Employee.reports_to`);
-  use views or qualified names for such cases.
+- **Relational backend first** — A-Box query execution currently ships only the
+  relational backend, validated against PostgreSQL through SQLAlchemy. Graph
+  and document backend packages are placeholders for future adapter work.
 
 ## 1. Purpose and scope
 

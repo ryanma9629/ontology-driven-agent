@@ -46,9 +46,9 @@ Return the complete definition of one object type.
 
 ## `query_ontology`
 
-Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, and date buckets in aggregate group_by.
+Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, date buckets in aggregate group_by, and compare for cross-row metric changes.
 
-**When to use:** Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends.
+**When to use:** Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends. For metric movement, use compare + where_compare instead of fetching capped rows and comparing manually.
 
 **Available through:** REST `/tools/query_ontology`, MCP, Demo Agent.
 
@@ -241,6 +241,40 @@ top_n requires group_by + aggregate; partition_by must be a group key and order_
 }
 ```
 
+### Metric change between two dates
+
+compare is for cross-row metric changes; where_compare filters compare output aliases such as delta.
+
+```json
+{
+  "query": {
+    "select": "CustomerBalanceSnapshot",
+    "compare": {
+      "entity": "customer_id",
+      "time": "snapshot_date",
+      "metric": "aum_balance",
+      "mode": "between",
+      "from": "2025-07-31",
+      "to": "2026-06-30",
+      "start_alias": "aum_start",
+      "end_alias": "aum_end",
+      "delta_alias": "aum_delta"
+    },
+    "where_compare": {
+      "aum_delta": {
+        "$lt": 0
+      }
+    },
+    "order_by": [
+      {
+        "property": "aum_delta",
+        "direction": "asc"
+      }
+    ]
+  }
+}
+```
+
 
 ## `invoke_action`
 
@@ -344,7 +378,7 @@ Return a small set of real instances for one object type.
 
 Compile an analytical intent into validated candidate query DSLs.
 
-**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.
+**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, compare, where_compare, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.
 
 **Available through:** REST `/tools/plan_query`, MCP, Demo Agent.
 
@@ -395,6 +429,65 @@ Use plan_query when you want Oda to validate explicit structured hints and compi
       ],
       "per_group": 5
     }
+  }
+}
+```
+
+### Ask the planner for dependent compare workflow
+
+Use workflow binding mode=in when one step returns a set of keys used by the next step.
+
+```json
+{
+  "intent": "identify customers with AUM decline, then analyze their transactions",
+  "hints": {
+    "workflow": [
+      {
+        "id": "decliners",
+        "concepts": [
+          "CustomerBalanceSnapshot"
+        ],
+        "compare": {
+          "entity": "customer_id",
+          "time": "snapshot_date",
+          "metric": "aum_balance",
+          "mode": "previous_period",
+          "delta_alias": "aum_delta"
+        },
+        "where_compare": {
+          "aum_delta": {
+            "$lt": 0
+          }
+        }
+      },
+      {
+        "id": "transactions",
+        "concepts": [
+          "BankTransaction"
+        ],
+        "depends_on": [
+          "decliners"
+        ],
+        "bindings": [
+          {
+            "from_step": "decliners",
+            "from_path": "customer_id",
+            "to_filter": "customer_id",
+            "mode": "in"
+          }
+        ],
+        "group_by": [
+          "transaction_type"
+        ],
+        "aggregate": [
+          {
+            "function": "sum",
+            "property": "amount",
+            "alias": "amount"
+          }
+        ]
+      }
+    ]
   }
 }
 ```

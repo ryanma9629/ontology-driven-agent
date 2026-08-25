@@ -158,6 +158,28 @@ _QUERY_ONTOLOGY_EXAMPLES: tuple[dict[str, Any], ...] = (
         },
         "notes": "top_n requires group_by + aggregate; partition_by must be a group key and order_by must use a group key or aggregate alias.",
     },
+    {
+        "title": "Metric change between two dates",
+        "input": {
+            "query": {
+                "select": "CustomerBalanceSnapshot",
+                "compare": {
+                    "entity": "customer_id",
+                    "time": "snapshot_date",
+                    "metric": "aum_balance",
+                    "mode": "between",
+                    "from": "2025-07-31",
+                    "to": "2026-06-30",
+                    "start_alias": "aum_start",
+                    "end_alias": "aum_end",
+                    "delta_alias": "aum_delta",
+                },
+                "where_compare": {"aum_delta": {"$lt": 0}},
+                "order_by": [{"property": "aum_delta", "direction": "asc"}],
+            }
+        },
+        "notes": "compare is for cross-row metric changes; where_compare filters compare output aliases such as delta.",
+    },
 )
 
 
@@ -181,6 +203,46 @@ _PLAN_QUERY_EXAMPLES: tuple[dict[str, Any], ...] = (
         },
         "notes": "Use plan_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution.",
     },
+    {
+        "title": "Ask the planner for dependent compare workflow",
+        "input": {
+            "intent": "identify customers with AUM decline, then analyze their transactions",
+            "hints": {
+                "workflow": [
+                    {
+                        "id": "decliners",
+                        "concepts": ["CustomerBalanceSnapshot"],
+                        "compare": {
+                            "entity": "customer_id",
+                            "time": "snapshot_date",
+                            "metric": "aum_balance",
+                            "mode": "previous_period",
+                            "delta_alias": "aum_delta",
+                        },
+                        "where_compare": {"aum_delta": {"$lt": 0}},
+                    },
+                    {
+                        "id": "transactions",
+                        "concepts": ["BankTransaction"],
+                        "depends_on": ["decliners"],
+                        "bindings": [
+                            {
+                                "from_step": "decliners",
+                                "from_path": "customer_id",
+                                "to_filter": "customer_id",
+                                "mode": "in",
+                            }
+                        ],
+                        "group_by": ["transaction_type"],
+                        "aggregate": [
+                            {"function": "sum", "property": "amount", "alias": "amount"}
+                        ],
+                    },
+                ]
+            },
+        },
+        "notes": "Use workflow binding mode=in when one step returns a set of keys used by the next step.",
+    },
 )
 
 
@@ -203,8 +265,8 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     ),
     _tool(
         "query_ontology",
-        "Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, and date buckets in aggregate group_by.",
-        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends.",
+        "Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, date buckets in aggregate group_by, and compare for cross-row metric changes.",
+        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends. For metric movement, use compare + where_compare instead of fetching capped rows and comparing manually.",
         QueryRequest,
         "Rows, pagination information, optional digest, and optional attribution references.",
         "validation_error", "unknown_concept", "query_too_expensive", "schema_drift", "db_error",
@@ -253,7 +315,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "plan_query",
         "Compile an analytical intent into validated candidate query DSLs.",
-        "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.",
+        "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, compare, where_compare, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.",
         PlanQueryRequest,
         "Candidate DSL queries, workflow steps, or structured cannot_plan details with candidate paths for unresolved ambiguity.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",
