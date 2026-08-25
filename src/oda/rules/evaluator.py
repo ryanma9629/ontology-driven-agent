@@ -16,6 +16,7 @@ from uuid import UUID
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
 
+from ..abox.backends.base import RulePlanOptimizer
 from ..errors import OdaError
 from ..tbox.model import ScalarType, TBox
 from .compiler import RuleCompiler
@@ -46,7 +47,7 @@ class RuleStepResult:
 
 
 @dataclass
-class _RowBudget:
+class RuleBudget:
     maximum: int
     used: int = 0
 
@@ -80,6 +81,7 @@ class RuleEvaluator:
         *,
         max_dependency_depth: int = 5,
         max_intermediate_rows: int = 10_000,
+        optimizer: RulePlanOptimizer | None = None,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = snapshot_hash
@@ -87,6 +89,7 @@ class RuleEvaluator:
         self._compiler = RuleCompiler(tbox)
         self._max_dependency_depth = max_dependency_depth
         self._max_intermediate_rows = max_intermediate_rows
+        self._optimizer = optimizer
 
     def evaluate(
         self,
@@ -134,12 +137,23 @@ class RuleEvaluator:
             definition.implementation.model_dump(mode="json", by_alias=True),
         )
         offset = self._decode_cursor(cursor, fingerprint)
-        evaluation, explanation_steps = self._execute_plan(
-            plan,
-            normalized_subjects,
-            _RowBudget(self._max_intermediate_rows),
-            depth=0,
-        )
+        budget = RuleBudget(self._max_intermediate_rows)
+        if (
+            self._optimizer is not None
+            and normalized_subjects is None
+            and not include_evidence
+            and not explain
+            and self._optimizer.supports(plan, include_evidence=False)
+        ):
+            evaluation = self._optimizer.execute(plan, budget)
+            explanation_steps: list[dict[str, Any]] = []
+        else:
+            evaluation, explanation_steps = self._execute_plan(
+                plan,
+                normalized_subjects,
+                budget,
+                depth=0,
+            )
         records = evaluation.records
 
         response: dict[str, Any] = {
@@ -200,7 +214,7 @@ class RuleEvaluator:
         self,
         plan: RulePlan,
         subjects: list[dict[str, Any]] | None,
-        budget: _RowBudget,
+        budget: RuleBudget,
         *,
         depth: int,
     ) -> tuple[RuleStepResult, list[dict[str, Any]]]:
@@ -383,7 +397,7 @@ class RuleEvaluator:
         key_parts: tuple[str, ...],
         result_bindings: Mapping[str, str],
         subjects: list[dict[str, Any]] | None,
-        budget: _RowBudget,
+        budget: RuleBudget,
     ) -> tuple[dict[SubjectKey, RuleMatch], int]:
         base_query = node.query.model_dump(
             mode="python", by_alias=True, exclude_none=True
@@ -680,6 +694,7 @@ def _canonical_json(value: Any) -> str:
 __all__ = [
     "DecisionState",
     "RuleEvaluator",
+    "RuleBudget",
     "RuleEvidence",
     "RuleMatch",
     "RuleStepResult",

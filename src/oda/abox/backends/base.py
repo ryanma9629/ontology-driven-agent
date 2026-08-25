@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from ...tbox.model import TBox
 from ..query.dsl import Query
+
+if TYPE_CHECKING:
+    from ...rules.evaluator import RuleBudget, RuleStepResult
+    from ...rules.plan import RulePlan
 
 
 class QueryCompiler(Protocol):
@@ -20,3 +24,15 @@ class QueryExecutor(Protocol):
 
     def execute(self, compiled: Any, cursor: Optional[str] = None) -> Any:
         """Return a backend-specific executed result shaped as ODA rows."""
+
+
+class RulePlanOptimizer(Protocol):
+    """Optional backend capability for safely executing a RulePlan natively."""
+
+    name: str
+
+    def supports(self, plan: "RulePlan", *, include_evidence: bool) -> bool:
+        """Return whether native execution preserves the requested Rule semantics."""
+
+    def execute(self, plan: "RulePlan", budget: "RuleBudget") -> "RuleStepResult":
+        """Execute a supported plan, failing closed when its budget is exceeded."""

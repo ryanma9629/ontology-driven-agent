@@ -571,6 +571,32 @@ def test_truncated_query_result_fails_closed(tbox) -> None:
     assert exc.value.code == "rule_evaluation_incomplete"
 
 
+def test_optimizer_is_not_called_when_evidence_is_requested(tbox) -> None:
+    class UnsupportedWhenEvidence:
+        name = "test"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def supports(self, plan, *, include_evidence: bool) -> bool:
+            self.calls += 1
+            return not include_evidence
+
+        def execute(self, plan, budget):
+            raise AssertionError("evidence requests must use the fallback evaluator")
+
+    optimizer = UnsupportedWhenEvidence()
+    result = RuleEvaluator(
+        tbox,
+        tbox_hash(tbox),
+        RowQueryRunner([_row("c-1")]),
+        optimizer=optimizer,
+    ).evaluate("CustomerBalanceDecline", {"as_of": "2026-08-25"})
+
+    assert result["matches"][0]["subject"] == {"customer_id": "c-1"}
+    assert optimizer.calls == 0
+
+
 @pytest.mark.parametrize(
     ("operator", "expected_subjects"),
     [
