@@ -74,6 +74,29 @@ def test_public_tool_specs_registered() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "expected_call"),
+    [
+        ("expand", {"concept": "EligibleCustomer", "kind": "rule"}, ("expand", "EligibleCustomer", "rule")),
+        ("list_concepts", {"domain": "sales", "kind": "rule"}, ("list_concepts", "sales", "rule")),
+    ],
+)
+def test_demo_runner_forwards_rule_kind_for_discovery_tools(tool, arguments, expected_call) -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    class Service:
+        def expand(self, concept, kind=None):
+            assert expected_call == ("expand", concept, kind)
+            return {"concept": {"name": concept, "kind": kind}}
+
+        def list_concepts(self, domain=None, kind=None):
+            assert expected_call == ("list_concepts", domain, kind)
+            return {"concepts": []}
+
+    result = _run_tool(Service(), tool, arguments)  # type: ignore[arg-type]
+    assert result["ok"] is True
+
+
 def test_prompt_does_not_expose_verify_tool() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
 

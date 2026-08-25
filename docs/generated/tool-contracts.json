@@ -58,6 +58,25 @@
             ],
             "default": null,
             "title": "Token Budget"
+          },
+          "kinds": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "object_type",
+                    "rule"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kinds"
           }
         },
         "required": [
@@ -83,13 +102,29 @@
     },
     {
       "name": "expand",
-      "summary": "Return the complete definition of one object type.",
-      "when_to_use": "Use after recall, or before querying a known concept, to inspect its properties, links, actions, and bindings.",
+      "summary": "Return the complete definition of one object type or Rule.",
+      "when_to_use": "Use after recall to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata.",
       "input_schema": {
         "properties": {
           "concept": {
             "title": "Concept",
             "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "object_type",
+                  "rule"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
           }
         },
         "required": [
@@ -98,7 +133,7 @@
         "title": "ExpandRequest",
         "type": "object"
       },
-      "output_description": "The object's T-Box definition and data-shape metadata.",
+      "output_description": "The requested object type or Rule T-Box definition, including applicable metadata.",
       "error_codes": [
         "validation_error",
         "unknown_concept",
@@ -865,6 +900,30 @@
           "concept_b": {
             "title": "Concept B",
             "type": "string"
+          },
+          "kind_a": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind A"
+          },
+          "kind_b": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind B"
           }
         },
         "required": [
@@ -1154,8 +1213,8 @@
     },
     {
       "name": "list_concepts",
-      "summary": "List object types, optionally constrained to one domain.",
-      "when_to_use": "Use to browse a known domain when semantic recall is not the right starting point.",
+      "summary": "List object types or Rules, optionally constrained to one domain.",
+      "when_to_use": "Use to browse a known domain by ontology kind when semantic recall is not the right starting point.",
       "input_schema": {
         "properties": {
           "domain": {
@@ -1169,12 +1228,28 @@
             ],
             "default": null,
             "title": "Domain"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "object_type",
+                  "rule"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
           }
         },
         "title": "ListConceptsRequest",
         "type": "object"
       },
-      "output_description": "Concept names and concise descriptions.",
+      "output_description": "Object type or Rule names and concise descriptions.",
       "error_codes": [
         "validation_error",
         "db_error"
@@ -1228,6 +1303,100 @@
       "transports": {
         "rest": {
           "path": "/tools/column_stats"
+        },
+        "mcp": true,
+        "demo": true
+      }
+    },
+    {
+      "name": "evaluate_rule",
+      "summary": "Deterministically evaluate one executable T-Box Rule against the current A-Box.",
+      "when_to_use": "After expanding a Rule, use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.",
+      "input_schema": {
+        "properties": {
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": true,
+            "title": "Inputs",
+            "type": "object"
+          },
+          "subjects": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subjects"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "include_evidence": {
+            "default": true,
+            "title": "Include Evidence",
+            "type": "boolean"
+          },
+          "explain": {
+            "default": false,
+            "title": "Explain",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rule"
+        ],
+        "title": "EvaluateRuleRequest",
+        "type": "object"
+      },
+      "output_description": "Rule matches or scoped decision states, with optional evidence and an execution explanation.",
+      "error_codes": [
+        "validation_error",
+        "unknown_rule",
+        "rule_not_executable",
+        "rule_input_missing",
+        "rule_input_invalid",
+        "rule_dependency_cycle",
+        "rule_backend_unsupported",
+        "rule_scope_invalid",
+        "rule_evaluation_incomplete",
+        "db_error"
+      ],
+      "examples": [],
+      "transports": {
+        "rest": {
+          "path": "/tools/evaluate_rule"
         },
         "mcp": true,
         "demo": true

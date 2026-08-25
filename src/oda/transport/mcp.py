@@ -54,9 +54,9 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
 
     @mcp.tool()
     @guard
-    def expand(concept: str) -> dict:
-        """Return the full definition of an object type."""
-        return invoke_tool("expand", lambda: service.expand(concept))
+    def expand(concept: str, kind: Optional[OntologyKind] = None) -> dict:
+        """Return the full definition of an object type or Rule."""
+        return invoke_tool("expand", lambda: service.expand(concept, kind))
 
     @mcp.tool()
     @guard
@@ -180,9 +180,11 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
 
     @mcp.tool()
     @guard
-    def list_concepts(domain: Optional[str] = None) -> dict:
-        """All object types (optionally within one domain) with one-liners."""
-        return invoke_tool("list_concepts", lambda: service.list_concepts(domain))
+    def list_concepts(
+        domain: Optional[str] = None, kind: Optional[OntologyKind] = None
+    ) -> dict:
+        """List object types or Rules, optionally within one domain."""
+        return invoke_tool("list_concepts", lambda: service.list_concepts(domain, kind))
 
     @mcp.tool()
     @guard

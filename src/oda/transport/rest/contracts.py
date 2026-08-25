@@ -258,10 +258,10 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     ),
     _tool(
         "expand",
-        "Return the complete definition of one object type.",
-        "Use after recall, or before querying a known concept, to inspect its properties, links, actions, and bindings.",
+        "Return the complete definition of one object type or Rule.",
+        "Use after recall to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata.",
         ExpandRequest,
-        "The object's T-Box definition and data-shape metadata.",
+        "The requested object type or Rule T-Box definition, including applicable metadata.",
         "validation_error", "unknown_concept", "db_error",
     ),
     _tool(
@@ -332,10 +332,10 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     ),
     _tool(
         "list_concepts",
-        "List object types, optionally constrained to one domain.",
-        "Use to browse a known domain when semantic recall is not the right starting point.",
+        "List object types or Rules, optionally constrained to one domain.",
+        "Use to browse a known domain by ontology kind when semantic recall is not the right starting point.",
         ListConceptsRequest,
-        "Concept names and concise descriptions.",
+        "Object type or Rule names and concise descriptions.",
         "validation_error", "db_error",
     ),
     _tool(

@@ -32,21 +32,11 @@ def _call(mcp, name: str, **kwargs) -> dict:
     return json.loads(result[0].text)
 
 
-def test_public_tools_registered(mcp) -> None:
+def test_public_tools_registered_match_the_canonical_mcp_registry(mcp) -> None:
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
+
     assert _tool_names(mcp) == {
-        "recall_ontology",
-        "expand",
-        "query_ontology",
-        "invoke_action",
-        "ontology_domains",
-        "relate",
-        "property_values",
-        "sample",
-        "plan_query",
-        "property_lookup",
-        "list_concepts",
-        "column_stats",
-        "evaluate_rule",
+        contract.name for contract in TOOL_CONTRACTS if contract.mcp_exposed
     }
 
 
@@ -103,6 +93,23 @@ def test_expand_tool(mcp) -> None:
     assert "customer" in result["data"]["concept"]["links"]
 
 
+def test_expand_tool_exposes_and_forwards_kind() -> None:
+    class Service:
+        @contextmanager
+        def admit_tool(self, _tool):
+            yield
+
+        def expand(self, concept, kind=None):
+            assert (concept, kind) == ("EligibleCustomer", "rule")
+            return {"concept": {"name": concept, "kind": kind}}
+
+    result = _call(create_mcp(Service()), "expand", concept="EligibleCustomer", kind="rule")
+    assert result == {
+        "ok": True,
+        "data": {"concept": {"name": "EligibleCustomer", "kind": "rule"}},
+    }
+
+
 def test_query_tool(mcp) -> None:
     result = _call(mcp, "query_ontology", query={"select": "Employee"})
     assert result["ok"] is True
@@ -151,3 +158,17 @@ def test_plan_query_tool(mcp) -> None:
     result = _call(mcp, "plan_query", intent="top countries", hints={"concepts": ["Invoice"], "group_by": ["customer.country"], "aggregate": [{"function": "sum", "property": "total"}]})
     assert result["ok"] is True
     assert "candidates" in result["data"]
+
+
+def test_list_concepts_tool_exposes_and_forwards_kind() -> None:
+    class Service:
+        @contextmanager
+        def admit_tool(self, _tool):
+            yield
+
+        def list_concepts(self, domain=None, kind=None):
+            assert (domain, kind) == ("sales", "rule")
+            return {"concepts": []}
+
+    result = _call(create_mcp(Service()), "list_concepts", domain="sales", kind="rule")
+    assert result == {"ok": True, "data": {"concepts": []}}

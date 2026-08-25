@@ -25,7 +25,7 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         if name == "recall_ontology":
             data = service.recall(**arguments)
         elif name == "expand":
-            data = service.expand(arguments["concept"])
+            data = service.expand(arguments["concept"], arguments.get("kind"))
         elif name == "query_ontology":
             query, include_refs = _normalize_query_arguments(arguments)
             data = service.query(
@@ -51,7 +51,7 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         elif name == "property_lookup":
             data = service.property_lookup(arguments["property"])
         elif name == "list_concepts":
-            data = service.list_concepts(arguments.get("domain"))
+            data = service.list_concepts(arguments.get("domain"), arguments.get("kind"))
         elif name == "column_stats":
             data = service.column_stats(
                 arguments["concept"], arguments.get("property")

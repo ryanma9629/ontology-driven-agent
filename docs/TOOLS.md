@@ -21,6 +21,7 @@ Discover relevant T-Box concepts using hybrid exact and semantic recall.
 | `domain` | `string | null` | no |  |
 | `threshold` | `number | null` | no |  |
 | `token_budget` | `integer | null` | no |  |
+| `kinds` | `array | null` | no |  |
 
 **Successful result:** Ranked concept cards with enough context to decide what to expand next.
 
@@ -28,9 +29,9 @@ Discover relevant T-Box concepts using hybrid exact and semantic recall.
 
 ## `expand`
 
-Return the complete definition of one object type.
+Return the complete definition of one object type or Rule.
 
-**When to use:** Use after recall, or before querying a known concept, to inspect its properties, links, actions, and bindings.
+**When to use:** Use after recall to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata.
 
 **Available through:** REST `/tools/expand`, MCP, Demo Agent.
 
@@ -39,8 +40,9 @@ Return the complete definition of one object type.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `concept` | `string` | yes |  |
+| `kind` | `string | null` | no |  |
 
-**Successful result:** The object's T-Box definition and data-shape metadata.
+**Successful result:** The requested object type or Rule T-Box definition, including applicable metadata.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `db_error`.
 
@@ -330,6 +332,8 @@ Find ontology link paths between two object types.
 | --- | --- | --- | --- |
 | `concept_a` | `string` | yes |  |
 | `concept_b` | `string` | yes |  |
+| `kind_a` | `string | null` | no |  |
+| `kind_b` | `string | null` | no |  |
 
 **Successful result:** Relationship paths and their metadata between the requested concepts.
 
@@ -513,9 +517,9 @@ Find object types that declare a named property.
 
 ## `list_concepts`
 
-List object types, optionally constrained to one domain.
+List object types or Rules, optionally constrained to one domain.
 
-**When to use:** Use to browse a known domain when semantic recall is not the right starting point.
+**When to use:** Use to browse a known domain by ontology kind when semantic recall is not the right starting point.
 
 **Available through:** REST `/tools/list_concepts`, MCP, Demo Agent.
 
@@ -524,8 +528,9 @@ List object types, optionally constrained to one domain.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `domain` | `string | null` | no |  |
+| `kind` | `string | null` | no |  |
 
-**Successful result:** Concept names and concise descriptions.
+**Successful result:** Object type or Rule names and concise descriptions.
 
 **Handle errors:** `validation_error`, `db_error`.
 
@@ -547,3 +552,27 @@ Compute data-shape statistics for a concept property.
 **Successful result:** Row, null, distinct, and applicable range or aggregate statistics.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `db_error`.
+
+## `evaluate_rule`
+
+Deterministically evaluate one executable T-Box Rule against the current A-Box.
+
+**When to use:** After expanding a Rule, use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.
+
+**Available through:** REST `/tools/evaluate_rule`, MCP, Demo Agent.
+
+**Inputs**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `rule` | `string` | yes |  |
+| `inputs` | `object` | no |  |
+| `subjects` | `array | null` | no |  |
+| `limit` | `integer | null` | no |  |
+| `cursor` | `string | null` | no |  |
+| `include_evidence` | `boolean` | no |  |
+| `explain` | `boolean` | no |  |
+
+**Successful result:** Rule matches or scoped decision states, with optional evidence and an execution explanation.
+
+**Handle errors:** `validation_error`, `unknown_rule`, `rule_not_executable`, `rule_input_missing`, `rule_input_invalid`, `rule_dependency_cycle`, `rule_backend_unsupported`, `rule_scope_invalid`, `rule_evaluation_incomplete`, `db_error`.

@@ -62,6 +62,21 @@ def test_evaluate_rule_contract_uses_the_canonical_request_and_error_surface() -
     )
 
 
+def test_rule_aware_discovery_contract_metadata_describes_ontology_kinds() -> None:
+    from oda.transport.rest.contracts import TOOL_CONTRACTS, demo_tool_specs
+
+    contracts = {contract.name: contract for contract in TOOL_CONTRACTS}
+    descriptions = {
+        item["function"]["name"]: item["function"]["description"]
+        for item in demo_tool_specs()
+    }
+
+    for name in ("expand", "list_concepts"):
+        assert "Rule" in contracts[name].summary
+        assert "object type" in contracts[name].summary.lower()
+        assert "Rule" in descriptions[name]
+
+
 def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
     from oda.transport.rest.contracts import (
         TOOL_CONTRACTS,
