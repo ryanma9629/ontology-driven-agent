@@ -75,6 +75,18 @@ def _rule_tbox(*, collision: bool = False):
                     "statement": "A customer has a verified email.",
                     "uses": {"object_types": ["Customer"]},
                     "outcome": {"name": "email_verified", "description": "Email is verified."},
+                    "implementation": {
+                        "query": {
+                            "select": "Customer",
+                            "group_by": ["email"],
+                            "aggregate": [{"function": "count", "property": "email", "alias": "emails"}],
+                            "order_by": [{"property": "email", "direction": "asc"}],
+                        },
+                        "result": {
+                            "subject_key": {"customer_id": "customer_id"},
+                            "scope_bindings": {},
+                        },
+                    },
                 },
             },
         }
@@ -645,7 +657,7 @@ def test_property_lookup_unknown_returns_empty(service) -> None:
 def test_property_lookup_includes_rules_structurally_using_property(engine) -> None:
     result = OdaService(_rule_tbox(), engine).property_lookup("email")
 
-    assert result["used_by_rules"] == ["EligibleCustomer"]
+    assert result["used_by_rules"] == ["EligibleCustomer", "EmailVerified"]
 
 
 def test_list_concepts_all_and_by_domain(service) -> None:

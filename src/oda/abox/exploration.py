@@ -40,6 +40,43 @@ def _normalize_limit(value: Any, field: str) -> int:
     raise OdaError("validation_error", f"{field} must be an integer")
 
 
+_PROPERTY_VALUE_PATHS = {
+    ("aggregate", "property"),
+    ("compare", "entity"),
+    ("compare", "metric"),
+    ("compare", "time"),
+    ("date_bucket", "property"),
+    ("group_by",),
+    ("order_by", "property"),
+    ("project",),
+    ("top_n", "order_by", "property"),
+    ("traverse", "project"),
+}
+
+
+def _property_matches(reference: str, property: str) -> bool:
+    """Match an exact Query DSL path or its final property segment."""
+    return reference == property or reference.rsplit(".", 1)[-1] == property
+
+
+def _rule_uses_property(template: Any, property: str) -> bool:
+    """Identify property-bearing Query DSL positions by structure, not words."""
+    for path, value in walk_rule_template(template):
+        if not path:
+            continue
+        # Query filters carry property paths as mapping keys.
+        if path[0] in {"where", "having", "where_compare"} and len(path) > 1:
+            if _property_matches(path[1], property):
+                return True
+        if not isinstance(value, str):
+            continue
+        normalized = tuple(part for part in path if not part.isdigit())
+        if any(normalized[-len(location):] == location for location in _PROPERTY_VALUE_PATHS):
+            if _property_matches(value, property):
+                return True
+    return False
+
+
 class ExplorationOperations:
     """Implementation of Oda's read-only concept and data inspection tools."""
 
@@ -90,7 +127,7 @@ class ExplorationOperations:
             templates = [implementation.query] if implementation.query is not None else []
             if implementation.workflow is not None:
                 templates.extend(step.query for step in implementation.workflow.steps if step.query is not None)
-            if any(property in path for template in templates for path, _ in walk_rule_template(template)):
+            if any(_rule_uses_property(template, property) for template in templates):
                 used_by_rules.append(name)
         return {"concepts": concepts, "used_by_rules": used_by_rules}
 
