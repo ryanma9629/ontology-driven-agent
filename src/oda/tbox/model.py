@@ -294,6 +294,9 @@ class TBox(BaseModel):
                 raise ValueError(f"rule name {name!r} must be PascalCase")
         if self.version < 3 and self.rules:
             raise ValueError("top-level rules require version 3")
+        rule_codes = [rule.code for rule in self.rules.values() if rule.code is not None]
+        if len(rule_codes) != len(set(rule_codes)):
+            raise ValueError("duplicate rule code")
 
         for name, ot in self.object_types.items():
             if ot.domain and ot.domain not in self.domains:

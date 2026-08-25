@@ -8,6 +8,7 @@ from typing import Union
 import yaml
 from pydantic import ValidationError
 
+from ..rules.registry import validate_rule_references
 from .model import _PASCAL_RE, TBox
 
 
@@ -155,6 +156,12 @@ def parse_tbox(raw: object, *, strict: bool = False) -> TBox:
         raise TBoxError(
             f"{len(errors)} validation error(s): {'; '.join(errors)}", errors=errors
         ) from exc
+
+    errors.extend(validate_rule_references(tbox))
+    if errors:
+        raise TBoxError(
+            f"{len(errors)} validation error(s): {'; '.join(errors)}", errors=errors
+        )
 
     if strict:
         errors.extend(_strict_errors(tbox))

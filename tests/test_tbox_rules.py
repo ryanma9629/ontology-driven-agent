@@ -8,6 +8,8 @@ from uuid import UUID
 
 import pytest
 
+from oda.errors import OdaError
+from oda.rules.registry import RuleRegistry, walk_rule_template
 from oda.tbox.loader import TBoxError, parse_tbox
 
 
@@ -153,3 +155,119 @@ def test_rule_constants_are_typed_and_json_safe() -> None:
     assert constants["enabled"].value is True
     assert constants["customer_id"].value == "123e4567-e89b-12d3-a456-426614174000"
     assert all(not isinstance(value.value, (Decimal, date, datetime, UUID)) for value in constants.values())
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda raw: raw["rules"]["EligibleCustomer"].update(subject="Missing"), "unknown subject"),
+        (lambda raw: raw["rules"]["EligibleCustomer"].update(domains=["missing"]), "unknown domain"),
+        (lambda raw: raw["rules"]["EligibleCustomer"].update(uses={"object_types": ["Missing"]}), "unknown object type"),
+        (lambda raw: raw["rules"]["EligibleCustomer"].update(uses={"rules": ["Missing"]}), "unknown rule"),
+    ],
+)
+def test_rule_references_must_exist(change, expected: str) -> None:
+    raw = _v3_rule()
+    raw["domains"] = {"customer": "Customer information."}
+    change(raw)
+
+    with pytest.raises(TBoxError, match=expected):
+        parse_tbox(raw)
+
+
+def test_rule_codes_must_be_unique() -> None:
+    raw = _v3_rule(code="R001")
+    raw["rules"]["OtherRule"] = _v3_rule(code="R001")["rules"]["EligibleCustomer"]
+
+    with pytest.raises(TBoxError, match="duplicate rule code"):
+        parse_tbox(raw)
+
+
+@pytest.mark.parametrize(
+    ("rules", "expected"),
+    [
+        ({"EligibleCustomer": {"uses": {"rules": ["EligibleCustomer"]}}}, "EligibleCustomer -> EligibleCustomer"),
+        (
+            {
+                "EligibleCustomer": {"uses": {"rules": ["OtherRule"]}},
+                "OtherRule": {"uses": {"rules": ["ThirdRule"]}},
+                "ThirdRule": {"uses": {"rules": ["EligibleCustomer"]}},
+            },
+            "EligibleCustomer -> OtherRule -> ThirdRule -> EligibleCustomer",
+        ),
+    ],
+)
+def test_rule_dependency_cycles_are_rejected(rules: dict[str, dict[str, object]], expected: str) -> None:
+    raw = _v3_rule()
+    for name, overrides in rules.items():
+        rule = raw["rules"]["EligibleCustomer"].copy()
+        rule.update(overrides)
+        raw["rules"][name] = rule
+
+    with pytest.raises(TBoxError, match=expected):
+        parse_tbox(raw)
+
+
+def _workflow_rule(steps: list[dict[str, object]], **workflow: object) -> dict[str, object]:
+    return _v3_rule(
+        uses={"object_types": ["Customer"], "rules": ["OtherRule"]},
+        implementation={
+            "workflow": {"steps": steps, "result_step": "matches", **workflow},
+            "result": {"subject_key": {"customer_id": "customer_id"}, "scope_bindings": []},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("steps", "workflow", "expected"),
+    [
+        ([{"id": "matches", "rule": "UndeclaredRule"}], {}, "workflow rule step"),
+        ([{"id": "matches", "query": {"select": "Missing"}}], {}, "workflow query select"),
+        ([{"id": "other", "query": {"select": "Customer"}}], {}, "result_step"),
+        ([{"id": "matches", "query": {"select": "Customer"}}], {"assessed_step": "missing"}, "assessed_step"),
+        ([{"id": "matches", "combine": {"operator": "all_of", "inputs": ["a", "b"]}}], {}, "combine input"),
+        (
+            [
+                {"id": "matches", "combine": {"operator": "all_of", "inputs": ["second", "seed"]}},
+                {"id": "second", "combine": {"operator": "all_of", "inputs": ["matches", "seed"]}},
+                {"id": "seed", "query": {"select": "Customer"}},
+            ],
+            {},
+            "matches -> second -> matches",
+        ),
+    ],
+)
+def test_workflow_references_and_graph_are_validated(
+    steps: list[dict[str, object]], workflow: dict[str, object], expected: str
+) -> None:
+    raw = _workflow_rule(steps, **workflow)
+    raw["rules"]["OtherRule"] = _v3_rule()["rules"]["EligibleCustomer"]
+
+    with pytest.raises(TBoxError, match=expected):
+        parse_tbox(raw)
+
+
+def test_rule_registry_resolves_names_codes_and_dependency_order_deterministically() -> None:
+    raw = _v3_rule(code="R001", uses={"rules": ["Alpha", "Beta"]})
+    raw["rules"]["Alpha"] = _v3_rule(code="R002", uses={"rules": ["Gamma"]})["rules"]["EligibleCustomer"]
+    raw["rules"]["Beta"] = _v3_rule(code="R003", uses={"rules": ["Gamma"]})["rules"]["EligibleCustomer"]
+    raw["rules"]["Gamma"] = _v3_rule(code="R004")["rules"]["EligibleCustomer"]
+    registry = RuleRegistry(parse_tbox(raw))
+
+    assert registry.resolve("EligibleCustomer").name == "EligibleCustomer"
+    assert registry.resolve("R002").name == "Alpha"
+    assert registry.dependency_order("EligibleCustomer", max_depth=3) == ["Gamma", "Alpha", "Beta", "EligibleCustomer"]
+    assert registry.dependency_order("R001", max_depth=3) == ["Gamma", "Alpha", "Beta", "EligibleCustomer"]
+    assert registry.used_by("Gamma") == ["Alpha", "Beta"]
+    with pytest.raises(OdaError, match="unknown rule") as exc:
+        registry.resolve("Missing")
+    assert exc.value.code == "unknown_rule"
+
+
+def test_walk_rule_template_visits_every_nested_value_with_structural_paths() -> None:
+    template = {"where": {"amount": {"$lte": {"$constant": "limit"}}}, "project": ["customer_id"]}
+
+    assert list(walk_rule_template(template)) == [
+        (("where", "amount", "$lte", "$constant"), "limit"),
+        (("project", "0"), "customer_id"),
+    ]
