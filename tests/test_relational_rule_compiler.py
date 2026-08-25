@@ -137,6 +137,68 @@ def test_set_rule_native_execution_matches_fallback_records(
     assert all(match["values"] == {} for match in native_result["matches"])
 
 
+def test_reused_query_step_in_nested_set_plan_matches_fallback(relational_tbox, engine) -> None:
+    raw = _workflow("all_of").model_dump(mode="python")
+    raw["implementation"]["workflow"]["steps"] = raw["implementation"]["workflow"]["steps"][:2]
+    raw["implementation"]["workflow"]["steps"].extend(
+        [
+            {
+                "id": "matching_both",
+                "combine": {"operator": "all_of", "inputs": ["first", "second"]},
+            },
+            {
+                "id": "only_first",
+                "combine": {"operator": "exclude", "inputs": ["first", "second"]},
+            },
+            {
+                "id": "combined",
+                "combine": {
+                    "operator": "any_of",
+                    "inputs": ["matching_both", "only_first"],
+                },
+            },
+        ]
+    )
+    raw["implementation"]["workflow"]["result_step"] = "combined"
+    relational_tbox.rules["ReusedQueryRule"] = RuleDef.model_validate(raw)
+    plan = RuleCompiler(relational_tbox).compile("ReusedQueryRule", {})
+    expected_pages = [
+        [{"customer_id": "c-1"}, {"customer_id": "c-2"}],
+        [{"customer_id": "c-1"}, {"customer_id": "c-3"}],
+    ]
+
+    def runner(pages: list[list[dict]]) -> callable:
+        def fallback(_: dict, **__: object) -> dict:
+            return {
+                "items": deepcopy(pages.pop(0)),
+                "truncated": False,
+                "next_cursor": None,
+            }
+
+        return fallback
+
+    fallback_result = RuleEvaluator(relational_tbox, "snapshot", runner(deepcopy(expected_pages))).evaluate(
+        "ReusedQueryRule", {}, include_evidence=False
+    )
+    optimized_pages = deepcopy(expected_pages)
+    native_result = RuleEvaluator(
+        relational_tbox,
+        "snapshot",
+        runner(optimized_pages),
+        optimizer=RelationalRulePlanOptimizer(relational_tbox, engine),
+    ).evaluate("ReusedQueryRule", {}, include_evidence=False)
+
+    assert RelationalRulePlanOptimizer(relational_tbox, engine).supports(
+        plan, include_evidence=False
+    ) is False
+    assert native_result == fallback_result
+    assert optimized_pages == []
+    assert [match["subject"]["customer_id"] for match in native_result["matches"]] == [
+        "c-1",
+        "c-2",
+    ]
+
+
 def test_optimizer_rejects_deferred_traverses_before_database_execution(
     relational_tbox, engine
 ) -> None:

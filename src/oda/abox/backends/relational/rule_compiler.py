@@ -39,7 +39,7 @@ class RelationalRulePlanOptimizer:
             return False
         if any(not isinstance(node, (QueryNode, SetNode)) for node in plan.nodes):
             return False
-        if not self._all_inputs_are_query_sets(result, by_id):
+        if not self._is_flat_query_set(result, plan.nodes, by_id):
             return False
         return all(self._query_is_eligible(node, plan) for node in plan.nodes if isinstance(node, QueryNode))
 
@@ -64,7 +64,11 @@ class RelationalRulePlanOptimizer:
                 details={"rule": plan.rule},
             )
 
-        statement = self._compose(plan.result_step, by_id, compiled).subquery("rule_subjects")
+        ctes = {
+            step_id: query.statement.limit(None).offset(None).cte(step_id)
+            for step_id, query in compiled.items()
+        }
+        statement = self._compose(plan.result_step, by_id, ctes, {}).subquery("rule_subjects")
         rows_statement = sa.select(statement.c.subject_key).limit(budget.maximum + 1)
         with self._engine.connect() as connection:
             values = list(connection.execute(rows_statement).scalars())
@@ -83,16 +87,21 @@ class RelationalRulePlanOptimizer:
         return RuleStepResult(records=records, assessed=set(records), complete=True)
 
     @staticmethod
-    def _all_inputs_are_query_sets(result: SetNode, by_id: dict[str, Any]) -> bool:
-        def check(step_id: str) -> bool:
-            node = by_id.get(step_id)
-            if isinstance(node, QueryNode):
-                return True
-            if isinstance(node, SetNode):
-                return all(check(input_id) for input_id in node.inputs)
-            return False
+    def _is_flat_query_set(
+        result: SetNode,
+        nodes: tuple[QueryNode | DependencyRuleNode | SetNode, ...],
+        by_id: dict[str, Any],
+    ) -> bool:
+        """Accept only a final operator directly over every query step.
 
-        return all(check(step_id) for step_id in result.inputs)
+        Nested or reused set branches require dialect-specific compound-select
+        grouping.  They remain fully supported by the backend-neutral
+        evaluator, so decline them here before opening a database connection.
+        """
+        return (
+            all(isinstance(by_id.get(step_id), QueryNode) for step_id in result.inputs)
+            and all(isinstance(node, QueryNode) or node is result for node in nodes)
+        )
 
     def _query_is_eligible(self, node: QueryNode, plan: RulePlan) -> bool:
         key_path = plan.result_binding.subject_key.get(plan.subject_key_parts[0])
@@ -124,23 +133,34 @@ class RelationalRulePlanOptimizer:
         self,
         step_id: str,
         by_id: dict[str, Any],
-        compiled: dict[str, CompiledQuery],
+        ctes: dict[str, sa.CTE],
+        memo: dict[str, sa.CompoundSelect | sa.Select],
     ) -> sa.CompoundSelect | sa.Select:
+        existing = memo.get(step_id)
+        if existing is not None:
+            return existing
         node = by_id[step_id]
         if isinstance(node, QueryNode):
             # A Rule Query's limit is a transport page size; the fallback
             # exhausts every page.  Remove it before set composition and put
             # the sole native row bound on the final composed statement.
-            cte = compiled[node.id].statement.limit(None).offset(None).cte(node.id)
-            return sa.select(cte.c.o0.label("subject_key"))
-
-        assert isinstance(node, SetNode)
-        members = [self._compose(input_id, by_id, compiled) for input_id in node.inputs]
-        if node.operator == "all_of":
-            return sa.intersect(*members)
-        if node.operator == "any_of":
-            return sa.union(*members)
-        return sa.except_(*members)
+            composed: sa.CompoundSelect | sa.Select = sa.select(
+                ctes[node.id].c.o0.label("subject_key")
+            )
+        else:
+            assert isinstance(node, SetNode)
+            members = [
+                self._compose(input_id, by_id, ctes, memo)
+                for input_id in node.inputs
+            ]
+            if node.operator == "all_of":
+                composed = sa.intersect(*members)
+            elif node.operator == "any_of":
+                composed = sa.union(*members)
+            else:
+                composed = sa.except_(*members)
+        memo[step_id] = composed
+        return composed
 
 
 __all__ = ["RelationalRulePlanOptimizer"]
