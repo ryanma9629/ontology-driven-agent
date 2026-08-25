@@ -108,6 +108,7 @@ class RuleEvaluator:
         node = plan.nodes[0]
         records, query_count = self._execute_query_node(
             node,
+            plan.subject,
             plan.subject_key_parts,
             plan.result_binding.subject_key,
             normalized_subjects,
@@ -233,12 +234,13 @@ class RuleEvaluator:
     def _execute_query_node(
         self,
         node: QueryNode,
+        subject_type: str,
         key_parts: tuple[str, ...],
         result_bindings: Mapping[str, str],
         subjects: list[dict[str, Any]] | None,
     ) -> tuple[dict[SubjectKey, RuleMatch], int]:
         base_query = node.query.model_dump(
-            mode="json", by_alias=True, exclude_none=True
+            mode="python", by_alias=True, exclude_none=True
         )
         queries: list[tuple[dict[str, Any], set[SubjectKey] | None]] = []
         if subjects is None:
@@ -262,7 +264,7 @@ class RuleEvaluator:
                 part = key_parts[0]
                 query = deepcopy_mapping(base_query)
                 query["where"][scope_bindings[part]] = {
-                    "$in": [_json_value(subject[part]) for subject in subjects]
+                    "$in": [subject[part] for subject in subjects]
                 }
                 requested = {
                     _subject_key_from_values(key_parts, subject) for subject in subjects
@@ -272,12 +274,12 @@ class RuleEvaluator:
                 for subject in subjects:
                     query = deepcopy_mapping(base_query)
                     for part in key_parts:
-                        query["where"][scope_bindings[part]] = _json_value(subject[part])
+                        query["where"][scope_bindings[part]] = subject[part]
                     queries.append(
                         (query, {_subject_key_from_values(key_parts, subject)})
                     )
 
-        records: dict[SubjectKey, RuleMatch] = {}
+        candidates: list[tuple[SubjectKey, str, RuleMatch]] = []
         for query, requested in queries:
             response = self._query_runner(query, include_refs=True)
             if not isinstance(response, Mapping):
@@ -305,16 +307,28 @@ class RuleEvaluator:
                         "query step returned a non-object row",
                     )
                 match, key = self._bind_match(
-                    node.id, key_parts, result_bindings, row, response_ref
+                    node.id,
+                    subject_type,
+                    key_parts,
+                    result_bindings,
+                    row,
+                    response_ref,
                 )
                 if requested is not None and key not in requested:
                     continue
-                records.setdefault(key, match)
+                candidates.append((key, _match_sort_key(match), match))
+        records: dict[SubjectKey, RuleMatch] = {}
+        for key, _, match in sorted(
+            candidates,
+            key=lambda candidate: (_subject_sort_key(candidate[0]), candidate[1]),
+        ):
+            records.setdefault(key, match)
         return records, len(queries)
 
-    @staticmethod
     def _bind_match(
+        self,
         step: str,
+        subject_type: str,
         key_parts: tuple[str, ...],
         result_bindings: Mapping[str, str],
         row: Mapping[str, Any],
@@ -323,11 +337,15 @@ class RuleEvaluator:
         subject: dict[str, Any] = {}
         try:
             for part in key_parts:
-                subject[part] = row[result_bindings[part]]
-        except (KeyError, TypeError) as exc:
+                raw_value = _resolve_result_path(row, result_bindings[part])
+                definition = self.tbox.object_types[subject_type].properties[part]
+                subject[part] = _KEY_ADAPTERS[definition.type].validate_python(
+                    raw_value
+                )
+        except (KeyError, TypeError, ValidationError) as exc:
             raise OdaError(
                 "rule_evaluation_incomplete",
-                f"query result is missing subject key binding for {part!r}",
+                f"query result has an invalid subject key binding for {part!r}",
                 details={"rule_step": step},
             ) from exc
         key = _subject_key_from_values(key_parts, subject)
@@ -433,6 +451,29 @@ def _subject_key_from_values(
 
 def _subject_sort_key(key: SubjectKey) -> tuple[str, ...]:
     return tuple(_canonical_json(value) for _, value in key)
+
+
+def _resolve_result_path(row: Mapping[str, Any], path: str) -> Any:
+    if path in row:
+        return row[path]
+    value: Any = row
+    for segment in path.split("."):
+        if not isinstance(value, Mapping):
+            raise KeyError(path)
+        value = value[segment]
+    return value
+
+
+def _match_sort_key(match: RuleMatch) -> str:
+    return _canonical_json(
+        {
+            "values": match.values,
+            "evidence": [
+                {"step": evidence.step, "ref": evidence.ref}
+                for evidence in match.evidence
+            ],
+        }
+    )
 
 
 def _json_value(value: Any) -> Any:

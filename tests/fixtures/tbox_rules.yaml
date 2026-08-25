@@ -10,6 +10,14 @@ object_types:
       customer_id: {type: string, description: Customer identity.}
       name: {type: string, description: Customer name.}
 
+  UuidCustomer:
+    description: A synthetic customer with a UUID identity.
+    source: uuid_customers
+    key: {parts: [customer_id]}
+    title: customer_id
+    properties:
+      customer_id: {type: uuid, description: Customer identity.}
+
   CustomerAccount:
     description: A synthetic customer account.
     source: customer_accounts
@@ -30,6 +38,24 @@ object_types:
       account_id: {type: string, description: Account identity.}
       snapshot_date: {type: date, description: Observation date.}
       balance: {type: decimal, description: Observed balance.}
+      balance_delta: {type: decimal, description: Change from the prior balance.}
+    links:
+      customer:
+        target: Customer
+        cardinality: N:1
+        source:
+          pairs:
+            - {source_property: customer_id, target_property: customer_id}
+        description: Customer owning the snapshot.
+
+  UuidBalanceSnapshot:
+    description: A synthetic UUID customer balance observation.
+    source: uuid_balance_snapshots
+    key: {parts: [snapshot_id]}
+    title: snapshot_id
+    properties:
+      snapshot_id: {type: string, description: Snapshot identity.}
+      customer_id: {type: uuid, description: Customer identity.}
       balance_delta: {type: decimal, description: Change from the prior balance.}
 
 rules:
@@ -56,6 +82,65 @@ rules:
           snapshot_date: {$lte: {$input: as_of}}
           balance_delta: {$lt: 0}
         project: [customer_id, snapshot_date, balance, balance_delta]
+      result:
+        subject_key: {customer_id: customer_id}
+        scope_bindings: {customer_id: customer_id}
+
+  DecimalBalanceDecline:
+    display_name: Decimal balance decline
+    description: Finds customers using decimal input and constant thresholds.
+    subject: Customer
+    statement: A customer matches when decimal balance thresholds are met.
+    uses: {object_types: [BalanceSnapshot]}
+    inputs:
+      maximum_delta: {type: decimal, description: Maximum allowed balance delta.}
+    constants:
+      minimum_balance:
+        type: decimal
+        value: "1.25"
+        description: Minimum balance included in evaluation.
+    outcome: {name: decimal_balance_declined, description: Customer balance declined.}
+    implementation:
+      query:
+        select: BalanceSnapshot
+        where:
+          balance: {$gte: {$constant: minimum_balance}}
+          balance_delta: {$lte: {$input: maximum_delta}}
+        project: [customer_id, balance, balance_delta]
+      result:
+        subject_key: {customer_id: customer_id}
+        scope_bindings: {customer_id: customer_id}
+
+  DottedCustomerBalanceDecline:
+    display_name: Dotted customer balance decline
+    description: Finds customers through a traversed result binding.
+    subject: Customer
+    statement: A linked customer matches when a snapshot has a negative delta.
+    uses: {object_types: [BalanceSnapshot]}
+    outcome: {name: dotted_balance_declined, description: Customer balance declined.}
+    implementation:
+      query:
+        select: BalanceSnapshot
+        where: {balance_delta: {$lt: 0}}
+        project: [balance_delta]
+        traverse:
+          - {link: customer, project: [customer_id]}
+      result:
+        subject_key: {customer_id: customer.customer_id}
+        scope_bindings: {customer_id: customer.customer_id}
+
+  UuidCustomerBalanceDecline:
+    display_name: UUID customer balance decline
+    description: Finds UUID customers with a declining balance.
+    subject: UuidCustomer
+    statement: A UUID customer matches when a snapshot has a negative delta.
+    uses: {object_types: [UuidBalanceSnapshot]}
+    outcome: {name: uuid_balance_declined, description: Customer balance declined.}
+    implementation:
+      query:
+        select: UuidBalanceSnapshot
+        where: {balance_delta: {$lt: 0}}
+        project: [customer_id, balance_delta]
       result:
         subject_key: {customer_id: customer_id}
         scope_bindings: {customer_id: customer_id}

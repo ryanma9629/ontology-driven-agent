@@ -6,11 +6,16 @@ import base64
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 
+from oda.abox.query.dsl import Query
+from oda.abox.query.validation import validate_query_semantics
 from oda.context.recall import tbox_hash
 from oda.errors import OdaError
 from oda.rules.evaluator import RuleEvaluator
@@ -55,11 +60,31 @@ class RowQueryRunner:
                 continue
             condition = where[path]
             if isinstance(condition, dict) and "$in" in condition:
-                if row.get(path) not in condition["$in"]:
+                if not any(
+                    RowQueryRunner._same(row.get(path), candidate)
+                    for candidate in condition["$in"]
+                ):
                     return False
-            elif row.get(path) != condition:
+            elif not RowQueryRunner._same(row.get(path), condition):
                 return False
         return True
+
+    @staticmethod
+    def _same(left: Any, right: Any) -> bool:
+        return left == right or str(left) == str(right)
+
+
+class RevalidatingQueryRunner(RowQueryRunner):
+    """Exercise the same Query parsing/semantic boundary as OdaService.query."""
+
+    def __init__(self, tbox, rows: list[dict[str, Any]]) -> None:
+        super().__init__(rows)
+        self.tbox = tbox
+
+    def __call__(self, query: dict[str, Any], *, include_refs: bool) -> dict[str, Any]:
+        parsed = Query.model_validate(query)
+        validate_query_semantics(self.tbox, parsed)
+        return super().__call__(query, include_refs=include_refs)
 
 
 @pytest.fixture(scope="module")
@@ -98,6 +123,19 @@ def test_invalid_rule_inputs_use_rule_specific_errors(tbox, inputs, code) -> Non
         evaluator(tbox, RowQueryRunner([])).evaluate("CustomerBalanceDecline", inputs)
 
     assert exc.value.code == code
+
+
+def test_decimal_inputs_and_constants_remain_typed_at_query_boundary(tbox) -> None:
+    runner = RevalidatingQueryRunner(tbox, [_row("c-1")])
+
+    evaluator(tbox, runner).evaluate(
+        "DecimalBalanceDecline", {"maximum_delta": "-1.25"}
+    )
+
+    assert runner.queries[0]["where"] == {
+        "balance": {"$gte": Decimal("1.25")},
+        "balance_delta": {"$lte": Decimal("-1.25")},
+    }
 
 
 def test_matching_row_returns_values_evidence_snapshot_and_stable_fingerprint(tbox) -> None:
@@ -167,6 +205,65 @@ def test_aggregate_level_ref_is_attached_when_items_have_no_ref(tbox) -> None:
     ]
 
 
+def test_dotted_result_binding_resolves_nested_executor_rows(tbox) -> None:
+    runner = RowQueryRunner(
+        [
+            {
+                "balance_delta": "-10.00",
+                "customer": {"customer_id": "c-1"},
+                "ref": {"fingerprint": "query-fp", "row_key": "snapshot-1"},
+            }
+        ]
+    )
+
+    result = evaluator(tbox, runner).evaluate("DottedCustomerBalanceDecline", {})
+
+    assert result["matches"][0]["subject"] == {"customer_id": "c-1"}
+
+
+def test_result_subject_keys_are_normalized_to_subject_key_types(tbox) -> None:
+    customer_id = "12345678-1234-5678-1234-567812345678"
+    runner = RowQueryRunner(
+        [
+            {
+                "customer_id": customer_id,
+                "balance_delta": "-10.00",
+                "ref": {"fingerprint": "query-fp", "row_key": "snapshot-1"},
+            }
+        ]
+    )
+
+    result = evaluator(tbox, runner).evaluate(
+        "UuidCustomerBalanceDecline",
+        {},
+        subjects=[{"customer_id": UUID(customer_id)}],
+    )
+
+    assert result["decisions"][0]["state"] == "matched"
+    assert result["decisions"][0]["subject"] == {"customer_id": customer_id}
+    assert runner.queries[0]["where"]["customer_id"] == {
+        "$in": [UUID(customer_id)]
+    }
+
+
+def test_duplicate_subject_rows_choose_stable_values_and_evidence(tbox) -> None:
+    first_row = _row("c-1", balance="50.00")
+    first_row["ref"]["row_key"] = "snapshot-1"
+    second_row = _row("c-1", balance="75.00")
+    second_row["ref"]["row_key"] = "snapshot-2"
+
+    forward = evaluator(tbox, RowQueryRunner([first_row, second_row])).evaluate(
+        "CustomerBalanceDecline", {"as_of": "2026-08-25"}
+    )
+    reversed_result = evaluator(
+        tbox, RowQueryRunner([second_row, first_row])
+    ).evaluate("CustomerBalanceDecline", {"as_of": "2026-08-25"})
+
+    assert forward["matches"] == reversed_result["matches"]
+    assert forward["matches"][0]["values"]["balance"] == "50.00"
+    assert forward["matches"][0]["evidence"][0]["ref"]["row_key"] == "snapshot-1"
+
+
 def test_scoped_decisions_preserve_order_and_absence_is_indeterminate(tbox) -> None:
     runner = RowQueryRunner([_row("c-2")])
     subjects = [{"customer_id": "c-3"}, {"customer_id": "c-2"}]
@@ -210,13 +307,13 @@ def test_composite_scope_executes_one_bounded_query_per_subject(tbox) -> None:
     assert len(runner.queries) == 2
     assert [query["where"] for query in runner.queries] == [
         {
-            "snapshot_date": {"$lte": "2026-08-25"},
+            "snapshot_date": {"$lte": date(2026, 8, 25)},
             "balance_delta": {"$lt": 0},
             "customer_id": "c-1",
             "account_id": "a-1",
         },
         {
-            "snapshot_date": {"$lte": "2026-08-25"},
+            "snapshot_date": {"$lte": date(2026, 8, 25)},
             "balance_delta": {"$lt": 0},
             "customer_id": "c-2",
             "account_id": "a-2",
