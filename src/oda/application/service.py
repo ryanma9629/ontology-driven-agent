@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from ..abox.actions.operations import ActionOperations, _action_key_params
 from ..abox.backends.relational.compiler import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
 from ..abox.backends.relational.executor import QueryExecutor
+from ..abox.backends.relational.rule_compiler import RelationalRulePlanOptimizer
 from ..abox.exploration import ExplorationOperations
 from ..abox.query.dsl import Query
 from ..context.digest import build_digest
@@ -132,6 +133,7 @@ class OdaService:
             max_intermediate_rows=self._config.rules.max_intermediate_rows,
             max_matches_per_page=self._config.rules.max_matches_per_page,
             timeout_seconds=self._config.rules.timeout_seconds,
+            optimizer=RelationalRulePlanOptimizer(self.tbox, self._engine),
             emit=self._emit,
         )
         self._actions = ActionOperations(
@@ -227,7 +229,7 @@ class OdaService:
 
     def readiness(self) -> dict:
         """Check dependencies that must be available before serving tools."""
-        return readiness(self.tbox, self._engine)
+        return readiness(self.tbox, self._engine, self._rule_evaluator)
 
     # -- recall ---------------------------------------------------------
 

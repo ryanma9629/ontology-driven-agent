@@ -533,9 +533,16 @@ def test_service_delegates_sample_to_exploration_operations(service, monkeypatch
 
 def test_service_delegates_readiness_to_application_check(service, monkeypatch) -> None:
     expected = {"ok": False, "checks": {"fixture": "called"}}
-    monkeypatch.setattr("oda.application.service.readiness", lambda _tbox, _engine: expected, raising=False)
+    passed = {}
+
+    def readiness_check(_tbox, _engine, evaluator):
+        passed["evaluator"] = evaluator
+        return expected
+
+    monkeypatch.setattr("oda.application.service.readiness", readiness_check, raising=False)
 
     assert service.readiness() == expected
+    assert passed["evaluator"] is service._rule_evaluator
 
 
 def test_query_digest_shape_and_preview(service) -> None:

@@ -110,9 +110,8 @@ class RuleEvaluator:
     def readiness_summary(self) -> dict[str, int | str]:
         """Compile Rule declarations without querying the A-Box.
 
-        The evaluator fallback is deliberately backend-neutral, so every
-        successfully compiled declared implementation is available even when
-        an optional native optimizer declines it.
+        When an optimizer is active, its declared capability is the readiness
+        contract; a Rule it declines is reported as backend-unavailable.
         """
         semantic_only = 0
         declared_executable = 0
@@ -129,8 +128,12 @@ class RuleEvaluator:
                     for input_name, input_def in definition.inputs.items()
                 }
                 plan = self._compiler.compile(name, samples)
-                if self._optimizer is not None:
-                    self._optimizer.supports(plan, include_evidence=False)
+                if (
+                    self._optimizer is not None
+                    and not self._optimizer.supports(plan, include_evidence=False)
+                ):
+                    backend_unavailable += 1
+                    continue
             except Exception:
                 backend_unavailable += 1
             else:
@@ -232,6 +235,13 @@ class RuleEvaluator:
                     )
                 evaluation = self._optimizer.execute(plan, budget)
                 self._check_deadline(budget, "optimizer")
+                if not evaluation.complete:
+                    raise self._incomplete(
+                        budget,
+                        plan.result_step,
+                        "optimizer_incomplete",
+                        "Rule optimizer returned an incomplete result",
+                    )
                 for node in plan.nodes:
                     self._trace(
                         "rule_step_finished",

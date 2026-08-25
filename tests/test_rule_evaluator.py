@@ -19,7 +19,7 @@ from oda.abox.query.dsl import Query
 from oda.abox.query.validation import validate_query_semantics
 from oda.context.recall import tbox_hash
 from oda.errors import OdaError
-from oda.rules.evaluator import RuleEvaluator
+from oda.rules.evaluator import RuleEvaluator, RuleStepResult
 from oda.tbox.loader import load_tbox
 from oda.tbox.rules import RuleDef
 
@@ -1051,3 +1051,29 @@ def test_rule_evaluation_emits_lifecycle_traces(tbox) -> None:
         "rule_evaluation_finished",
     ]
     assert {payload["rule"] for _, payload in traces} == {"CustomerBalanceDecline"}
+
+
+def test_native_optimizer_incomplete_result_fails_closed(tbox) -> None:
+    class IncompleteOptimizer:
+        def supports(self, plan, *, include_evidence):
+            return True
+
+        def execute(self, plan, budget):
+            return RuleStepResult(records={}, assessed=set(), complete=False)
+
+    with pytest.raises(OdaError) as exc:
+        RuleEvaluator(
+            tbox,
+            tbox_hash(tbox),
+            lambda *args, **kwargs: pytest.fail("native path should not query fallback"),
+            optimizer=IncompleteOptimizer(),
+        ).evaluate(
+            "CustomerBalanceDecline",
+            {"as_of": "2026-08-25"},
+            include_evidence=False,
+        )
+
+    assert exc.value.code == "rule_evaluation_incomplete"
+    assert exc.value.details["rule"] == "CustomerBalanceDecline"
+    assert exc.value.details["rule_step"] == "result"
+    assert exc.value.details["reason"] == "optimizer_incomplete"

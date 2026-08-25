@@ -68,23 +68,45 @@ class RelationalRulePlanOptimizer:
             step_id: query.statement.limit(None).offset(None).cte(step_id)
             for step_id, query in compiled.items()
         }
-        statement = self._compose(plan.result_step, by_id, ctes, {}).subquery("rule_subjects")
+        composed = {
+            node.id: self._compose(node.id, by_id, ctes, {})
+            for node in plan.nodes
+        }
+        statement = composed[plan.result_step].subquery("rule_subjects")
         rows_statement = sa.select(statement.c.subject_key).limit(budget.maximum + 1)
         with self._engine.connect() as connection:
+            for node in plan.nodes:
+                count_statement = sa.select(sa.func.count()).select_from(
+                    composed[node.id].subquery(f"{node.id}_rows")
+                )
+                self._account_rows(
+                    budget,
+                    int(connection.execute(count_statement).scalar_one()),
+                    plan,
+                    node.id,
+                )
             values = list(connection.execute(rows_statement).scalars())
-        if len(values) > budget.maximum:
-            raise OdaError(
-                "rule_evaluation_incomplete",
-                "Rule plan exceeded the intermediate row budget",
-                details={"rule": plan.rule},
-            )
-        budget.used += len(values)
         part = plan.subject_key_parts[0]
         records = {
             ((part, value),): RuleMatch({part: value}, {}, ())
             for value in values
         }
         return RuleStepResult(records=records, assessed=set(records), complete=True)
+
+    @staticmethod
+    def _account_rows(
+        budget: RuleBudget,
+        count: int,
+        plan: RulePlan,
+        step: str,
+    ) -> None:
+        if budget.used + count > budget.maximum:
+            raise OdaError(
+                "rule_evaluation_incomplete",
+                "Rule plan exceeded the cumulative intermediate row budget",
+                details={"rule": plan.rule, "rule_step": step, "reason": "intermediate_rows"},
+            )
+        budget.used += count
 
     @staticmethod
     def _is_flat_query_set(

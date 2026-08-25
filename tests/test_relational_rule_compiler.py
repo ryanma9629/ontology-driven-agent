@@ -277,3 +277,12 @@ def test_native_budget_overflow_fails_closed(relational_tbox, engine) -> None:
     with pytest.raises(OdaError) as exc:
         RelationalRulePlanOptimizer(relational_tbox, engine).execute(plan, RuleBudget(maximum=1))
     assert exc.value.code == "rule_evaluation_incomplete"
+
+
+def test_native_execution_counts_every_intermediate_plan_node(relational_tbox, engine) -> None:
+    plan = RuleCompiler(relational_tbox).compile("All_OfRule", {})
+
+    with pytest.raises(OdaError) as exc:
+        RelationalRulePlanOptimizer(relational_tbox, engine).execute(plan, RuleBudget(maximum=2))
+
+    assert exc.value.code == "rule_evaluation_incomplete"

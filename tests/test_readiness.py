@@ -61,3 +61,34 @@ def test_readiness_summarizes_rule_capabilities_without_executing_queries(monkey
         "status": "degraded",
     }
     assert result["ok"] is False
+
+
+def test_readiness_degrades_when_active_optimizer_declines_a_declared_rule() -> None:
+    class UnsupportedOptimizer:
+        def supports(self, plan, *, include_evidence):
+            return False
+
+    tbox = load_tbox("tests/fixtures/tbox_rules.yaml")
+    tbox = deepcopy(tbox)
+    tbox.rules = {
+        name: tbox.rules[name]
+        for name in ("CustomerNeedsReview", "CustomerBalanceDecline")
+    }
+    evaluator = RuleEvaluator(
+        tbox,
+        tbox_hash(tbox),
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("readiness queried a Rule")),
+        optimizer=UnsupportedOptimizer(),
+    )
+
+    result = readiness(tbox, _Engine(), evaluator)
+
+    assert result["rules"] == {
+        "total": 2,
+        "semantic_only": 1,
+        "declared_executable": 1,
+        "backend_available": 0,
+        "backend_unavailable": 1,
+        "status": "degraded",
+    }
+    assert result["ok"] is False
