@@ -87,8 +87,8 @@ def _strict_errors(tbox: TBox) -> list[str]:
     future lint command, not in strict validation.
     """
     errors: list[str] = []
-    if tbox.version != 2:
-        errors.append("strict mode requires version: 2")
+    if tbox.version not in (2, 3):
+        errors.append("strict mode requires version: 2 or 3")
 
     for warning in tbox.warnings:
         errors.append(warning)
@@ -115,6 +115,23 @@ def _strict_errors(tbox: TBox) -> list[str]:
                 if not param.description:
                     errors.append(f"{action_path}.outputs.{param_name}: strict mode requires description")
 
+    for rule_name, rule in tbox.rules.items():
+        rule_path = f"rules.{rule_name}"
+        if not rule.description:
+            errors.append(f"{rule_path}: strict mode requires description")
+        if not rule.outcome.description:
+            errors.append(f"{rule_path}.outcome: strict mode requires description")
+        for input_name, rule_input in rule.inputs.items():
+            if not rule_input.description:
+                errors.append(
+                    f"{rule_path}.inputs.{input_name}: strict mode requires description"
+                )
+        for constant_name, constant in rule.constants.items():
+            if not constant.description:
+                errors.append(
+                    f"{rule_path}.constants.{constant_name}: strict mode requires description"
+                )
+
     return errors
 
 
@@ -135,12 +152,16 @@ def parse_tbox(raw: object, *, strict: bool = False) -> TBox:
             if any(sem in line for sem in errors):
                 continue  # already reported by the semantic pass
             errors.append(line)
-        raise TBoxError(f"{len(errors)} validation error(s)", errors=errors) from exc
+        raise TBoxError(
+            f"{len(errors)} validation error(s): {'; '.join(errors)}", errors=errors
+        ) from exc
 
     if strict:
         errors.extend(_strict_errors(tbox))
         if errors:
-            raise TBoxError(f"{len(errors)} strict validation error(s)", errors=errors)
+            raise TBoxError(
+                f"{len(errors)} strict validation error(s): {'; '.join(errors)}", errors=errors
+            )
 
     return tbox
 

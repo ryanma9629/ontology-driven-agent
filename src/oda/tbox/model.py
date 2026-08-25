@@ -263,14 +263,18 @@ class ObjectType(BaseModel):
         return [self.key or "id"]
 
 
+from .rules import RuleDef
+
+
 class TBox(BaseModel):
     """The whole T-Box: the ontology's schema layer."""
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[1, 2] = 1
+    version: Literal[1, 2, 3] = 1
     domains: dict[str, str] = Field(default_factory=dict)
     object_types: dict[str, ObjectType]
+    rules: dict[str, RuleDef] = Field(default_factory=dict)
 
     _warnings: list[str] = PrivateAttr(default_factory=list)
 
@@ -284,6 +288,12 @@ class TBox(BaseModel):
         for name in self.object_types:
             if not _PASCAL_RE.match(name):
                 raise ValueError(f"object type name {name!r} must be PascalCase")
+
+        for name in self.rules:
+            if not _PASCAL_RE.match(name):
+                raise ValueError(f"rule name {name!r} must be PascalCase")
+        if self.version < 3 and self.rules:
+            raise ValueError("top-level rules require version 3")
 
         for name, ot in self.object_types.items():
             if ot.domain and ot.domain not in self.domains:
@@ -322,7 +332,7 @@ class TBox(BaseModel):
                                 f"{pair.source_property!r}/{pair.target_property!r} has incompatible types"
                             )
 
-            if self.version != 2:
+            if self.version < 2:
                 continue
             if not isinstance(ot.key, KeyDef):
                 raise ValueError(

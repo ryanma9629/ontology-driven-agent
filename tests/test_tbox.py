@@ -87,6 +87,26 @@ def test_strict_requires_version_2_contract() -> None:
     assert any("strict mode requires version: 2" in error for error in exc.value.errors)
 
 
+def test_strict_accepts_version_3_contract() -> None:
+    raw = {
+        "version": 3,
+        "object_types": {
+            "Order": {
+                "description": "An order.",
+                "source": "orders",
+                "properties": {
+                    "order_id": {"type": "int", "description": "Stable identity."},
+                    "number": {"type": "string", "description": "Display number."},
+                },
+                "key": {"parts": ["order_id"]},
+                "title": "number",
+            }
+        },
+    }
+
+    assert parse_tbox(raw, strict=True).version == 3
+
+
 def test_strict_requires_declared_object_domains() -> None:
     raw = {
         "version": 2,
