@@ -23,7 +23,7 @@ class _TransportService:
     def domains(self) -> dict:
         return {"domains": []}
 
-    def expand(self, concept: str) -> dict:
+    def expand(self, concept: str, kind=None) -> dict:
         return {"concept": {"name": concept}}
 
     def readiness(self) -> dict:
