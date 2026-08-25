@@ -179,7 +179,7 @@ _PLAN_QUERY_EXAMPLES: tuple[dict[str, Any], ...] = (
                 },
             },
         },
-        "notes": "Use plan_query when you want Oda to validate or infer the final query DSL before execution.",
+        "notes": "Use plan_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution.",
     },
 )
 
@@ -253,9 +253,9 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "plan_query",
         "Compile an analytical intent into validated candidate query DSLs.",
-        "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; common top-N, count-by-dimension, and empty-relationship patterns can be inferred from intent. Use expand, column_stats, or sample for field details.",
+        "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.",
         PlanQueryRequest,
-        "Candidate DSL queries, grounding context, and notes about unresolved ambiguity.",
+        "Candidate DSL queries, workflow steps, or structured cannot_plan details with candidate paths for unresolved ambiguity.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",
         examples=_PLAN_QUERY_EXAMPLES,
     ),

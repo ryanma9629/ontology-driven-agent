@@ -125,6 +125,7 @@ def test_ontology_modal_static_shell_exists() -> None:
     assert "function renderABoxBrowser" in source
     assert "function openOntologyModal" in source
     assert "function closeOntologyModal" in source
+    assert '["role", table.source_role]' not in source
     assert "setSideTab" not in source
     assert ".ontology-card" in styles
     assert ".ontology-tabs" in styles
@@ -218,6 +219,7 @@ def test_session_streams_answer(engine) -> None:
     assert events[-1]["type"] == "answer"
     assert events[-1]["answer"] == "hello there"
     assert events[-1]["outcome"] == "answer"
+    assert "checks" not in events[-1]
 
 
 def test_sse_generator_stops_when_client_disconnects() -> None:
@@ -382,7 +384,7 @@ def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:
     assert body["tbox"]["summary"]["properties"] == 56
     assert any(domain["name"] == "catalog" for domain in body["tbox"]["domains"])
     track = next(concept for concept in body["tbox"]["concepts"] if concept["name"] == "Track")
-    assert track["source"] == "track"
+    assert track["source"] == "chinook.track"
     assert track["key"] == ["track_id"]
     assert any(prop["name"] == "unit_price" for prop in track["properties"])
     assert any(link["name"] == "album" and link["target"] == "Album" for link in track["links"])
@@ -390,6 +392,7 @@ def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:
     table = next(table for table in body["abox"]["tables"] if table["name"] == "track")
     assert "columns" in table
     assert "foreign_keys" in table
+    assert "source_role" not in table
     assert "samples" not in table["columns"][0]
     assert "Track" in table["mapped_concepts"]
 

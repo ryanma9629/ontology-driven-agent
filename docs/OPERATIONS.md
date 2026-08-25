@@ -12,7 +12,7 @@ uv run oda serve \
   --api-key dev
 ```
 
-REST exposes the same 13 ontology tools at `POST /tools/<tool-name>`.
+REST exposes the same 12 ontology tools at `POST /tools/<tool-name>`.
 
 Useful endpoints:
 
@@ -156,18 +156,6 @@ uv run oda tbox-lint <tbox.yaml> --fail-on warning
 missing aliases, very short descriptions, isolated object types, technical
 properties, physical-key link names, missing inverse links, raw condition
 links, and non-idempotent write actions.
-
-## Inspect a source database
-
-Use this before authoring a T-Box:
-
-```bash
-uv run oda inspect-db --abox <postgres-dsn> --schema public --json
-```
-
-`inspect-db` is evidence for ontology authors. It intentionally does not
-generate T-Box YAML, because the T-Box should model business concepts rather
-than mirror database tables.
 
 ## Approvals
 

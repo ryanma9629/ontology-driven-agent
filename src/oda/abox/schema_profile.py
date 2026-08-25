@@ -1,8 +1,7 @@
-"""Read-only source database inspection for T-Box authoring.
+"""Read-only physical A-Box schema profile for internal UI display.
 
-This module intentionally reports the physical source profile only. It does
-not generate Object Types, Properties, Links, or any T-Box YAML: the ontology
-shape must still come from domain concepts and use cases.
+This module reports database structure only. It does not generate or infer
+ontology concepts, and it intentionally avoids business-role heuristics.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ _SYSTEM_SCHEMAS = {
 }
 
 
-def inspect_database(
+def profile_database_schema(
     engine: Engine,
     *,
     schemas: Optional[list[str]] = None,
@@ -29,12 +28,7 @@ def inspect_database(
     sample_limit: int = 5,
     profile_columns: bool = True,
 ) -> dict:
-    """Return a read-only PostgreSQL source profile.
-
-    The report is deliberately framed as an A-Box source inspection, not as an
-    ontology scaffold. It helps authors understand candidate bindings before
-    they design a business T-Box.
-    """
+    """Return a read-only PostgreSQL physical schema profile."""
     sample_limit = max(0, min(int(sample_limit), 20))
     inspector = sa.inspect(engine)
     selected_schemas = _select_schemas(inspector, schemas)
@@ -47,7 +41,7 @@ def inspect_database(
                 relations.extend((name, "view") for name in inspector.get_view_names(schema=schema))
             for relation_name, kind in sorted(relations):
                 tables.append(
-                    _inspect_relation(
+                    _profile_relation(
                         conn,
                         inspector,
                         schema=schema,
@@ -60,7 +54,6 @@ def inspect_database(
 
     return {
         "source": "postgresql",
-        "purpose": "source_profile_only_not_tbox",
         "schemas": selected_schemas,
         "summary": {
             "table_count": sum(1 for table in tables if table["kind"] == "table"),
@@ -70,43 +63,6 @@ def inspect_database(
         },
         "tables": tables,
     }
-
-
-def render_inspection_text(report: dict) -> str:
-    """Render a compact human-readable source inspection report."""
-    lines = [
-        "Database inspection",
-        "purpose: source profile only; this is not a generated T-Box",
-        f"schemas: {', '.join(report['schemas'])}",
-        (
-            f"relations: {report['summary']['table_count']} tables, "
-            f"{report['summary']['view_count']} views, "
-            f"{report['summary']['column_count']} columns, "
-            f"{report['summary']['foreign_key_count']} foreign keys"
-        ),
-        "",
-    ]
-    for table in report["tables"]:
-        pk = ", ".join(table["primary_key"]) or "-"
-        lines.append(
-            f"- {table['schema']}.{table['name']} [{table['kind']}] "
-            f"rows={table['row_count']} role={table['source_role']} pk={pk}"
-        )
-        if table["foreign_keys"]:
-            for fk in table["foreign_keys"]:
-                lines.append(
-                    "  fk "
-                    f"{', '.join(fk['columns'])} -> "
-                    f"{fk['target_schema']}.{fk['target_table']}("
-                    f"{', '.join(fk['target_columns'])})"
-                )
-        else:
-            lines.append("  fk -")
-        preview = ", ".join(column["name"] for column in table["columns"][:8])
-        if len(table["columns"]) > 8:
-            preview += ", ..."
-        lines.append(f"  columns ({len(table['columns'])}): {preview}")
-    return "\n".join(lines) + "\n"
 
 
 def _select_schemas(inspector: sa.Inspector, requested: Optional[list[str]]) -> list[str]:
@@ -121,7 +77,7 @@ def _select_schemas(inspector: sa.Inspector, requested: Optional[list[str]]) -> 
     return sorted(schema for schema in available if schema not in _SYSTEM_SCHEMAS and not schema.startswith("pg_"))
 
 
-def _inspect_relation(
+def _profile_relation(
     conn: sa.Connection,
     inspector: sa.Inspector,
     *,
@@ -157,13 +113,6 @@ def _inspect_relation(
         "name": name,
         "kind": kind,
         "row_count": row_count,
-        "source_role": _source_role(
-            table_name=name,
-            columns=columns,
-            primary_key=primary_key,
-            foreign_keys=foreign_keys,
-            row_count=row_count,
-        ),
         "primary_key": primary_key,
         "foreign_keys": foreign_keys,
         "columns": columns,
@@ -232,41 +181,10 @@ def _column_profile(conn: sa.Connection, relation: sa.Table, column_name: str, *
             ]
         else:
             profile["sample_values"] = []
-    except Exception as exc:  # noqa: BLE001 - unsupported column types should not fail inspection
+    except Exception as exc:  # noqa: BLE001 - unsupported column types should not fail profiling
         profile["error"] = f"{type(exc).__name__}: {exc}"
         profile.setdefault("sample_values", [])
     return profile
-
-
-def _source_role(
-    *,
-    table_name: str,
-    columns: list[dict],
-    primary_key: list[str],
-    foreign_keys: list[dict],
-    row_count: int,
-) -> str:
-    column_names = {column["name"] for column in columns}
-    fk_columns = {column for fk in foreign_keys for column in fk["columns"]}
-    non_key_columns = column_names - set(primary_key) - fk_columns
-    if len(foreign_keys) >= 2 and set(primary_key).issubset(fk_columns) and len(non_key_columns) <= 1:
-        return "join_table_candidate"
-
-    lower_names = {name.lower() for name in column_names}
-    has_time_or_amount = any(
-        token in name
-        for name in lower_names
-        for token in ("date", "time", "amount", "total", "price", "quantity")
-    )
-    if foreign_keys and has_time_or_amount:
-        return "fact_or_event_table_candidate"
-    if not foreign_keys and row_count <= 1000 and any(
-        name in lower_names or name.endswith("_name") for name in lower_names
-    ):
-        return "reference_table_candidate"
-    if table_name.endswith("_type") or table_name.endswith("_status"):
-        return "reference_table_candidate"
-    return "entity_table_candidate"
 
 
 def _jsonable(value: Any) -> Any:

@@ -15,7 +15,7 @@ object_types:
     description: "A musician or band that releases albums."
     domain: catalog
     aliases: [band, musician, performer]
-    source: artist
+    source: chinook.artist
     key: { parts: [artist_id] }
     title: name
     properties:
@@ -37,7 +37,7 @@ object_types:
     description: "A collection of tracks released under a title."
     domain: catalog
     aliases: [record, release]
-    source: album
+    source: chinook.album
     key: { parts: [album_id] }
     title: title
     properties:
@@ -65,7 +65,7 @@ object_types:
     description: "A single piece of music."
     domain: catalog
     aliases: [song]
-    source: track
+    source: chinook.track
     key: { parts: [track_id] }
     title: name
     properties:
@@ -128,7 +128,7 @@ object_types:
         effect: sql
         sql:
           write: true
-          statement: "UPDATE track SET name = :name WHERE track_id = :id"
+          statement: "UPDATE chinook.track SET name = :name WHERE track_id = :id"
       set_unit_price:
         description: "Change the unit price of this track."
         idempotent: true
@@ -140,7 +140,7 @@ object_types:
         effect: sql
         sql:
           write: true
-          statement: "UPDATE track SET unit_price = :unit_price WHERE track_id = :id"
+          statement: "UPDATE chinook.track SET unit_price = :unit_price WHERE track_id = :id"
       bump_price:
         description: "Increase the unit price of this track by a delta (non-idempotent)."
         idempotent: false
@@ -152,13 +152,13 @@ object_types:
         effect: sql
         sql:
           write: true
-          statement: "UPDATE track SET unit_price = unit_price + :delta WHERE track_id = :id"
+          statement: "UPDATE chinook.track SET unit_price = unit_price + :delta WHERE track_id = :id"
 
   Genre:
     description: "A musical category such as rock or jazz."
     domain: catalog
     aliases: [style, category]
-    source: genre
+    source: chinook.genre
     key: { parts: [genre_id] }
     title: name
     properties:
@@ -180,7 +180,7 @@ object_types:
     description: "The format a track is stored as."
     domain: catalog
     aliases: [format]
-    source: media_type
+    source: chinook.media_type
     key: { parts: [media_type_id] }
     title: name
     properties:
@@ -202,7 +202,7 @@ object_types:
     description: "A curated list of tracks."
     domain: catalog
     aliases: [mix, set]
-    source: playlist
+    source: chinook.playlist
     key: { parts: [playlist_id] }
     title: name
     properties:
@@ -217,7 +217,7 @@ object_types:
         target: Track
         cardinality: "M:N"
         description: "Tracks in this playlist."
-        source: { join_table: playlist_track, left: playlist_id, right: track_id }
+        source: { join_table: chinook.playlist_track, left: playlist_id, right: track_id }
     actions:
       rename:
         description: "Rename this playlist."
@@ -230,7 +230,7 @@ object_types:
         effect: sql
         sql:
           write: true
-          statement: "UPDATE playlist SET name = :name WHERE playlist_id = :id"
+          statement: "UPDATE chinook.playlist SET name = :name WHERE playlist_id = :id"
       add_track:
         description: "Add a track to this playlist (idempotent on conflict)."
         idempotent: true
@@ -242,7 +242,7 @@ object_types:
         effect: sql
         sql:
           write: true
-          statement: "INSERT INTO playlist_track (playlist_id, track_id) VALUES (:id, :track_id) ON CONFLICT DO NOTHING"
+          statement: "INSERT INTO chinook.playlist_track (playlist_id, track_id) VALUES (:id, :track_id) ON CONFLICT DO NOTHING"
       notify:
         description: "Notify an external service about this playlist."
         idempotent: false
@@ -256,7 +256,7 @@ object_types:
     description: "A person or company that buys music."
     domain: sales
     aliases: [client, buyer]
-    source: customer
+    source: chinook.customer
     key: { parts: [customer_id] }
     title: full_name
     properties:
@@ -319,7 +319,7 @@ object_types:
         effect: sql
         sql:
           write: false
-          statement: "SELECT invoice_id, invoice_date, total FROM invoice WHERE customer_id = :id ORDER BY invoice_date DESC"
+          statement: "SELECT invoice_id, invoice_date, total FROM chinook.invoice WHERE customer_id = :id ORDER BY invoice_date DESC"
       update_email:
         description: "Change this customer's contact email."
         idempotent: true
@@ -331,13 +331,13 @@ object_types:
         effect: sql
         sql:
           write: true
-          statement: "UPDATE customer SET email = :email WHERE customer_id = :id"
+          statement: "UPDATE chinook.customer SET email = :email WHERE customer_id = :id"
 
   Invoice:
     description: "A bill for a customer's purchases."
     domain: sales
     aliases: [bill, statement]
-    source: invoice
+    source: chinook.invoice
     key: { parts: [invoice_id] }
     title: invoice_id
     properties:
@@ -390,19 +390,19 @@ object_types:
         effect: sql
         sql:
           write: true
-          statement: "UPDATE invoice SET total = total * (1 - :percent / 100) WHERE invoice_id = :id"
+          statement: "UPDATE chinook.invoice SET total = total * (1 - :percent / 100) WHERE invoice_id = :id"
       top_countries_by_spend:
         description: "Rank the top 5 countries by total invoice spend (read-only analytics)."
         effect: sql
         sql:
           write: false
-          statement: "SELECT c.country, SUM(i.total) AS spend FROM invoice i JOIN customer c ON i.customer_id = c.customer_id GROUP BY c.country ORDER BY spend DESC LIMIT 5"
+          statement: "SELECT c.country, SUM(i.total) AS spend FROM chinook.invoice i JOIN chinook.customer c ON i.customer_id = c.customer_id GROUP BY c.country ORDER BY spend DESC LIMIT 5"
 
   InvoiceLine:
     description: "One purchased item on an invoice."
     domain: sales
     aliases: [line_item, item]
-    source: invoice_line
+    source: chinook.invoice_line
     key: { parts: [invoice_line_id] }
     title: invoice_line_id
     properties:
@@ -434,7 +434,7 @@ object_types:
     description: "A staff member, with a reporting hierarchy."
     domain: support
     aliases: [staff, representative]
-    source: employee
+    source: chinook.employee
     key: { parts: [employee_id] }
     title: full_name
     properties:

@@ -63,6 +63,23 @@ def test_example_file_is_strict_valid() -> None:
     assert tbox.version == 2
 
 
+def test_chinook_tbox_uses_chinook_schema_sources() -> None:
+    tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
+
+    assert all(
+        object_type.source.startswith("chinook.")
+        for object_type in tbox.object_types.values()
+    )
+    join_tables = [
+        link.source.join_table
+        for object_type in tbox.object_types.values()
+        for link in object_type.links.values()
+        if link.source.join_table is not None
+    ]
+    assert join_tables
+    assert all(join_table.startswith("chinook.") for join_table in join_tables)
+
+
 def test_strict_requires_version_2_contract() -> None:
     with pytest.raises(TBoxError) as exc:
         parse_tbox(VALID, strict=True)

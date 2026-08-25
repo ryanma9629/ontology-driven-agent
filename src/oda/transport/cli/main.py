@@ -341,33 +341,6 @@ def _run_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_inspect_db(args: argparse.Namespace) -> int:
-    """Inspect the physical A-Box source without generating a T-Box."""
-    _require_dsn(args, _INSPECT_DB_PARSER)
-    import sqlalchemy as sa
-
-    from ...abox.inspection import inspect_database, render_inspection_text
-
-    dsn = _resolve_abox(args)
-    engine = sa.create_engine(dsn)
-    try:
-        report = inspect_database(
-            engine,
-            schemas=args.schema,
-            include_views=args.include_views,
-            sample_limit=args.sample_limit,
-            profile_columns=not args.no_column_profile,
-        )
-    finally:
-        engine.dispose()
-
-    if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
-    else:
-        print(render_inspection_text(report), end="")
-    return 0
-
-
 def _run_drift_check(args: argparse.Namespace) -> int:
     _require_dsn(args, _DRIFT_PARSER)
     import sqlalchemy as sa
@@ -636,7 +609,7 @@ def _run_demo(args: argparse.Namespace) -> int:
     if args.verbose:
         from ...agent import TracePrinter
 
-        trace = TracePrinter()
+        trace = TracePrinter(level=args.verbose)
     agent = DemoAgent(
         service,
         ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
@@ -656,7 +629,6 @@ def _run_demo(args: argparse.Namespace) -> int:
             print("(start an interactive session to answer it)")
         else:
             print(answer)
-            _print_checks(agent.last_checks)
             _print_grounding(agent.last_grounding)
         return 0
 
@@ -691,70 +663,9 @@ def _run_demo(args: argparse.Namespace) -> int:
             print(f"\u2753 {answer}")
         else:
             print(answer)
-            _print_checks(conversation.last_checks)
             _print_grounding(conversation.last_grounding)
         print()
     return 0
-
-
-def _run_demo_trace(args: argparse.Namespace) -> int:
-    """Batch-run demo questions and write objective tool-failure traces."""
-    from dotenv import load_dotenv
-
-    from ...agent import ChatClient
-    from ...agent.demo_trace import (
-        load_trace_questions,
-        run_demo_trace,
-        summarize_records,
-        write_jsonl,
-    )
-
-    load_dotenv()
-    _require_dsn(args, _DEMO_TRACE_PARSER)
-    if _require_chat(args):
-        return 1
-
-    chat_base, chat_key, chat_model, chat_timeout, max_turns, config = _chat_settings(args)
-    service = _make_service(args)
-    questions = load_trace_questions(args.questions)
-    records = run_demo_trace(
-        questions,
-        service,
-        ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
-        max_turns=max_turns,
-        agent_config=config.agent,
-    )
-    write_jsonl(args.jsonl, records)
-
-    summary = summarize_records(records)
-    print(f"✓ wrote {summary['questions']} trace record(s) to {args.jsonl}")
-    print(
-        f"tool calls: {summary['tool_calls']}  "
-        f"failed: {summary['failed_tool_calls']}  "
-        f"recovered: {summary['recovered_tool_calls']}  "
-        f"fatal: {summary['fatal_tool_calls']}"
-    )
-    if summary["top_failure_modes"]:
-        print("top failures:")
-        for item in summary["top_failure_modes"][:10]:
-            print(f"  - {item['tool']} {item['error_code']}: {item['count']}")
-    else:
-        print("top failures: none")
-    return 0
-
-
-def _print_checks(checks: list) -> None:
-    """A plain-text self-check summary for the one-shot / line REPL paths."""
-    if not checks:
-        return
-    by_status: dict[str, int] = {}
-    for check in checks:
-        by_status[check["status"]] = by_status.get(check["status"], 0) + 1
-    summary = ", ".join(
-        f"{by_status.get(s, 0)} {s}" for s in ("verified", "contradicted", "unverifiable")
-        if by_status.get(s)
-    )
-    print(f"[self-check] {summary}")
 
 
 def _print_grounding(grounding: dict) -> None:
@@ -783,8 +694,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prog="oda",
         description=(
             "Oda ontology service tooling.\n\n"
-            "Use Oda to validate ontology T-Boxes, inspect PostgreSQL A-Box sources, "
-            "run REST/MCP services, and launch the reference demo agent."
+            "Use Oda to validate ontology T-Boxes, run REST/MCP services, "
+            "check mappings, and launch the reference demo agent."
         ),
         epilog="""Command groups:
   Service entrypoints:
@@ -801,7 +712,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     eval-recall   evaluate ontology recall against a golden query set
 
   A-Box and mapping tools:
-    inspect-db    inspect a PostgreSQL source before ontology authoring
     drift-check   compare T-Box mappings with the physical database schema
 
   Operations:
@@ -929,28 +839,6 @@ Run `oda <command> --help` for command-specific options.""",
         help="MCP transport (default: stdio)",
     )
 
-    pidb = sub.add_parser(
-        "inspect-db",
-        help="inspect a PostgreSQL source before ontology authoring",
-        description=(
-            "Inspect the physical PostgreSQL A-Box source without generating a T-Box. "
-            "The report includes tables, views, columns, keys, foreign keys, row counts, "
-            "bounded column profiles, and source-role hints for human ontology design."
-        ),
-        formatter_class=formatter,
-    )
-    _add_abox_args(pidb)
-    pidb.add_argument(
-        "--schema",
-        action="append",
-        default=None,
-        help="schema to inspect; repeat for multiple schemas (default: public if present)",
-    )
-    pidb.add_argument("--include-views", action="store_true", help="include views as inspectable relations")
-    pidb.add_argument("--sample-limit", type=int, default=5, help="sample values per column, capped at 20")
-    pidb.add_argument("--no-column-profile", action="store_true", help="skip null/distinct/sample column profiling")
-    pidb.add_argument("--json", action="store_true", help="emit machine-readable JSON")
-
     pd = sub.add_parser(
         "drift-check",
         help="compare T-Box mappings with the physical database schema",
@@ -1064,8 +952,9 @@ Run `oda <command> --help` for command-specific options.""",
     pdemo.add_argument(
         "-v",
         "--verbose",
-        action="store_true",
-        help="show compact agent lifecycle trace; use oda demo --web for expandable details",
+        action="count",
+        default=0,
+        help="show CLI trace (-v compact summaries, -vv summaries plus JSON details)",
     )
     demo_mode = pdemo.add_mutually_exclusive_group()
     demo_mode.add_argument(
@@ -1085,50 +974,26 @@ Run `oda <command> --help` for command-specific options.""",
     )
     pdemo.add_argument("--host", default="127.0.0.1", help="web bind host (default 127.0.0.1)")
     pdemo.add_argument("--port", type=int, default=8002, help="web bind port (default 8002)")
-    pdemo_sub = pdemo.add_subparsers(dest="demo_command", title="Demo subcommands")
-    pdemo_trace = pdemo_sub.add_parser(
-        "trace",
-        help="batch-run demo questions and write tool-failure trace JSONL",
-        description=(
-            "Batch-run the reference demo agent against a YAML question file and "
-            "write one JSON object per question. This command records objective "
-            "tool-call failures and their recovered/fatal status; it does not judge "
-            "answer correctness."
-        ),
-        formatter_class=formatter,
-    )
-    pdemo_trace.add_argument(
-        "questions",
-        help="YAML file with questions: {questions: [{id?, question}, ...]}",
-    )
-    _add_service_args(pdemo_trace)
-    _add_chat_args(pdemo_trace)
-    pdemo_trace.add_argument(
-        "--jsonl",
-        required=True,
-        help="output JSONL path; one trace summary object per question",
-    )
-
     if argv and argv[0] == "demo" and any(
-        option.startswith("-v") and option not in {"-v", "--verbose"}
+        option.startswith("-v") and option not in {"-v", "-vv", "--verbose"}
         for option in argv[1:]
     ):
-        pdemo.error("-vv/-vvv are no longer supported; use -v or oda demo --web")
+        pdemo.error("-vv is supported; -vvv and higher are not")
     args = parser.parse_args(argv)
+    if getattr(args, "command", None) == "demo" and getattr(args, "verbose", 0) > 2:
+        pdemo.error("-vv is supported; -vvv and higher are not")
 
     # stash the parsers so the run handlers can call parser.error on bad args
-    global _SERVE_PARSER, _MCP_PARSER, _INSPECT_DB_PARSER, _DRIFT_PARSER, _APPROVALS_PARSER, _INDEX_PARSER
-    global _SNAPSHOTS_PARSER, _EVAL_PARSER, _DEMO_PARSER, _DEMO_TRACE_PARSER
+    global _SERVE_PARSER, _MCP_PARSER, _DRIFT_PARSER, _APPROVALS_PARSER, _INDEX_PARSER
+    global _SNAPSHOTS_PARSER, _EVAL_PARSER, _DEMO_PARSER
     _SERVE_PARSER = ps
     _MCP_PARSER = pm
-    _INSPECT_DB_PARSER = pidb
     _DRIFT_PARSER = pd
     _APPROVALS_PARSER = pa
     _INDEX_PARSER = pi
     _SNAPSHOTS_PARSER = psn
     _EVAL_PARSER = pe
     _DEMO_PARSER = pdemo
-    _DEMO_TRACE_PARSER = pdemo_trace
 
     if args.command == "validate":
         return _run_validate(args.path, args.json, strict=args.strict)
@@ -1141,8 +1006,6 @@ Run `oda <command> --help` for command-specific options.""",
             return _run_serve(args)
         if args.command == "mcp":
             return _run_mcp(args)
-        if args.command == "inspect-db":
-            return _run_inspect_db(args)
         if args.command == "drift-check":
             return _run_drift_check(args)
         if args.command == "approvals":
@@ -1154,8 +1017,6 @@ Run `oda <command> --help` for command-specific options.""",
         if args.command == "eval-recall":
             return _run_eval_recall(args)
         if args.command == "demo":
-            if getattr(args, "demo_command", None) == "trace":
-                return _run_demo_trace(args)
             if args.demo_mode == "cli":
                 return _run_demo(args)
             return _run_web(args)
@@ -1167,11 +1028,9 @@ Run `oda <command> --help` for command-specific options.""",
 
 _SERVE_PARSER: Optional[argparse.ArgumentParser] = None
 _MCP_PARSER: Optional[argparse.ArgumentParser] = None
-_INSPECT_DB_PARSER: Optional[argparse.ArgumentParser] = None
 _DRIFT_PARSER: Optional[argparse.ArgumentParser] = None
 _APPROVALS_PARSER: Optional[argparse.ArgumentParser] = None
 _INDEX_PARSER: Optional[argparse.ArgumentParser] = None
 _SNAPSHOTS_PARSER: Optional[argparse.ArgumentParser] = None
 _EVAL_PARSER: Optional[argparse.ArgumentParser] = None
 _DEMO_PARSER: Optional[argparse.ArgumentParser] = None
-_DEMO_TRACE_PARSER: Optional[argparse.ArgumentParser] = None

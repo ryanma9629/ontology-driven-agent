@@ -185,11 +185,11 @@ def test_invoke_write_allowed_when_enabled(engine) -> None:
         load_tbox("examples/chinook/tbox.yaml"), engine, allow_write_actions=True
     )
     with engine.begin() as conn:
-        conn.execute(sa.text("UPDATE playlist SET name = 'Music' WHERE playlist_id = 1"))
+        conn.execute(sa.text("UPDATE chinook.playlist SET name = 'Music' WHERE playlist_id = 1"))
     result = service.invoke_action("Playlist", "rename", key=1, args={"name": "Chill"})
     assert result["rowcount"] == 1
     with engine.connect() as conn:
-        name = conn.execute(sa.text("SELECT name FROM playlist WHERE playlist_id = 1")).scalar_one()
+        name = conn.execute(sa.text("SELECT name FROM chinook.playlist WHERE playlist_id = 1")).scalar_one()
     assert name == "Chill"
 
 

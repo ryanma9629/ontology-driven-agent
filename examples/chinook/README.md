@@ -5,12 +5,17 @@ database:
 
 - `tbox.yaml` — the ontology T-Box mapped to Chinook's PostgreSQL schema.
 - `recall_golden.yaml` — golden queries for `oda eval-recall`.
+- `demo_questions_objective.yaml` — queryable objective questions for tool-failure trace collection.
+- `demo_questions_analysis.yaml` — judgment-oriented analysis questions.
+- `demo_questions_boundary.yaml` — questions outside Chinook's data boundary.
+- `eval-demo.sh` / `eval_demo.py` — Chinook-only demo trace runner.
 - `mcp-client.example.json` — optional configuration for mounting Oda into an external MCP client.
 - `bootstrap.sh` — reproducible local setup for the Chinook PostgreSQL database.
 
 The Chinook SQL dump is intentionally not committed to this repository. The
 bootstrap script downloads the pinned upstream release, verifies its SHA256
-checksum, loads it into PostgreSQL, and enables the `vector` extension.
+checksum, loads it into PostgreSQL, moves the Chinook business tables into the
+`chinook` schema, and enables the `vector` extension.
 
 ## One-command setup
 
@@ -28,6 +33,7 @@ image:     pgvector/pgvector:pg18
 host:      127.0.0.1
 port:      55433
 database:  chinook
+schema:    chinook
 user:      postgres
 password:  oda
 ```
@@ -37,6 +43,11 @@ After the script finishes, the A-Box DSN is:
 ```text
 postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook
 ```
+
+The DSN points at database `chinook`; the mapped business tables live under
+schema `chinook`, for example `chinook.album`, `chinook.track`, and
+`chinook.invoice_line`. The `public` schema is not used for Chinook business
+tables.
 
 ## Run the demo
 
@@ -67,6 +78,8 @@ uv run oda demo --cli \
   -v
 ```
 
+Use `-vv` for CLI trace summaries plus formatted JSON event details.
+
 Both demo modes require chat and embedding configuration through
 `oda.config.yaml`, `.env`, or `ODA_*` environment variables. Chat settings are
 only for this reference demo agent; MCP/REST service mode gets the LLM from the
@@ -84,17 +97,22 @@ uv run oda tbox-lint examples/chinook/tbox.yaml
 
 ## Collect demo tool-failure traces
 
-Use `oda demo trace` to batch-run objective demo questions and write one JSON
-record per question. This is for tracking tool-call failures, retry recovery,
-and fatal failures during agent execution. It does not judge whether the final
-natural-language answer is correct.
+Use the Chinook example script to batch-run objective demo questions and write
+one JSON record per question. This is for tracking tool-call failures, retry
+recovery, and fatal failures during agent execution. It does not judge whether
+the final natural-language answer is correct.
 
 ```bash
-uv run oda demo trace examples/chinook/demo_questions.yaml \
+bash examples/chinook/eval-demo.sh \
+  --suite objective \
   --tbox examples/chinook/tbox.yaml \
   --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook" \
   --jsonl runs/chinook-demo-trace.jsonl
 ```
+
+Available suites are `objective` (default), `analysis`, and `boundary`. Use
+`--questions <path>` only when you want to run a custom YAML file instead of a
+built-in suite.
 
 Each JSONL row includes the question id, final answer text, total tool calls,
 failed tool calls, recovered/fatal counts, and structured failure details
@@ -127,7 +145,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks the T-Box/A-Box/pgvector
-readiness, lists the 13 MCP tools, and runs one `recall_ontology` call.
+readiness, lists the 12 MCP tools, and runs one `recall_ontology` call.
 
 Copy the generated JSON into Claude Desktop, Cursor, pi, or another
 MCP-capable client's configuration file. You can also start from

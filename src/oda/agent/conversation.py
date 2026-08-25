@@ -8,28 +8,11 @@ from typing import Callable, Optional
 from ..application.service import OdaService
 from ..runtime.config import DEFAULT_CONFIG, AgentConfig
 from .chat import ChatClient
-from .objectives import subgoal_guidance
 from .prompts import SYSTEM_PROMPT
 from .tool_runner import _complete_turn
 
 
-def _last_query_items(messages: list[dict]) -> list[dict]:
-    """The items of the most recent successful query_ontology result."""
-    for message in reversed(messages):
-        if message.get("role") != "tool":
-            continue
-        try:
-            payload = json.loads(message["content"])
-        except (json.JSONDecodeError, TypeError, ValueError):
-            continue
-        data = payload.get("data") if payload.get("ok") else None
-        items = (data or {}).get("items")
-        if isinstance(items, list):
-            return items
-    return []
-
-
-def _last_grounding(messages: list[dict], checks: list[dict]) -> dict:
+def _last_grounding(messages: list[dict]) -> dict:
     """A user-facing summary of how the answer was produced."""
     grounding: dict = {
         "concepts": [],
@@ -57,13 +40,6 @@ def _last_grounding(messages: list[dict], checks: list[dict]) -> dict:
             grounding["refs"] = sum(
                 1 for it in items if isinstance(it, dict) and "ref" in it
             )
-    if checks:
-        grounding["checks"] = {
-            status: sum(1 for c in checks if c.get("status") == status)
-            for status in ("verified", "contradicted", "unverifiable")
-        }
-    else:
-        grounding["checks"] = None
     return grounding
 
 
@@ -94,7 +70,6 @@ class DemoAgent:
         self._trace = trace
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
-        self.last_checks: list[dict] = []
         self.last_grounding: dict = {}
 
     def run(self, question: str) -> str:
@@ -102,9 +77,6 @@ class DemoAgent:
             {"role": "system", "content": self._system_prompt},
             {"role": "user", "content": question},
         ]
-        guidance = subgoal_guidance(question)
-        if guidance is not None:
-            messages.append({"role": "system", "content": guidance})
         outcome: dict = {}
         attempts: list[dict] = []
         answer = _complete_turn(
@@ -119,16 +91,8 @@ class DemoAgent:
         )
         self.last_outcome = outcome.get("kind", "unknown")
         self.last_attempts = attempts
-        self.last_checks = self._self_check(answer, messages)
-        self.last_grounding = _last_grounding(messages, self.last_checks)
+        self.last_grounding = _last_grounding(messages)
         return answer
-
-    @staticmethod
-    def _self_check(answer: str, messages: list[dict]) -> list[dict]:
-        from .self_check import check_answer
-
-        items = _last_query_items(messages)
-        return check_answer(answer, items) if items else []
 
 
 class Conversation:
@@ -155,17 +119,11 @@ class Conversation:
         self._trace = trace
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
-        self.last_checks: list[dict] = []
         self.last_grounding: dict = {}
         self._clarify_count: int = 0
 
     def ask(self, question: str) -> str:
         self._messages.append({"role": "user", "content": question})
-        guidance_index: int | None = None
-        guidance = subgoal_guidance(question)
-        if guidance is not None:
-            guidance_index = len(self._messages)
-            self._messages.append({"role": "system", "content": guidance})
         outcome: dict = {}
         attempts: list[dict] = []
         answer = _complete_turn(
@@ -188,10 +146,7 @@ class Conversation:
             )
         else:
             self._messages.append({"role": "assistant", "content": answer})
-        if guidance_index is not None:
-            del self._messages[guidance_index]
         self.last_outcome = kind
         self.last_attempts = attempts
-        self.last_checks = DemoAgent._self_check(answer, self._messages)
-        self.last_grounding = _last_grounding(self._messages, self.last_checks)
+        self.last_grounding = _last_grounding(self._messages)
         return answer

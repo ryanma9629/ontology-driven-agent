@@ -44,14 +44,14 @@ def _audit_rows(engine, concept, action) -> list[str]:
 def test_write_action_is_audited_and_executes(engine) -> None:
     service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, allow_write_actions=True)
     with engine.begin() as conn:
-        conn.execute(sa.text("UPDATE track SET unit_price = 0.99 WHERE track_id = 1"))
+        conn.execute(sa.text("UPDATE chinook.track SET unit_price = 0.99 WHERE track_id = 1"))
     service.invoke_action("Track", "set_unit_price", key=1, args={"unit_price": 1.29})
     assert _audit_rows(engine, "Track", "set_unit_price")[-1] == "ok"
     with engine.connect() as conn:
-        price = conn.execute(sa.text("SELECT unit_price FROM track WHERE track_id = 1")).scalar_one()
+        price = conn.execute(sa.text("SELECT unit_price FROM chinook.track WHERE track_id = 1")).scalar_one()
     assert float(price) == 1.29
     with engine.begin() as conn:
-        conn.execute(sa.text("UPDATE track SET unit_price = 0.99 WHERE track_id = 1"))
+        conn.execute(sa.text("UPDATE chinook.track SET unit_price = 0.99 WHERE track_id = 1"))
 
 
 def test_read_action_is_audited(engine) -> None:
@@ -67,7 +67,7 @@ def test_failed_write_action_is_audited_as_error(tmp_path, engine) -> None:
         "object_types:\n"
         "  X:\n"
         "    description: x\n"
-        "    source: track\n"
+        "    source: chinook.track\n"
         "    key: track_id\n"
         "    actions:\n"
         "      boop:\n"
@@ -104,10 +104,10 @@ def test_approve_then_execute(engine) -> None:
     )
     assert "rowcount" in result
     with engine.connect() as conn:
-        price = conn.execute(sa.text("SELECT unit_price FROM track WHERE track_id = 1")).scalar_one()
+        price = conn.execute(sa.text("SELECT unit_price FROM chinook.track WHERE track_id = 1")).scalar_one()
     assert float(price) == 2.5
     with engine.begin() as conn:
-        conn.execute(sa.text("UPDATE track SET unit_price = 0.99 WHERE track_id = 1"))
+        conn.execute(sa.text("UPDATE chinook.track SET unit_price = 0.99 WHERE track_id = 1"))
 
 
 def test_denied_approval_does_not_execute(engine) -> None:
@@ -129,7 +129,7 @@ def test_non_idempotent_action_deduped_by_key(engine) -> None:
     service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, allow_write_actions=True)
     key = f"test-{uuid.uuid4()}"
     with engine.begin() as conn:
-        conn.execute(sa.text("UPDATE track SET unit_price = 1.00 WHERE track_id = 2"))
+        conn.execute(sa.text("UPDATE chinook.track SET unit_price = 1.00 WHERE track_id = 2"))
     try:
         first = service.invoke_action(
             "Track", "bump_price", key=2, args={"delta": 0.25}, idempotency_key=key
@@ -140,12 +140,12 @@ def test_non_idempotent_action_deduped_by_key(engine) -> None:
         assert first == second  # replayed, not re-executed
         with engine.connect() as conn:
             price = conn.execute(
-                sa.text("SELECT unit_price FROM track WHERE track_id = 2")
+                sa.text("SELECT unit_price FROM chinook.track WHERE track_id = 2")
             ).scalar_one()
         assert float(price) == 1.25  # applied exactly once
     finally:
         with engine.begin() as conn:
-            conn.execute(sa.text("UPDATE track SET unit_price = 1.00 WHERE track_id = 2"))
+            conn.execute(sa.text("UPDATE chinook.track SET unit_price = 1.00 WHERE track_id = 2"))
             conn.execute(
                 sa.text("DELETE FROM oda.action_idempotency WHERE idempotency_key = :k"),
                 {"k": key},
@@ -159,7 +159,7 @@ def test_sql_update_dry_run_does_not_change_data(engine) -> None:
     service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
     with engine.connect() as conn:
         before = conn.execute(
-            sa.text("SELECT unit_price FROM track WHERE track_id = 1")
+            sa.text("SELECT unit_price FROM chinook.track WHERE track_id = 1")
         ).scalar_one()
     result = service.invoke_action(
         "Track", "set_unit_price", key=1, args={"unit_price": 1.29}, dry_run=True
@@ -169,7 +169,7 @@ def test_sql_update_dry_run_does_not_change_data(engine) -> None:
     assert result["would_change"] is True
     with engine.connect() as conn:
         after = conn.execute(
-            sa.text("SELECT unit_price FROM track WHERE track_id = 1")
+            sa.text("SELECT unit_price FROM chinook.track WHERE track_id = 1")
         ).scalar_one()
     assert before == after  # rolled back
 
@@ -180,10 +180,10 @@ def test_sql_insert_dry_run_rolls_back(engine) -> None:
         track_id = conn.execute(
             sa.text(
                 """
-                SELECT track_id FROM track
+                SELECT t.track_id FROM chinook.track t
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM playlist_track
-                    WHERE playlist_id = 1 AND playlist_track.track_id = track.track_id
+                    SELECT 1 FROM chinook.playlist_track pt
+                    WHERE pt.playlist_id = 1 AND pt.track_id = t.track_id
                 )
                 ORDER BY track_id
                 LIMIT 1
@@ -191,7 +191,7 @@ def test_sql_insert_dry_run_rolls_back(engine) -> None:
             )
         ).scalar_one()
         before = conn.execute(
-            sa.text("SELECT count(*) FROM playlist_track WHERE playlist_id = 1")
+            sa.text("SELECT count(*) FROM chinook.playlist_track WHERE playlist_id = 1")
         ).scalar_one()
     result = service.invoke_action(
         "Playlist", "add_track", key=1, args={"track_id": track_id}, dry_run=True
@@ -200,7 +200,7 @@ def test_sql_insert_dry_run_rolls_back(engine) -> None:
     assert result["rowcount"] == 1
     with engine.connect() as conn:
         after = conn.execute(
-            sa.text("SELECT count(*) FROM playlist_track WHERE playlist_id = 1")
+            sa.text("SELECT count(*) FROM chinook.playlist_track WHERE playlist_id = 1")
         ).scalar_one()
     assert before == after
 

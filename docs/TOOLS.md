@@ -344,7 +344,7 @@ Return a small set of real instances for one object type.
 
 Compile an analytical intent into validated candidate query DSLs.
 
-**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; common top-N, count-by-dimension, and empty-relationship patterns can be inferred from intent. Use expand, column_stats, or sample for field details.
+**When to use:** Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.
 
 **Available through:** REST `/tools/plan_query`, MCP, Demo Agent.
 
@@ -355,7 +355,7 @@ Compile an analytical intent into validated candidate query DSLs.
 | `intent` | `string` | yes |  |
 | `hints` | `object` | no |  |
 
-**Successful result:** Candidate DSL queries, grounding context, and notes about unresolved ambiguity.
+**Successful result:** Candidate DSL queries, workflow steps, or structured cannot_plan details with candidate paths for unresolved ambiguity.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `db_error`.
 
@@ -363,7 +363,7 @@ Compile an analytical intent into validated candidate query DSLs.
 
 ### Ask the planner for top-N-per-group DSL
 
-Use plan_query when you want Oda to validate or infer the final query DSL before execution.
+Use plan_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution.
 
 ```json
 {

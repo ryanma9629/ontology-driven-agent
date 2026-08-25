@@ -92,6 +92,8 @@ def test_demo_tool_descriptions_include_dsl_examples_for_the_model() -> None:
     for snippet in ("date_bucket", "$exists", "$empty", "having", "median"):
         assert snippet in query_description
     assert "top_n" in plan_description
+    assert "candidate dotted paths" in plan_description
+    assert "inferred from intent" not in plan_description
 
 
 def test_demo_tool_specs_are_derived_from_every_demo_contract() -> None:

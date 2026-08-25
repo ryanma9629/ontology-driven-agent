@@ -35,11 +35,10 @@ def test_plan_query_grounds_explicit_hints(service) -> None:
     assert items
 
 
-def test_plan_query_finds_path_between_two_concepts(service) -> None:
+def test_plan_query_requires_structured_query_hints_for_two_concepts(service) -> None:
     result = service.plan_query("customer genre", {"concepts": ["Customer", "Genre"]})
-    assert "candidates" in result
-    rationale = result["candidates"][0]["rationale"]
-    assert "Customer" in rationale and "Genre" in rationale
+    assert result["cannot_plan"]["code"] == "insufficient_hints"
+    assert "group_by" in result["cannot_plan"]["suggestion"]
 
 
 def test_plan_query_defaults_to_count(service) -> None:
@@ -47,44 +46,62 @@ def test_plan_query_defaults_to_count(service) -> None:
     assert result["candidates"][0]["dsl"]["aggregate"][0]["function"] == "count"
 
 
-def test_plan_query_templates_top_n_aggregate(service) -> None:
+def test_plan_query_does_not_infer_sales_templates_from_keywords(service) -> None:
     result = service.plan_query(
         "Which music genre sold the most units?",
         {"concepts": ["InvoiceLine"]},
     )
 
+    assert result["cannot_plan"]["code"] == "insufficient_hints"
+
+
+def test_plan_query_compiles_explicit_multi_hop_aggregate(service) -> None:
+    result = service.plan_query(
+        "Which music genre sold the most units?",
+        {
+            "concepts": ["InvoiceLine"],
+            "group_by": ["track.genre.name"],
+            "aggregate": [{"function": "sum", "property": "quantity", "alias": "units"}],
+            "order_by": [{"property": "units", "direction": "desc"}],
+            "limit": 1,
+        },
+    )
+
     dsl = result["candidates"][0]["dsl"]
     assert dsl["select"] == "InvoiceLine"
     assert dsl["group_by"] == ["track.genre.name"]
-    assert dsl["aggregate"] == [{"function": "sum", "property": "quantity", "alias": "sold"}]
-    assert dsl["order_by"] == [{"property": "sold", "direction": "desc"}]
+    assert dsl["aggregate"] == [{"function": "sum", "property": "quantity", "alias": "units"}]
+    assert dsl["order_by"] == [{"property": "units", "direction": "desc"}]
     assert service.query(dsl)["items"]
 
 
-def test_plan_query_templates_count_by_dimension(service) -> None:
+def test_plan_query_does_not_infer_count_by_dimension_from_keywords(service) -> None:
     result = service.plan_query(
         "How many customers are in each country?",
         {"concepts": ["Customer"]},
     )
 
-    dsl = result["candidates"][0]["dsl"]
-    assert dsl["select"] == "Customer"
-    assert dsl["group_by"] == ["country"]
-    assert dsl["aggregate"] == [{"function": "count", "alias": "count"}]
-    assert dsl["order_by"] == [{"property": "count", "direction": "desc"}]
-    assert service.query(dsl)["items"]
+    assert result["cannot_plan"]["code"] == "insufficient_hints"
 
 
-def test_plan_query_templates_anti_join(service) -> None:
+def test_plan_query_does_not_infer_empty_relationship_from_keywords(service) -> None:
     result = service.plan_query(
         "Which tracks were never purchased?",
         {"concepts": ["Track"]},
     )
 
+    assert result["cannot_plan"]["code"] == "insufficient_hints"
+
+
+def test_plan_query_compiles_explicit_empty_relationship_filter(service) -> None:
+    result = service.plan_query(
+        "Which tracks have no invoice lines?",
+        {"concepts": ["Track"], "filter": {"invoice_lines": {"$empty": True}}, "limit": 20},
+    )
+
     dsl = result["candidates"][0]["dsl"]
     assert dsl["select"] == "Track"
     assert dsl["where"] == {"invoice_lines": {"$empty": True}}
-    assert "aggregate" not in dsl
     service.query(dsl)
 
 
@@ -116,7 +133,27 @@ def test_plan_query_accepts_date_bucket_group_by_hint(service) -> None:
 
 def test_plan_query_recalls_concepts_from_intent(service) -> None:
     result = service.plan_query("customer invoice spend")
-    assert "candidates" in result
+    assert result["cannot_plan"]["code"] == "insufficient_hints"
+
+
+def test_plan_query_returns_candidates_for_short_unresolved_property(service) -> None:
+    result = service.plan_query(
+        "sales by country",
+        {
+            "concepts": ["InvoiceLine"],
+            "group_by": ["country"],
+            "aggregate": [{"function": "sum", "property": "quantity", "alias": "units"}],
+        },
+    )
+
+    problem = result["cannot_plan"]
+    assert problem["code"] == "ambiguous_path"
+    assert problem["field"] == "country"
+    assert problem["concept"] == "InvoiceLine"
+    paths = [candidate["path"] for candidate in problem["candidates"]]
+    assert "invoice.customer.country" in paths
+    assert "invoice.billing_country" in paths
+    assert all(candidate["path"] != "country" for candidate in problem["candidates"])
 
 
 def test_plan_query_unknown_concept(service) -> None:

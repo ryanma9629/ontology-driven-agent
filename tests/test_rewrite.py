@@ -37,6 +37,7 @@ TBOX_RAW = {
                 "amount": {"type": "decimal", "source": "total", "description": "Order amount."},
                 "status": {"type": "enum", "values": ["pending", "paid", "shipped", "cancelled"], "description": "Order status."},
                 "created_at": {"type": "datetime", "description": "Creation time."},
+                "is_large": {"type": "boolean", "source": "total > 100", "description": "Whether the order is large."},
             },
             "links": {
                 "customer": {
@@ -239,7 +240,7 @@ def test_select_default_projection(tbox) -> None:
     s = sql(cq)
     assert "FROM orders" in s
     assert "orders.id" in s and "orders.total" in s and "orders.status" in s
-    assert [c.path for c in cq.output_columns] == ["id", "amount", "status", "created_at"]
+    assert [c.path for c in cq.output_columns] == ["id", "amount", "status", "created_at", "is_large"]
     assert cq.truncated is False
     assert cq.effective_limit == 100
 
@@ -253,6 +254,13 @@ def test_default_key_is_id(tbox) -> None:
 def test_where_equality(tbox) -> None:
     cq = build_query(tbox, Query(select="Order", where={"status": "paid"}))
     assert "orders.status =" in sql(cq)
+
+
+def test_where_boolean_expression_property_is_parenthesized(tbox) -> None:
+    cq = build_query(tbox, Query(select="Order", where={"is_large": True}))
+    text = sql(cq)
+    assert "(orders.total > 100) = true" in text
+    assert "orders.total > 100 = true" not in text
 
 
 def test_where_on_key_column(tbox) -> None:
@@ -345,6 +353,135 @@ def test_condition_link_substitutes_aliases(tbox) -> None:
     assert "JOIN orgs ON orders.org_id = orgs.id" in sql(cq)
 
 
+def test_schema_qualified_sources_compile_as_schema_tables() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "domains": {"marketing": "Marketing strategy execution and evaluation."},
+            "object_types": {
+                "MarketingStrategy": {
+                    "description": "A marketing strategy.",
+                    "domain": "marketing",
+                    "source": "icbc_marketing.strategies",
+                    "key": {"parts": ["strategy_id"]},
+                    "title": "strategy_name",
+                    "properties": {
+                        "strategy_id": {"type": "string", "description": "Stable strategy identity."},
+                        "strategy_name": {"type": "string", "description": "Strategy display name."},
+                        "channel_id": {"type": "string", "description": "Channel identity."},
+                        "scene_id": {"type": "string", "description": "Scene identity."},
+                    },
+                    "links": {
+                        "channel_scene": {
+                            "target": "ChannelScene",
+                            "cardinality": "N:1",
+                            "description": "The channel scene used by this strategy.",
+                            "source": {
+                                "pairs": [
+                                    {"source_property": "channel_id", "target_property": "channel_id"},
+                                    {"source_property": "scene_id", "target_property": "scene_id"},
+                                ]
+                            },
+                        }
+                    },
+                },
+                "ChannelScene": {
+                    "description": "A channel scene.",
+                    "domain": "marketing",
+                    "source": "icbc_marketing.channels",
+                    "key": {"parts": ["channel_id", "scene_id"]},
+                    "title": "scene_name",
+                    "properties": {
+                        "channel_id": {"type": "string", "description": "Channel identity."},
+                        "scene_id": {"type": "string", "description": "Scene identity."},
+                        "scene_name": {"type": "string", "description": "Scene display name."},
+                    },
+                },
+            },
+        }
+    )
+
+    cq = build_query(
+        tbox,
+        Query(select="MarketingStrategy", where={"channel_scene.scene_name": "Welcome"}),
+    )
+
+    text = sql(cq)
+    assert 'FROM icbc_marketing.strategies' in text
+    assert 'JOIN icbc_marketing.channels' in text
+    assert '"icbc_marketing.strategies"' not in text
+    assert '"icbc_marketing.channels"' not in text
+    assert "strategies.channel_id = channels.channel_id" in text
+    assert "strategies.scene_id = channels.scene_id" in text
+
+
+def test_expression_property_qualifies_column_with_same_property_name_in_join() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "domains": {"marketing": "Marketing strategy and audience setup."},
+            "object_types": {
+                "MarketingStrategy": {
+                    "description": "A marketing strategy.",
+                    "domain": "marketing",
+                    "source": "icbc_marketing.strategies",
+                    "key": {"parts": ["strategy_id"]},
+                    "title": "strategy_id",
+                    "properties": {
+                        "strategy_id": {"type": "string", "description": "Strategy identity."},
+                        "control_group_id": {"type": "string", "description": "Control group identity."},
+                        "treatment_group_ids": {
+                            "type": "string",
+                            "source": "array_to_string(treatment_group_ids, ',')",
+                            "description": "Treatment group identifiers.",
+                        },
+                    },
+                    "links": {
+                        "customer_segment": {
+                            "target": "CustomerSegment",
+                            "cardinality": "N:1",
+                            "description": "Audience segment used by this strategy.",
+                            "source": {
+                                "condition": "({self}.treatment_group_ids && {target}.treatment_group_ids OR {self}.control_group_id = {target}.control_group_id)"
+                            },
+                        }
+                    },
+                },
+                "CustomerSegment": {
+                    "description": "A customer audience segment.",
+                    "domain": "marketing",
+                    "source": "icbc_marketing.customer_segments",
+                    "key": {"parts": ["segment_id"]},
+                    "title": "segment_id",
+                    "properties": {
+                        "segment_id": {"type": "string", "description": "Segment identity."},
+                        "control_group_id": {"type": "string", "description": "Control group identity."},
+                        "treatment_group_ids": {
+                            "type": "string",
+                            "source": "array_to_string(treatment_group_ids, ',')",
+                            "description": "Treatment group identifiers.",
+                        },
+                    },
+                },
+            },
+        }
+    )
+
+    cq = build_query(
+        tbox,
+        Query(
+            select="MarketingStrategy",
+            where={"strategy_id": "88881750398643889"},
+            traverse=[{"link": "customer_segment"}],
+        ),
+    )
+
+    text = sql(cq)
+    assert "array_to_string(strategies.treatment_group_ids, ',')" in text
+    assert "array_to_string(customer_segments.treatment_group_ids, ',')" in text
+    assert "array_to_string(treatment_group_ids, ',')" not in text
+
+
 def test_project_subset(tbox) -> None:
     cq = build_query(tbox, Query(select="Order", project=["amount"]))
     assert "orders.total" in sql(cq)
@@ -365,7 +502,7 @@ def test_traverse_projects_linked_properties(tbox) -> None:
 
 def test_traverse_default_project(tbox) -> None:
     cq = build_query(tbox, Query(select="Order", traverse=[{"link": "customer"}]))
-    assert [c.path for c in cq.output_columns][4:] == [
+    assert [c.path for c in cq.output_columns][5:] == [
         "customer.id",
         "customer.name",
         "customer.tier",

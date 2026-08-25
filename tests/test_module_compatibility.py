@@ -69,13 +69,11 @@ def test_canonical_abox_context_modules_are_importable() -> None:
 
 
 def test_canonical_support_modules_are_importable() -> None:
-    from oda.agent.self_check import check_answer
     from oda.application.feedback_store import report
     from oda.context.recall.eval import evaluate
     from oda.context.recall.snapshots import register
     from oda.tbox.drift import check_mapping
 
-    assert check_answer.__module__ == "oda.agent.self_check"
     assert report.__module__ == "oda.application.feedback_store"
     assert evaluate.__module__ == "oda.context.recall.eval"
     assert register.__module__ == "oda.context.recall.snapshots"
@@ -111,5 +109,8 @@ def test_legacy_facade_modules_are_removed() -> None:
         "oda.self_check",
         "oda.snapshots",
         "oda.context.verify",
+        "oda.agent.self_check",
+        "oda.agent.objectives",
+        "oda.agent.demo_trace",
     ):
         assert _missing(module), f"{module} should not remain as a legacy facade"

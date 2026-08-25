@@ -61,7 +61,7 @@ def test_tenants_have_isolated_services(tmp_path, engine) -> None:
         "object_types:\n"
         "  Gadget:\n"
         "    description: a thing\n"
-        "    source: track\n"
+            "    source: chinook.track\n"
         "    key: track_id\n"
         "    properties:\n"
         "      name: { type: string, description: gadget name }\n",
@@ -136,7 +136,7 @@ def test_http_auth_secret_comes_from_tenant(tmp_path, engine) -> None:
         "object_types:\n"
         "  X:\n"
         "    description: x\n"
-        "    source: track\n"
+        "    source: chinook.track\n"
         "    key: track_id\n"
         "    actions:\n"
         "      ping:\n"

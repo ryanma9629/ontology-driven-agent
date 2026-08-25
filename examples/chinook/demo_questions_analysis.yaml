@@ -1,0 +1,61 @@
+questions:
+  - id: sales_trend_health
+    question: "Based on the sales trend, is the digital music store growing or declining?"
+  - id: priority_marketing_countries
+    question: "Which countries should receive priority marketing investment?"
+  - id: valuable_customer_segments
+    question: "Which customers are the most valuable, and how should they be segmented?"
+  - id: core_and_long_tail_genres
+    question: "Which genres are core categories, and which are long-tail categories?"
+  - id: revenue_growth_priorities
+    question: "To increase revenue, which artists or albums should the store prioritize?"
+  - id: sales_concentration_risk
+    question: "Is sales performance overly dependent on a small number of customers or countries?"
+  - id: churn_risk_customers
+    question: "Which customers may be at risk of churn?"
+  - id: high_aov_countries
+    question: "Which countries have higher average order values and may indicate stronger purchasing power?"
+  - id: support_rep_portfolio_performance
+    question: "Which employees appear to manage higher-performing customer portfolios?"
+  - id: genre_expansion_recommendation
+    question: "Based on the data, should the store expand certain music genres?"
+  - id: albums_many_tracks_weak_sales
+    question: "Which albums have many tracks but weak sales performance?"
+  - id: artists_to_feature
+    question: "Which artists may be worth featuring more prominently?"
+  - id: popular_recommendation_tracks
+    question: "Which tracks are good candidates for a \"popular recommendations\" section?"
+  - id: promotional_playlist_tracks
+    question: "Which tracks are good candidates for a promotional playlist?"
+  - id: duration_sales_effect
+    question: "Does track duration appear to affect sales?"
+  - id: price_volume_effect
+    question: "Does unit price appear to affect purchase volume?"
+  - id: media_type_sales_performance
+    question: "How do different media types perform in sales?"
+  - id: playlist_sales_effect
+    question: "Do tracks included in playlists sell better than tracks not included in playlists?"
+  - id: exposure_conversion_gap
+    question: "Is there any evidence of high-exposure but low-conversion content?"
+  - id: recommendation_homepage_content
+    question: "If you were designing a recommendation homepage, what content would you feature?"
+  - id: main_customer_segment
+    question: "What is the main customer segment buying music from the store?"
+  - id: high_value_customer_commonalities
+    question: "What do high-value customers have in common?"
+  - id: country_music_preferences
+    question: "Do customers in different countries show different music preferences?"
+  - id: geographic_music_preferences
+    question: "Is there evidence of geographic music preferences?"
+  - id: corporate_vs_individual_customers
+    question: "How do corporate customers and individual customers differ in purchasing behavior?"
+  - id: membership_marketing_targets
+    question: "Which customers may be suitable for membership marketing?"
+  - id: rock_recommendation_targets
+    question: "Which customers may be good targets for rock recommendations?"
+  - id: jazz_recommendation_targets
+    question: "Which customers may be good targets for jazz recommendations?"
+  - id: repeat_purchase_behavior
+    question: "Does the purchase history show repeat-purchase behavior?"
+  - id: customer_structure_health
+    question: "Is the current customer structure healthy?"

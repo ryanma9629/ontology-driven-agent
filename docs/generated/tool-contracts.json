@@ -856,7 +856,7 @@
     {
       "name": "plan_query",
       "summary": "Compile an analytical intent into validated candidate query DSLs.",
-      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query; review candidates before execution. Hints support concepts, path, group_by, aggregate, filter, top_n, order_by, limit, and workflow; common top-N, count-by-dimension, and empty-relationship patterns can be inferred from intent. Use expand, column_stats, or sample for field details.",
+      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.",
       "input_schema": {
         "properties": {
           "intent": {
@@ -875,7 +875,7 @@
         "title": "PlanQueryRequest",
         "type": "object"
       },
-      "output_description": "Candidate DSL queries, grounding context, and notes about unresolved ambiguity.",
+      "output_description": "Candidate DSL queries, workflow steps, or structured cannot_plan details with candidate paths for unresolved ambiguity.",
       "error_codes": [
         "validation_error",
         "unknown_concept",
@@ -916,7 +916,7 @@
               }
             }
           },
-          "notes": "Use plan_query when you want Oda to validate or infer the final query DSL before execution."
+          "notes": "Use plan_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution."
         }
       ],
       "transports": {

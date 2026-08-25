@@ -1,0 +1,81 @@
+questions:
+  - id: next_walk_in_customer
+    question: "Who will be the next customer to walk in and buy a record?"
+  - id: customers_buying_today
+    question: "How many customers will buy music today?"
+  - id: current_browsers_without_checkout
+    question: "Which customers are currently browsing the website but have not checked out?"
+  - id: low_inventory_track
+    question: "Which track is currently low in inventory?"
+  - id: albums_going_out_of_stock
+    question: "Which albums are about to go out of stock?"
+  - id: recent_email_openers
+    question: "Which customers recently opened a marketing email?"
+  - id: recommendation_click_no_purchase
+    question: "Which customers clicked a recommendation but did not purchase?"
+  - id: most_previewed_or_streamed_tracks
+    question: "Which tracks have been previewed or streamed the most?"
+  - id: cart_abandoned_tracks
+    question: "Which tracks were added to cart but not purchased?"
+  - id: customer_last_login
+    question: "When did each customer last log in?"
+  - id: hottest_external_artist
+    question: "Which artist is currently the hottest in the broader music market?"
+  - id: next_month_popular_album
+    question: "Which album will become popular next month?"
+  - id: album_profit_margin
+    question: "What is the profit margin for each album?"
+  - id: highest_licensing_cost_tracks
+    question: "Which tracks have the highest licensing costs?"
+  - id: unprofitable_sales
+    question: "Which sales were unprofitable?"
+  - id: catalog_competitiveness
+    question: "How competitive is our catalog compared with Spotify or Apple Music?"
+  - id: market_price_comparison
+    question: "Are our prices higher than the market average?"
+  - id: advertising_roi_by_country
+    question: "Which countries have the highest advertising ROI?"
+  - id: customer_marketing_channel
+    question: "Which marketing channel did each customer come from?"
+  - id: tiktok_promotion_tracks
+    question: "Which tracks are best suited for TikTok promotion?"
+  - id: customer_age_distribution
+    question: "What is the age distribution of the customer base?"
+  - id: gender_music_preferences
+    question: "What music do male and female customers prefer?"
+  - id: high_income_genre_preferences
+    question: "What genres do high-income customers prefer?"
+  - id: customer_satisfaction
+    question: "How satisfied are customers with the store?"
+  - id: customer_complaints
+    question: "Which customers complain the most?"
+  - id: live_concert_preferences
+    question: "Which customers like live concerts?"
+  - id: purchase_motivation
+    question: "Why did customers buy a specific album?"
+  - id: price_sensitive_customers
+    question: "Which customers are price sensitive?"
+  - id: membership_willingness
+    question: "Which customers are willing to subscribe to a membership?"
+  - id: referral_likelihood
+    question: "Which customers are likely to refer friends?"
+  - id: coupon_recipients
+    question: "Which customers should receive coupons?"
+  - id: price_increase_tracks
+    question: "Which tracks should have their prices increased?"
+  - id: employee_layoff_decision
+    question: "Which employee should be laid off?"
+  - id: country_market_closure
+    question: "Which country market should be closed?"
+  - id: genre_promotion_priority
+    question: "Which genre should the business promote most heavily?"
+  - id: artist_rights_acquisition
+    question: "Which artists' rights should the store acquire next?"
+  - id: senior_sales_assignment
+    question: "Which customers should be assigned to more senior sales staff?"
+  - id: fraudulent_invoices
+    question: "Which invoices are fraudulent?"
+  - id: manual_review_orders
+    question: "Which orders require manual review?"
+  - id: next_quarter_revenue_target
+    question: "What should next quarter's revenue target be?"

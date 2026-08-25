@@ -28,15 +28,14 @@ business concept can expose only the fields that are meaningful to agents.
 
 ## Recommended workflow
 
-1. Inspect the source database:
-
-   ```bash
-   uv run oda inspect-db --abox <postgres-dsn> --schema public --json
-   ```
-
-2. Identify the agent use cases.
+1. Identify the agent use cases.
 
    Ask what the agent needs to understand, compare, explain, verify, or act on.
+
+2. Review the source database with your existing database tools.
+
+   Use table definitions, keys, relationships, row counts, and representative
+   values as evidence. Do not treat the physical schema as an ontology draft.
 
 3. Define business object types.
 
@@ -211,5 +210,5 @@ review prompts for a human ontology author.
 - Exposing every source column as a property.
 - Naming links after FK columns instead of relationships.
 - Missing inverse links where users naturally ask questions in both directions.
-- Treating `inspect-db` output as generated ontology.
+- Treating a database schema dump as generated ontology.
 - Adding write actions without explicit idempotency and approval expectations.

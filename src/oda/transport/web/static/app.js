@@ -325,7 +325,6 @@ function renderTableDetail(table) {
     ["schema", table.schema],
     ["kind", table.kind],
     ["rows", table.row_count],
-    ["role", table.source_role],
     ["primary key", (table.primary_key || []).join(", ")],
     ["mapped", (table.mapped_concepts || []).join(", ")],
   ]));
@@ -453,7 +452,7 @@ function renderTraceHistory() {
 }
 
 function renderAnswer(evt) {
-  const { answer, outcome, checks, grounding } = evt;
+  const { answer, outcome, grounding } = evt;
   const wrap = document.createElement("div");
 
   if (outcome === "clarify") {
@@ -473,19 +472,6 @@ function renderAnswer(evt) {
   body.className = "body";
   body.innerHTML = marked.parse(answer || "");
   wrap.appendChild(body);
-
-  // self-check line
-  if (checks && checks.length) {
-    const counts = { verified: 0, contradicted: 0, unverifiable: 0 };
-    checks.forEach((c) => counts[c.status] = (counts[c.status] || 0) + 1);
-    const line = document.createElement("div");
-    line.className = "checks";
-    line.innerHTML =
-      `<span class="ok">✓ ${counts.verified} verified</span>` +
-      (counts.contradicted ? ` · <span class="bad">✗ ${counts.contradicted} contradicted</span>` : "") +
-      (counts.unverifiable ? ` · <span class="unv">~ ${counts.unverifiable} unverifiable</span>` : "");
-    wrap.appendChild(line);
-  }
 
   // grounding block
   if (grounding && (grounding.rows != null || (grounding.concepts || []).length)) {

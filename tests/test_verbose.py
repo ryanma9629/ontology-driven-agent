@@ -44,6 +44,41 @@ def test_trace_printer_omits_redundant_llm_tool_call_event() -> None:
     assert out.getvalue() == ""
 
 
+def test_trace_printer_level_two_shows_tool_calls_and_payload_details() -> None:
+    out = io.StringIO()
+    trace = TracePrinter(stream=out, level=2)
+
+    trace(
+        "chat_request",
+        {
+            "message_count": 2,
+            "visible_message_count": 1,
+            "system_messages_omitted": 1,
+            "estimated_tokens": 120,
+            "messages": [{"role": "user", "content": "Which album sold most?"}],
+        },
+    )
+    trace(
+        "llm_tool_calls",
+        {
+            "calls": [
+                {
+                    "id": "call-1",
+                    "name": "recall_ontology",
+                    "arguments": {"query": "album sales"},
+                }
+            ]
+        },
+    )
+
+    text = out.getvalue()
+    assert "→ LLM: 2 messages (1 system hidden, ~120 tokens)" in text
+    assert "tool calls: recall_ontology [call-1]" in text
+    assert '"messages": [' in text
+    assert '"content": "Which album sold most?"' in text
+    assert '"arguments": {' in text
+
+
 def test_trace_printer_reports_structured_tool_failures() -> None:
     out = io.StringIO()
     TracePrinter(stream=out)(

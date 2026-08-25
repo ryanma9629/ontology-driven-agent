@@ -286,14 +286,16 @@ class OdaService:
     # -- plan_query (grounded query authoring) -------------------------
 
     def plan_query(self, intent: str, hints: Optional[dict] = None) -> dict:
-        """Compile a natural-language intent (+ optional anchors) into 1-3
+        """Compile explicit analytical hints into 1-3
         validated candidate DSLs (SPEC §7: ``plan_query``).
 
-        The model supplies the semantic intent and optional anchors
+        The model supplies the semantic intent and structured anchors
         (concepts / path / group_by / aggregate / filter / top_n /
-        order_by); this layer resolves concept names, discovers the link
-        path, validates property paths against the T-Box, and returns
-        candidates that are guaranteed to parse (and usually execute).
+        order_by); this layer resolves concept names, validates property
+        paths against the T-Box, and returns candidates that are guaranteed
+        to parse (and usually execute). Short unresolved property names
+        return candidate dotted paths for the caller to choose; this layer
+        does not infer business meaning from natural-language keywords.
         """
         return self._planner.plan(intent, hints)
 

@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from ...agent import ChatClient, Conversation
-from ...abox.inspection import inspect_database
+from ...abox.schema_profile import profile_database_schema
 from ...application.service import OdaService
 from ...runtime.config import AgentConfig
 
@@ -199,8 +199,9 @@ def create_web_app(
         }
 
     def _abox_payload(service: OdaService) -> dict:
-        report = inspect_database(
+        report = profile_database_schema(
             service._engine,
+            schemas=_tbox_source_schemas(service.tbox),
             include_views=True,
             sample_limit=0,
             profile_columns=False,
@@ -208,12 +209,19 @@ def create_web_app(
         source_to_concepts: dict[str, list[str]] = {}
         for concept_name, object_type in service.tbox.object_types.items():
             source_to_concepts.setdefault(object_type.source, []).append(concept_name)
+            source_to_concepts.setdefault(object_type.source.split(".")[-1], []).append(concept_name)
         tables = []
         for table in report["tables"]:
+            qualified_name = f"{table['schema']}.{table['name']}"
             tables.append(
                 {
                     **table,
-                    "mapped_concepts": sorted(source_to_concepts.get(table["name"], [])),
+                    "mapped_concepts": sorted(
+                        {
+                            *source_to_concepts.get(qualified_name, []),
+                            *source_to_concepts.get(table["name"], []),
+                        }
+                    ),
                 }
             )
         return {
@@ -227,6 +235,18 @@ def create_web_app(
             },
             "tables": tables,
         }
+
+    def _tbox_source_schemas(tbox) -> list[str]:
+        schemas: set[str] = set()
+        for object_type in tbox.object_types.values():
+            schemas.add(_source_schema(object_type.source))
+            for link in object_type.links.values():
+                if link.source.join_table is not None:
+                    schemas.add(_source_schema(link.source.join_table))
+        return sorted(schemas)
+
+    def _source_schema(source: str) -> str:
+        return source.split(".", 1)[0] if "." in source else "public"
 
     def _get_session(session_id: str) -> _Session:
         _ensure_built()
@@ -258,7 +278,6 @@ def create_web_app(
                     "type": "answer",
                     "answer": answer,
                     "outcome": session.conversation.last_outcome,
-                    "checks": session.conversation.last_checks,
                     "grounding": session.conversation.last_grounding,
                 }
             )

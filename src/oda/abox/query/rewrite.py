@@ -162,10 +162,15 @@ class _Builder:
             )
         uses = self._table_uses.get(source, 0) + 1
         self._table_uses[source] = uses
-        table = sa.table(source)
+        parts = source.split(".", 1)
+        if len(parts) == 2:
+            schema, table_name = parts
+            table = sa.table(table_name, schema=schema)
+        else:
+            table = sa.table(source)
         if uses == 1:
             return table
-        return table.alias(f"{source}_{uses - 1}")
+        return table.alias(f"{source.replace('.', '_')}_{uses - 1}")
 
     def col(self, table: sa.FromClause, name: str) -> sa.ColumnElement:
         """A column reference prefixed by the table's (or alias's) name."""
@@ -300,7 +305,7 @@ class _Builder:
                 self.col(table, base), *[sa.literal(part) for part in rest.split(".")]
             )
         else:
-            col = sa.literal_column(self._qualify_expression_source(source, ot, table))
+            col = sa.literal_column(f"({self._qualify_expression_source(source, ot, table)})")
         return col, prop.type
 
     def _qualify_expression_source(self, source: str, ot: ObjectType, table: sa.FromClause) -> str:
@@ -370,6 +375,13 @@ class _Builder:
             if _SIMPLE_IDENT_RE.match(prop_source):
                 columns[prop_name] = prop_source
                 columns[prop_source] = prop_source
+            else:
+                # A raw expression may reference the physical column that has
+                # the same name as the exposed Property, e.g.
+                # ``array_to_string(treatment_group_ids, ',')``. Qualify that
+                # token too, otherwise joined queries become ambiguous when the
+                # target table has the same column name.
+                columns.setdefault(prop_name, prop_name)
         for part in ot.key_parts:
             if _SIMPLE_IDENT_RE.match(part):
                 columns.setdefault(part, part)

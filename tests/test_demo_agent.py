@@ -87,6 +87,8 @@ def test_prompt_explains_plan_query_hint_and_having_boundaries() -> None:
     assert "Do not pass include_properties to plan_query" in SYSTEM_PROMPT
     assert "hints.path must be a list of concept names" in SYSTEM_PROMPT
     assert "not a string like A -> B" in SYSTEM_PROMPT
+    assert "cannot_plan.code=ambiguous_path" in SYSTEM_PROMPT
+    assert "do not rely on plan_query to infer business meaning" in SYSTEM_PROMPT
     assert "having keys must be aggregate aliases" in SYSTEM_PROMPT
     assert "raw field filters belong in where" in SYSTEM_PROMPT
 
@@ -99,21 +101,7 @@ def test_prompt_requires_multi_question_answers_to_cover_each_subgoal() -> None:
     assert "cover every sub-goal" in SYSTEM_PROMPT
 
 
-def test_multi_question_splitter_extracts_ordered_objectives() -> None:
-    from oda.agent.objectives import split_objectives
-
-    assert split_objectives("卖的最好的唱片是哪个？主要购买客群是什么？") == [
-        "卖的最好的唱片是哪个",
-        "主要购买客群是什么",
-    ]
-    assert split_objectives("Which genre sells most, and who buys it?") == [
-        "Which genre sells most",
-        "who buys it",
-    ]
-    assert split_objectives("Does track duration appear to affect sales?") == []
-
-
-def test_multi_question_turn_adds_subgoal_checklist_instruction(service) -> None:
+def test_multi_question_turn_does_not_add_local_subgoal_checklist(service) -> None:
     from oda.agent import Conversation
 
     seen_messages: list[list[dict]] = []
@@ -133,10 +121,8 @@ def test_multi_question_turn_adds_subgoal_checklist_instruction(service) -> None
         if message["role"] == "system"
         and "the user's request contains multiple sub-goals" in message["content"]
     ]
-    assert guidance
-    assert "1. 卖的最好的唱片是哪个" in guidance[0]
-    assert "2. 主要购买客群是什么" in guidance[0]
-    assert "Do not answer only the first sub-goal" in guidance[0]
+    assert guidance == []
+    assert [message["role"] for message in seen_messages[0]] == ["system", "user"]
 
 
 def test_plan_query_validation_error_explains_supported_hint_fields(service) -> None:
@@ -760,8 +746,8 @@ def test_conversation_reports_outcome_and_attempts(service) -> None:
     assert any(a["tool"] == "expand" for a in conversation.last_attempts)
 
 
-def test_conversation_self_checks_answer(service) -> None:
-    """Answer-level grounding: numeric claims are verified against rows."""
+def test_conversation_does_not_self_check_answer(service) -> None:
+    """Demo answers should not carry post-hoc numeric self-check state."""
     from oda.agent import Conversation
 
     calls = 0
@@ -794,11 +780,11 @@ def test_conversation_self_checks_answer(service) -> None:
     conversation = Conversation(service, _chat_client(handler))
     answer = conversation.ask("what is the invoice total?")
     assert "1.98" in answer
-    assert conversation.last_checks
-    assert any(c["status"] == "verified" for c in conversation.last_checks)
+    assert not hasattr(conversation, "last_checks")
+    assert "checks" not in conversation.last_grounding
 
 
-def test_conversation_no_checks_without_query(service) -> None:
+def test_demo_agent_does_not_expose_self_check_state(service) -> None:
     from oda.agent import Conversation
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -808,7 +794,7 @@ def test_conversation_no_checks_without_query(service) -> None:
 
     conversation = Conversation(service, _chat_client(handler))
     assert conversation.ask("hi") == "I can answer that directly."
-    assert conversation.last_checks == []
+    assert not hasattr(conversation, "last_checks")
 
 
 def test_conversation_clarifies_and_continues(service) -> None:

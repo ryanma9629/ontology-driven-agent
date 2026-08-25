@@ -21,9 +21,19 @@ def test_demo_has_no_textual_tui_path() -> None:
     assert not Path("src/oda/tui.py").exists()
 
 
-def test_demo_rejects_removed_verbose_levels() -> None:
+def test_demo_accepts_two_verbose_levels(capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["demo", "-vv", "--help"])
+
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "-v, --verbose" in help_text
+
+
+def test_demo_rejects_more_than_two_verbose_levels() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["demo", "-vvv", "--help"])
+
     assert exc.value.code == 2
 
 
@@ -68,6 +78,19 @@ def test_web_command_is_rejected(monkeypatch) -> None:
     assert exc.value.code == 2
 
 
+def test_inspect_db_command_is_not_user_visible_or_accepted(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+
+    assert exc.value.code == 0
+    assert "inspect-db" not in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as rejected:
+        main(["inspect-db"])
+
+    assert rejected.value.code == 2
+
+
 def test_demo_help_exposes_cli_and_web_modes(capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["demo", "--help"])
@@ -78,45 +101,16 @@ def test_demo_help_exposes_cli_and_web_modes(capsys) -> None:
     assert "--web" in help_text
     assert "--host" in help_text
     assert "--port" in help_text
-    assert "trace" in help_text
+    assert "{trace}" not in help_text
+    assert "Demo subcommands" not in help_text
+    assert "batch-run demo questions" not in help_text
 
 
-def test_demo_trace_subcommand_dispatches_with_jsonl_after_question_file(
-    tmp_path, monkeypatch
-) -> None:
-    captured = {}
-    questions = tmp_path / "questions.yaml"
-    jsonl = tmp_path / "trace.jsonl"
-    questions.write_text("questions: []\n", encoding="utf-8")
+def test_demo_trace_subcommand_is_rejected() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["demo", "trace", "examples/chinook/demo_questions_objective.yaml"])
 
-    def fake_run(args):
-        captured.update(
-            questions=args.questions,
-            jsonl=args.jsonl,
-            tbox=args.tbox,
-            abox=args.abox,
-        )
-        return 17
-
-    monkeypatch.setattr(cli, "_run_demo_trace", fake_run, raising=False)
-
-    assert main([
-        "demo",
-        "trace",
-        str(questions),
-        "--jsonl",
-        str(jsonl),
-        "--tbox",
-        "examples/chinook/tbox.yaml",
-        "--abox",
-        "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
-    ]) == 17
-    assert captured == {
-        "questions": str(questions),
-        "jsonl": str(jsonl),
-        "tbox": "examples/chinook/tbox.yaml",
-        "abox": "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook",
-    }
+    assert exc.value.code == 2
 
 
 def test_demo_defaults_to_web(monkeypatch) -> None:

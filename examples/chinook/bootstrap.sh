@@ -14,6 +14,7 @@ readonly DEFAULT_IMAGE="pgvector/pgvector:pg18"
 readonly DEFAULT_PORT="55433"
 readonly DEFAULT_USER="postgres"
 readonly DEFAULT_PASSWORD="oda"
+readonly CHINOOK_SCHEMA="chinook"
 
 skip_docker=0
 skip_oda_checks=0
@@ -28,7 +29,7 @@ local pgvector PostgreSQL database, and print commands for running Oda demo.
 Options:
   --skip-docker       Do not start a Docker container; use PGHOST/PGPORT/PGUSER/PGPASSWORD.
                       This is intended for CI or an already-running PostgreSQL.
-  --skip-oda-checks   Skip `uv run oda validate` and `uv run oda inspect-db` smoke checks.
+  --skip-oda-checks   Skip `uv run oda validate` and `uv run oda drift-check` smoke checks.
   -h, --help          Show this help.
 
 Environment:
@@ -153,10 +154,80 @@ verify_checksum "$sql_file"
 echo "→ loading Chinook database"
 if [[ "$skip_docker" -eq 0 ]]; then
   docker exec -i "$container" psql -U "$pg_user" -d postgres -v ON_ERROR_STOP=1 < "$sql_file"
+  docker exec "$container" psql -U "$pg_user" -d chinook -v ON_ERROR_STOP=1 <<SQL
+CREATE SCHEMA IF NOT EXISTS ${CHINOOK_SCHEMA};
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.playlist_track CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.invoice_line CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.invoice CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.track CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.playlist CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.media_type CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.genre CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.album CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.artist CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.customer CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.employee CASCADE;
+ALTER TABLE IF EXISTS public.artist SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.album SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.track SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.genre SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.media_type SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.playlist SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.playlist_track SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.customer SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.invoice SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.invoice_line SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.employee SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.artist_artist_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.album_album_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.track_track_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.genre_genre_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.media_type_media_type_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.playlist_playlist_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.customer_customer_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.invoice_invoice_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.invoice_line_invoice_line_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.employee_employee_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+SQL
   docker exec "$container" psql -U "$pg_user" -d chinook -v ON_ERROR_STOP=1 \
     -c "CREATE EXTENSION IF NOT EXISTS vector"
 else
   psql --dbname=postgres --set=ON_ERROR_STOP=1 --file="$sql_file"
+  psql --dbname=chinook --set=ON_ERROR_STOP=1 <<SQL
+CREATE SCHEMA IF NOT EXISTS ${CHINOOK_SCHEMA};
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.playlist_track CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.invoice_line CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.invoice CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.track CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.playlist CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.media_type CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.genre CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.album CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.artist CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.customer CASCADE;
+DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.employee CASCADE;
+ALTER TABLE IF EXISTS public.artist SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.album SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.track SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.genre SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.media_type SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.playlist SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.playlist_track SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.customer SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.invoice SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.invoice_line SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER TABLE IF EXISTS public.employee SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.artist_artist_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.album_album_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.track_track_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.genre_genre_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.media_type_media_type_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.playlist_playlist_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.customer_customer_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.invoice_invoice_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.invoice_line_invoice_line_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+ALTER SEQUENCE IF EXISTS public.employee_employee_id_seq SET SCHEMA ${CHINOOK_SCHEMA};
+SQL
   psql --dbname=chinook --set=ON_ERROR_STOP=1 --command="CREATE EXTENSION IF NOT EXISTS vector"
 fi
 
@@ -166,8 +237,8 @@ if [[ "$skip_oda_checks" -eq 0 ]]; then
   require_cmd uv
   echo "→ validating Chinook T-Box"
   uv run oda validate examples/chinook/tbox.yaml
-  echo "→ checking database visibility through Oda"
-  uv run oda inspect-db --abox "$abox_dsn" --schema public --no-column-profile >/dev/null
+  echo "→ checking T-Box mappings against the database"
+  uv run oda drift-check --tbox examples/chinook/tbox.yaml --abox "$abox_dsn" >/dev/null
 fi
 
 cat <<EOF
@@ -176,6 +247,9 @@ cat <<EOF
 
 A-Box DSN:
   $abox_dsn
+
+Chinook business tables:
+  schema: ${CHINOOK_SCHEMA}
 
 Run the Web demo:
   uv run oda demo --tbox examples/chinook/tbox.yaml --abox "$abox_dsn"

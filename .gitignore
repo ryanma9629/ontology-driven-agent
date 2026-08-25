@@ -16,6 +16,17 @@ wheels/
 # local configuration — never commit
 oda.config.yaml
 
+# local evaluation/demo outputs
+runs/
+
+# examples: only Chinook is maintained in git; other local demo scenarios may
+# contain customer-specific or bulky generated data.
+examples/*
+!examples/chinook/
+!examples/chinook/**
+examples/chinook/**/__pycache__/
+examples/chinook/**/*.py[oc]
+
 # editor swap files
 *.swp
 *~

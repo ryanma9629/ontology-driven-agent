@@ -8,7 +8,6 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 
 - T-Box loader/validator (`oda validate`, `oda validate --strict`) — §4
 - Query DSL + SQL rewrite + executor with pagination (`oda.abox.query`) — §6, §9
-- Read-only source database inspection (`oda inspect-db`) for T-Box authoring inputs — §3
 - Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
 - REST + MCP transports with 12 agent-facing tools and the §8 envelope — §7, §8
 - T-Box retrieval: `relate` (path search), `property_values` (value domains),
@@ -29,13 +28,11 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Reference pull-based demo agent (`oda demo`, OpenAI-compatible chat) with
   Web UI by default and `--cli` for line REPL sessions — §3, F1-B
 - Answer-level attribution (`query_ontology.include_refs`: per-row `row_key` +
-  query `fingerprint` + `schema_ver`, query-level for aggregations) and a
-  post-hoc answer self-checker in the demo agent (numeric claims verified /
-  contradicted / unverifiable against the rows the query returned) — §7
+  query `fingerprint` + `schema_ver`, query-level for aggregations) — §7
 - Interactive quality in the demo agent: `[clarify]` turns (the agent asks a
   concise question instead of guessing when intent is ambiguous; the user's
   answer continues the task; capped at two per conversation) and an automatic
-  user-facing grounding section (concepts → query → cited rows → self-check) — §3
+  user-facing grounding section (concepts → query → cited rows) — §3
 - Parallel tool execution in the demo agent: multiple independent tool calls
   in one message round run concurrently (bounded at 4 workers), with results
   attached in the original call order; service init paths and metrics are
@@ -120,8 +117,6 @@ ontology-driven-agent does not host its own agent. It is an agent-agnostic servi
 **Deployment**: SaaS multi-tenant (`tenant_id → (oda.yaml path, PostgreSQL connection, API key)`) **and** a self-hostable image for customers who will not expose their production database to an external service. Self-hosted installs connect over local stdio or in-network HTTP.
 
 **Reference harness**: a minimal reference agent ships as a demo and integration example — not as a product line. It also validates whether push-style automatic injection deserves a place in v2.
-
-**Authoring support**: `oda inspect-db` profiles a PostgreSQL A-Box source before T-Box authoring. It reports physical schemas, tables/views, columns, keys, FKs, row counts, bounded column profiles, and source-role heuristics. It is intentionally not a T-Box generator: ontology shape must come from domain concepts and use cases, then bind to source data.
 
 ## 4. T-Box specification (YAML)
 
@@ -334,7 +329,7 @@ Twelve tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 | `column_stats` | Compute row/null/distinct/range statistics for a property | `{stats: ...}` |
 | `property_values` | Distinct values of a property (with counts), or all scalar properties when omitted | `{values: [{value, count}]}` or `{properties: {…}}` |
 | `sample` | A few real instances (default projection) for a low-token peek at data shape | `{items: [...]}` |
-| `plan_query` | Compile an intent (+ optional anchors) into 1-3 validated candidate DSLs | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
+| `plan_query` | Compile explicit analytical hints into validated candidate DSLs or return path-disambiguation candidates | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 

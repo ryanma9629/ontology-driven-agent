@@ -42,10 +42,13 @@ uv run oda demo --cli \
   -v
 ```
 
+Use `-vv` for CLI trace summaries plus formatted JSON event details.
+
 To batch-run objective demo questions and collect tool-failure traces:
 
 ```bash
-uv run oda demo trace examples/chinook/demo_questions.yaml \
+bash examples/chinook/eval-demo.sh \
+  --suite objective \
   --tbox examples/chinook/tbox.yaml \
   --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook" \
   --jsonl runs/chinook-demo-trace.jsonl

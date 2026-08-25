@@ -119,8 +119,8 @@ body { display: flex; flex-direction: column; }
 .body th, .body td { border: 1px solid var(--border); padding: 4px 8px; }
 .body ul, .body ol { margin: .4em 0; padding-left: 1.4em; }
 
-/* self-check + grounding blocks */
-.checks, .grounding {
+/* grounding block */
+.grounding {
   margin-top: 10px;
   font-size: 12px;
   border: 1px solid var(--border);
@@ -128,9 +128,6 @@ body { display: flex; flex-direction: column; }
   padding: 6px 10px;
   background: var(--panel);
 }
-.checks .ok { color: var(--secondary); }
-.checks .bad { color: var(--danger); font-weight: 600; }
-.checks .unv { color: var(--muted); }
 .grounding { color: var(--muted); }
 
 /* ---- trace pane ---- */

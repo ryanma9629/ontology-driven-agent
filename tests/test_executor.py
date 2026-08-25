@@ -98,7 +98,7 @@ def test_where_link_path_joins_matches_direct_sql(executor, tbox, engine) -> Non
     with engine.connect() as conn:
         expected = conn.execute(
             sa.text(
-                "SELECT count(*) FROM invoice JOIN customer "
+                "SELECT count(*) FROM chinook.invoice JOIN chinook.customer "
                 "ON invoice.customer_id = customer.customer_id "
                 "WHERE customer.country = 'USA'"
             )
@@ -214,7 +214,7 @@ def test_null_filter_matches_direct_sql(executor, tbox, engine) -> None:
         )
     )
     with engine.connect() as conn:
-        expected = conn.execute(sa.text("SELECT count(*) FROM customer WHERE company IS NOT NULL")).scalar_one()
+        expected = conn.execute(sa.text("SELECT count(*) FROM chinook.customer WHERE company IS NOT NULL")).scalar_one()
     assert result.items == [{"count": expected}]
 
 
@@ -232,8 +232,8 @@ def test_relationship_empty_filter_matches_direct_sql(executor, tbox, engine) ->
     with engine.connect() as conn:
         expected = conn.execute(
             sa.text(
-                "SELECT count(*) FROM track t "
-                "WHERE NOT EXISTS (SELECT 1 FROM invoice_line il WHERE t.track_id = il.track_id)"
+                "SELECT count(*) FROM chinook.track t "
+                "WHERE NOT EXISTS (SELECT 1 FROM chinook.invoice_line il WHERE t.track_id = il.track_id)"
             )
         ).scalar_one()
     assert result.items == [{"count": expected}]
@@ -264,7 +264,7 @@ def test_date_bucket_aggregate_matches_direct_sql(executor, tbox, engine) -> Non
         expected = conn.execute(
             sa.text(
                 "SELECT date_trunc('year', invoice_date) AS invoice_year, sum(total) AS revenue "
-                "FROM invoice GROUP BY 1 ORDER BY 1 LIMIT 10"
+                "FROM chinook.invoice GROUP BY 1 ORDER BY 1 LIMIT 10"
             )
         ).all()
 
@@ -469,7 +469,7 @@ def test_aggregate_median_cross_checked(executor, tbox, engine) -> None:
     got = float(result.items[0]["median_total"])
     with engine.connect() as conn:
         expected = conn.execute(
-            sa.text("SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY total) FROM invoice")
+            sa.text("SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY total) FROM chinook.invoice")
         ).scalar_one()
     assert got == pytest.approx(float(expected))
 
@@ -511,9 +511,9 @@ def test_top_n_tracks_per_genre(executor, tbox, engine) -> None:
                                PARTITION BY genre.name
                                ORDER BY SUM(invoice_line.quantity) DESC
                            ) AS rn
-                    FROM invoice_line
-                    JOIN track ON invoice_line.track_id = track.track_id
-                    JOIN genre ON track.genre_id = genre.genre_id
+                    FROM chinook.invoice_line
+                    JOIN chinook.track ON invoice_line.track_id = track.track_id
+                    JOIN chinook.genre ON track.genre_id = genre.genre_id
                     GROUP BY genre.name, track.name
                 ) t WHERE rn <= 5
                 """
