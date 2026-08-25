@@ -29,6 +29,24 @@ class OdaError(Exception):
 
 def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
     """Return an agent-facing next-step hint for common tool errors."""
+    if code in {"unknown_rule", "rule_not_executable"}:
+        return (
+            "Use recall_ontology or list_concepts with kind 'rule', then expand the "
+            "Rule to confirm its exact name and whether it has an implementation."
+        )
+    if code in {"rule_input_missing", "rule_input_invalid"}:
+        return "Expand the Rule and retry with only its declared, type-correct inputs."
+    if code == "rule_scope_invalid":
+        return (
+            "Retry with complete subject key objects from the Rule's subject Object Type, "
+            "or omit subjects for unscoped positive matches."
+        )
+    if code in {
+        "rule_dependency_cycle",
+        "rule_backend_unsupported",
+        "rule_evaluation_incomplete",
+    }:
+        return "The Rule could not be evaluated completely; inspect its expansion and service readiness."
     if code == "unknown_concept":
         return (
             f"Use recall_ontology, list_concepts, or property_lookup to find the "

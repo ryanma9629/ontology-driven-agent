@@ -1,0 +1,115 @@
+version: 3
+
+object_types:
+  Customer:
+    description: A synthetic customer.
+    source: customers
+    key: {parts: [customer_id]}
+    title: customer_id
+    properties:
+      customer_id: {type: string, description: Customer identity.}
+      name: {type: string, description: Customer name.}
+
+  CustomerAccount:
+    description: A synthetic customer account.
+    source: customer_accounts
+    key: {parts: [customer_id, account_id]}
+    title: account_id
+    properties:
+      customer_id: {type: string, description: Customer identity.}
+      account_id: {type: string, description: Account identity.}
+
+  BalanceSnapshot:
+    description: A synthetic customer balance observation.
+    source: balance_snapshots
+    key: {parts: [snapshot_id]}
+    title: snapshot_id
+    properties:
+      snapshot_id: {type: string, description: Snapshot identity.}
+      customer_id: {type: string, description: Customer identity.}
+      account_id: {type: string, description: Account identity.}
+      snapshot_date: {type: date, description: Observation date.}
+      balance: {type: decimal, description: Observed balance.}
+      balance_delta: {type: decimal, description: Change from the prior balance.}
+
+rules:
+  CustomerNeedsReview:
+    display_name: Customer needs review
+    description: A semantic-only customer review criterion.
+    subject: Customer
+    statement: A customer needs review under the documented business policy.
+    outcome: {name: customer_needs_review, description: Customer needs review.}
+
+  CustomerBalanceDecline:
+    display_name: Customer balance decline
+    description: Finds customers with a declining balance by an assessment date.
+    subject: Customer
+    statement: A customer matches when a balance snapshot has a negative delta.
+    uses: {object_types: [BalanceSnapshot]}
+    inputs:
+      as_of: {type: date, description: Assessment date.}
+    outcome: {name: balance_declined, description: Customer balance declined.}
+    implementation:
+      query:
+        select: BalanceSnapshot
+        where:
+          snapshot_date: {$lte: {$input: as_of}}
+          balance_delta: {$lt: 0}
+        project: [customer_id, snapshot_date, balance, balance_delta]
+      result:
+        subject_key: {customer_id: customer_id}
+        scope_bindings: {customer_id: customer_id}
+
+  CustomerAccountBalanceDecline:
+    display_name: Customer account balance decline
+    description: Finds customer accounts with a declining balance.
+    subject: CustomerAccount
+    statement: A customer account matches when a snapshot has a negative delta.
+    uses: {object_types: [BalanceSnapshot]}
+    inputs:
+      as_of: {type: date, description: Assessment date.}
+    outcome: {name: account_balance_declined, description: Account balance declined.}
+    implementation:
+      query:
+        select: BalanceSnapshot
+        where:
+          snapshot_date: {$lte: {$input: as_of}}
+          balance_delta: {$lt: 0}
+        project: [customer_id, account_id, balance_delta]
+      result:
+        subject_key: {customer_id: customer_id, account_id: account_id}
+        scope_bindings: {customer_id: customer_id, account_id: account_id}
+
+  UnscopedBalanceDecline:
+    display_name: Unscoped balance decline
+    description: A rule that intentionally declares no caller scope paths.
+    subject: Customer
+    statement: A customer matches when a snapshot has a negative delta.
+    uses: {object_types: [BalanceSnapshot]}
+    inputs:
+      as_of: {type: date, description: Assessment date.}
+    outcome: {name: unscoped_decline, description: Customer balance declined.}
+    implementation:
+      query:
+        select: BalanceSnapshot
+        where: {balance_delta: {$lt: 0}}
+        project: [customer_id, balance_delta]
+      result:
+        subject_key: {customer_id: customer_id}
+        scope_bindings: {}
+
+  ConflictedBalanceDecline:
+    display_name: Conflicted balance decline
+    description: A rule whose authored predicate already owns its scope path.
+    subject: Customer
+    statement: A fixed customer matches when a snapshot has a negative delta.
+    uses: {object_types: [BalanceSnapshot]}
+    outcome: {name: conflicted_decline, description: Customer balance declined.}
+    implementation:
+      query:
+        select: BalanceSnapshot
+        where: {customer_id: fixed-customer, balance_delta: {$lt: 0}}
+        project: [customer_id, balance_delta]
+      result:
+        subject_key: {customer_id: customer_id}
+        scope_bindings: {customer_id: customer_id}

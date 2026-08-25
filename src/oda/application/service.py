@@ -29,6 +29,7 @@ from ..context.recall.embed import Embedder
 from ..context.relate import relate_paths, summarize
 from ..context.recall.index import OntologyKind
 from ..errors import OdaError
+from ..rules.evaluator import RuleEvaluator
 from ..rules.introspection import RuleIntrospection
 from ..runtime.config import DEFAULT_CONFIG, OdaConfig
 from ..tbox.loader import load_tbox
@@ -121,6 +122,11 @@ class OdaService:
             emit=self._emit,
         )
         self._introspection = RuleIntrospection(self.tbox)
+        self._rule_evaluator = RuleEvaluator(
+            self.tbox,
+            self.snapshot_hash,
+            lambda query, **kwargs: self.query(query, **kwargs),
+        )
         self._actions = ActionOperations(
             tbox=self.tbox,
             engine=self._engine,
@@ -483,6 +489,29 @@ class OdaService:
                     max_distinct=dc.max_distinct, max_values=dc.max_values,
                 )
             return response
+
+    # -- Rule evaluation -------------------------------------------------
+
+    def evaluate_rule(
+        self,
+        rule: str,
+        inputs: dict[str, Any],
+        subjects: list[dict[str, Any]] | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        include_evidence: bool = True,
+        explain: bool = False,
+    ) -> dict[str, Any]:
+        """Evaluate one deterministic T-Box Rule through the Rule evaluator."""
+        return self._rule_evaluator.evaluate(
+            rule,
+            inputs,
+            subjects=subjects,
+            limit=limit,
+            cursor=cursor,
+            include_evidence=include_evidence,
+            explain=explain,
+        )
 
     # -- actions --------------------------------------------------------
 
