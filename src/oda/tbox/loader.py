@@ -8,6 +8,8 @@ from typing import Union
 import yaml
 from pydantic import ValidationError
 
+from ..errors import OdaError
+from ..rules.compiler import RuleCompiler
 from ..rules.registry import validate_rule_references
 from .model import _PASCAL_RE, TBox
 
@@ -158,6 +160,19 @@ def parse_tbox(raw: object, *, strict: bool = False) -> TBox:
         ) from exc
 
     errors.extend(validate_rule_references(tbox))
+    if errors:
+        raise TBoxError(
+            f"{len(errors)} validation error(s): {'; '.join(errors)}", errors=errors
+        )
+
+    compiler = RuleCompiler(tbox)
+    for rule_name, rule in tbox.rules.items():
+        if rule.implementation is None:
+            continue
+        try:
+            compiler.validate_definition(rule_name)
+        except OdaError as exc:
+            errors.append(f"rules.{rule_name}.implementation: {exc.message}")
     if errors:
         raise TBoxError(
             f"{len(errors)} validation error(s): {'; '.join(errors)}", errors=errors

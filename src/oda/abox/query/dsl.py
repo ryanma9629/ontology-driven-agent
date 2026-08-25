@@ -21,7 +21,10 @@ use relationship operators ``$exists``/``$empty``.
 from __future__ import annotations
 
 import re
+from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Any, Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -29,7 +32,7 @@ _PATH_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$")
 _SINGLE_SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _PASCAL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 
-_SCALAR_TYPES = (str, int, float, bool)
+_SCALAR_TYPES = (str, int, float, bool, Decimal, date, datetime, time, UUID)
 _OPS = {
     "$eq",
     "$ne",

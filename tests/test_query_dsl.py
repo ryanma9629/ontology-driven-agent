@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime, time
+from decimal import Decimal
+from uuid import UUID
+
 import pytest
 from pydantic import ValidationError
 
+from oda.abox.backends.relational.compiler import build_query
 from oda.abox.query.dsl import Query
+from oda.abox.query.errors import QueryError
+from oda.abox.query.validation import validate_query_semantics
+from oda.tbox.loader import parse_tbox
 
 
 def test_minimal_query_defaults() -> None:
@@ -25,6 +33,28 @@ def test_where_scalar_list_and_operator_forms() -> None:
     assert q.where["status"] == "paid"
     assert q.where["amount"] == [1, 2]
     assert q.where["total_spend"] == {"$gt": 100}
+
+
+def test_typed_rule_template_scalars_remain_valid_query_values() -> None:
+    zero_uuid = UUID(int=0)
+    q = Query(
+        select="Order",
+        where={
+            "amount": {"$gte": Decimal("12.50")},
+            "as_of": date(2026, 8, 25),
+            "observed_at": datetime(2026, 8, 25, 12, 30),
+            "cutoff": time(12, 30),
+            "owner_id": zero_uuid,
+        },
+    )
+
+    assert q.where == {
+        "amount": {"$gte": Decimal("12.50")},
+        "as_of": date(2026, 8, 25),
+        "observed_at": datetime(2026, 8, 25, 12, 30),
+        "cutoff": time(12, 30),
+        "owner_id": zero_uuid,
+    }
 
 
 def test_all_operators_accepted() -> None:
@@ -129,6 +159,34 @@ def test_order_by_direction() -> None:
 def test_unknown_fields_rejected() -> None:
     with pytest.raises(ValidationError):
         Query(select="Order", selct="Order")  # typo
+
+
+def test_backend_neutral_semantic_validator_is_shared_by_relational_compiler() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Order": {
+                    "description": "An order.",
+                    "source": "orders",
+                    "key": {"parts": ["order_id"]},
+                    "title": "order_id",
+                    "properties": {
+                        "order_id": {"type": "string", "description": "Identity."}
+                    },
+                }
+            },
+        }
+    )
+    query = Query(select="Order", where={"missing": "value"})
+
+    for validate in (
+        lambda: validate_query_semantics(tbox, query),
+        lambda: build_query(tbox, query),
+    ):
+        with pytest.raises(QueryError, match="property 'missing' not found") as exc:
+            validate()
+        assert exc.value.code == "unknown_concept"
 
 
 # -- aggregation (group_by / aggregate / having) -------------------------

@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
@@ -29,6 +30,7 @@ import sqlalchemy as sa
 from ....tbox.model import ObjectType, TBox
 from ...query.dsl import Query, group_by_key
 from ...query.errors import QueryError
+from ...query.validation import validate_query_semantics
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -399,7 +401,7 @@ class _Builder:
 
     def _checked(self, value: Any, ptype: str, path: str, op: str) -> Any:
         if ptype in _NUMERIC_TYPES:
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
                 raise QueryError(
                     "validation_error",
                     f"filter {path!r}: operator {op} expects a number for '{ptype}' property",
@@ -1159,6 +1161,7 @@ def build_query(
     max_response_bytes: Optional[int] = None,
 ) -> CompiledQuery:
     """Compile a DSL query into a CompiledQuery (SQL + output column map)."""
+    validate_query_semantics(tbox, query)
     base_ot = tbox.object_types.get(query.select)
     if base_ot is None:
         raise QueryError("unknown_concept", f"unknown object type {query.select!r}")
