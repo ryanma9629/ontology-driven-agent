@@ -286,6 +286,7 @@ body { display: flex; flex-direction: column; }
 }
 .ontology-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 8px;
   flex-shrink: 0;
@@ -352,6 +353,20 @@ body { display: flex; flex-direction: column; }
 .ontology-list summary:hover { background: var(--panel-2); }
 .ontology-name { color: var(--primary); font-weight: 700; margin-right: 8px; }
 .ontology-meta { color: var(--muted); font-size: 12px; }
+.ontology-rule-state {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .3px;
+}
+.ontology-rule-state.evaluable { color: #075c38; background: rgba(0, 179, 104, .16); }
+.ontology-rule-state.semantic-only { color: #5b3db4; background: rgba(127, 90, 240, .14); }
+.ontology-dependencies { margin-bottom: 8px; }
+.ontology-implementation { border: 1px solid var(--border); border-radius: 6px; margin-top: 10px; }
+.ontology-implementation > summary { cursor: pointer; padding: 8px 10px; color: var(--muted); }
 .ontology-detail {
   border-top: 1px solid var(--border);
   padding: 8px 10px 10px;

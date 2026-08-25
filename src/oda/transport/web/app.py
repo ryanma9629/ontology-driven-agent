@@ -183,6 +183,41 @@ def create_web_app(
                 }
             )
 
+        rules = []
+        for name, rule in tbox.rules.items():
+            implementation = None
+            if rule.implementation is not None:
+                implementation = {
+                    "kind": "query" if rule.implementation.query is not None else "workflow",
+                    "result": rule.implementation.result.model_dump(mode="json"),
+                }
+            rules.append(
+                {
+                    "name": name,
+                    "code": rule.code,
+                    "display_name": rule.display_name,
+                    "description": rule.description,
+                    "domains": list(rule.domains),
+                    "subject": rule.subject,
+                    "statement": rule.statement,
+                    "outcome": rule.outcome.model_dump(mode="json"),
+                    "dependencies": {
+                        "object_types": list(rule.uses.object_types),
+                        "rules": list(rule.uses.rules),
+                    },
+                    "constants": [
+                        {"name": constant_name, **constant.model_dump(mode="json")}
+                        for constant_name, constant in rule.constants.items()
+                    ],
+                    "inputs": [
+                        {"name": input_name, **input_def.model_dump(mode="json")}
+                        for input_name, input_def in rule.inputs.items()
+                    ],
+                    "state": "evaluable" if implementation is not None else "semantic_only",
+                    "implementation": implementation,
+                }
+            )
+
         return {
             "summary": {
                 "domains": len(tbox.domains),
@@ -190,12 +225,16 @@ def create_web_app(
                 "properties": sum(len(ot.properties) for ot in tbox.object_types.values()),
                 "links": sum(len(ot.links) for ot in tbox.object_types.values()),
                 "actions": sum(len(ot.actions) for ot in tbox.object_types.values()),
+                "rules": len(rules),
+                "evaluable_rules": sum(rule["implementation"] is not None for rule in rules),
+                "semantic_only_rules": sum(rule["implementation"] is None for rule in rules),
             },
             "domains": [
                 {"name": name, "description": description}
                 for name, description in tbox.domains.items()
             ],
             "concepts": concepts,
+            "rules": rules,
         }
 
     def _abox_payload(service: OdaService) -> dict:

@@ -18,6 +18,7 @@ const ontologyStatusEl = $("#ontology-status");
 const ontologyOverviewEl = $("#ontology-overview");
 const ontologyTBoxEl = $("#ontology-tbox");
 const ontologyABoxEl = $("#ontology-abox");
+const ontologyRulesEl = $("#ontology-rules");
 let ontologyData = null;
 
 function newSessionId() {
@@ -234,6 +235,9 @@ function renderOverview(data) {
     card("properties", t.properties),
     card("links", t.links),
     card("actions", t.actions),
+    card("Rules", t.rules),
+    card("evaluable Rules", t.evaluable_rules),
+    card("semantic-only Rules", t.semantic_only_rules),
     card("A-Box tables", a.tables),
     card("columns", a.columns),
     card("pgvector", ready),
@@ -376,10 +380,89 @@ function renderABoxBrowser(data) {
   }
 }
 
+function ruleStateBadge(rule) {
+  const state = rule.state === "evaluable" ? "evaluable" : "semantic-only";
+  return elem("span", `ontology-rule-state ${state}`, state);
+}
+
+function renderRuleDetail(rule) {
+  const detail = elem("div", "ontology-detail");
+  detail.appendChild(elem("p", "ontology-desc", rule.description));
+  detail.appendChild(kv([
+    ["code", rule.code],
+    ["subject", rule.subject],
+    ["statement", rule.statement],
+    ["outcome", `${rule.outcome.name}: ${rule.outcome.description}`],
+  ]));
+
+  detail.appendChild(elem("div", "ontology-section-title", "domains"));
+  detail.appendChild(chipList(rule.domains));
+
+  const dependencies = elem("div", "ontology-dependencies");
+  dependencies.appendChild(elem("div", "ontology-section-title", "object type dependencies"));
+  dependencies.appendChild(chipList(rule.dependencies?.object_types));
+  dependencies.appendChild(elem("div", "ontology-section-title", "Rule dependencies"));
+  dependencies.appendChild(chipList(rule.dependencies?.rules));
+  detail.appendChild(dependencies);
+
+  detail.appendChild(elem("div", "ontology-section-title", "constants"));
+  detail.appendChild(smallTable(
+    ["name", "type", "value", "allowed values", "description"],
+    (rule.constants || []).map((constant) => [
+      constant.name, constant.type, JSON.stringify(constant.value),
+      (constant.values || []).join(", "), constant.description,
+    ]),
+  ));
+
+  detail.appendChild(elem("div", "ontology-section-title", "inputs"));
+  detail.appendChild(smallTable(
+    ["name", "type", "required", "allowed values", "description"],
+    (rule.inputs || []).map((input) => [
+      input.name, input.type, input.required ? "yes" : "no",
+      (input.values || []).join(", "), input.description,
+    ]),
+  ));
+
+  if (rule.implementation) {
+    const implementation = elem("details", "ontology-implementation");
+    const summary = document.createElement("summary");
+    summary.textContent = "implementation (read-only metadata)";
+    implementation.appendChild(summary);
+    const body = elem("div", "ontology-detail");
+    body.appendChild(kv([
+      ["kind", rule.implementation.kind],
+      ["subject key", JSON.stringify(rule.implementation.result.subject_key)],
+      ["scope bindings", JSON.stringify(rule.implementation.result.scope_bindings)],
+    ]));
+    implementation.appendChild(body);
+    detail.appendChild(implementation);
+  }
+  return detail;
+}
+
+function renderRulesBrowser(data) {
+  clear(ontologyRulesEl);
+  const list = elem("div", "ontology-list");
+  (data.tbox.rules || []).forEach((rule) => {
+    const item = elem("details", "");
+    const summary = document.createElement("summary");
+    summary.append(
+      elem("span", "ontology-name", rule.display_name),
+      ruleStateBadge(rule),
+      elem("span", "ontology-meta", ` ${rule.name}${rule.code ? ` · ${rule.code}` : ""}`),
+    );
+    item.append(summary, renderRuleDetail(rule));
+    list.appendChild(item);
+  });
+  if (!list.childNodes.length) list.appendChild(elem("div", "ontology-meta", "No Rules declared."));
+  ontologyRulesEl.appendChild(list);
+}
+
 function renderOntology(data) {
   renderOverview(data);
   renderTBoxBrowser(data);
   renderABoxBrowser(data);
+  renderRulesBrowser(data);
 }
 
 function openOntologyModal() {
@@ -401,7 +484,7 @@ async function loadOntology(force = false) {
     if (!res.ok || body.ok === false) throw new Error(body.error || `request failed: ${res.status}`);
     ontologyData = body;
     renderOntology(body);
-    ontologyStatusEl.textContent = "read-only T-Box and A-Box structure";
+    ontologyStatusEl.textContent = "read-only T-Box Rules and A-Box structure";
   } catch (err) {
     ontologyStatusEl.classList.add("error");
     ontologyStatusEl.textContent = err.message || "failed to load ontology";
@@ -693,6 +776,7 @@ $("#cfg-apply").addEventListener("click", async () => {
   clear(ontologyOverviewEl);
   clear(ontologyTBoxEl);
   clear(ontologyABoxEl);
+  clear(ontologyRulesEl);
   ontologyStatusEl.classList.remove("error");
   if (!ontologyModalEl.classList.contains("hidden")) {
     loadOntology(true);

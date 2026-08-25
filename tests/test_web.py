@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from oda.agent import ChatClient
 from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox
+from oda.tbox.rules import RuleDef
 from oda.transport.web.app import create_web_app
 
 
@@ -52,6 +53,62 @@ def _fixed_app(engine, answer="hello"):
     return _web_app(
         engine, lambda request: httpx.Response(200, json=_content_response(answer))
     )
+
+
+def _app_with_rules(engine):
+    """Build a demo app with both semantic-only and evaluable Rule metadata."""
+    tbox = load_tbox("examples/chinook/tbox.yaml")
+    rules = {
+        "HighValueInvoice": RuleDef.model_validate({
+            "code": "INV-100",
+            "display_name": "High-value invoice",
+            "description": "Identifies invoices above the configured threshold.",
+            "domains": ["sales"],
+            "subject": "Invoice",
+            "statement": "An invoice matches when its total exceeds the threshold.",
+            "uses": {"object_types": ["Invoice"], "rules": ["ReviewRequiredInvoice"]},
+            "constants": {
+                "minimum_total": {
+                    "type": "decimal", "value": "100.00",
+                    "description": "Minimum invoice total.",
+                },
+            },
+            "inputs": {
+                "as_of": {
+                    "type": "date", "required": False,
+                    "description": "Optional reporting date.",
+                },
+            },
+            "outcome": {"name": "high_value", "description": "Invoice is high value."},
+            "implementation": {
+                "query": {"select": "Invoice", "where": {"total": {"$gt": {"$constant": "minimum_total"}}}},
+                "result": {"subject_key": {"invoice_id": "invoice_id"}, "scope_bindings": {}},
+            },
+        }),
+        "ReviewRequiredInvoice": RuleDef.model_validate({
+            "display_name": "Review-required invoice",
+            "description": "Describes invoices requiring manual review.",
+            "domains": ["sales"],
+            "subject": "Invoice",
+            "statement": "An invoice may require review.",
+            "outcome": {"name": "review_required", "description": "Invoice requires review."},
+        }),
+    }
+    rule_tbox = tbox.model_copy(update={"version": 3, "rules": rules})
+    created_services = []
+
+    def service_factory(tbox_path, abox, embedding_cfg):
+        service = OdaService(rule_tbox, engine)
+
+        def must_not_run(*args, **kwargs):
+            raise AssertionError("/ontology must not execute Rules")
+
+        service.evaluate_rule = must_not_run
+        created_services.append(service)
+        return service
+
+    app = create_web_app(service_factory, lambda cfg: None, _defaults())
+    return app, created_services
 
 
 def test_index_serves_html(engine) -> None:
@@ -395,6 +452,79 @@ def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:
     assert "source_role" not in table
     assert "samples" not in table["columns"][0]
     assert "Track" in table["mapped_concepts"]
+
+
+def test_ontology_endpoint_returns_read_only_rule_metadata(engine) -> None:
+    app, created_services = _app_with_rules(engine)
+    response = TestClient(app).get("/ontology")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["tbox"]["summary"]["rules"] == 2
+    assert body["tbox"]["summary"]["evaluable_rules"] == 1
+    assert body["tbox"]["summary"]["semantic_only_rules"] == 1
+
+    evaluable = next(rule for rule in body["tbox"]["rules"] if rule["name"] == "HighValueInvoice")
+    assert evaluable == {
+        "name": "HighValueInvoice",
+        "code": "INV-100",
+        "display_name": "High-value invoice",
+        "description": "Identifies invoices above the configured threshold.",
+        "domains": ["sales"],
+        "subject": "Invoice",
+        "statement": "An invoice matches when its total exceeds the threshold.",
+        "outcome": {"name": "high_value", "description": "Invoice is high value."},
+        "dependencies": {"object_types": ["Invoice"], "rules": ["ReviewRequiredInvoice"]},
+        "constants": [{
+            "name": "minimum_total", "type": "decimal", "value": "100.00",
+            "description": "Minimum invoice total.", "values": None,
+        }],
+        "inputs": [{
+            "name": "as_of", "type": "date", "required": False,
+            "description": "Optional reporting date.", "values": None,
+        }],
+        "state": "evaluable",
+        "implementation": {
+            "kind": "query",
+            "result": {"subject_key": {"invoice_id": "invoice_id"}, "scope_bindings": {}},
+        },
+    }
+    semantic_only = next(rule for rule in body["tbox"]["rules"] if rule["name"] == "ReviewRequiredInvoice")
+    assert semantic_only["state"] == "semantic_only"
+    assert semantic_only["implementation"] is None
+    assert created_services  # the route built its read-only service lazily
+
+
+def test_ontology_rule_payload_excludes_execution_internals_and_credentials(engine) -> None:
+    app, _ = _app_with_rules(engine)
+
+    payload = TestClient(app).get("/ontology").text.lower()
+
+    assert "minimum_total" in payload
+    assert "select" not in payload
+    assert "where" not in payload
+    assert "sql" not in payload
+    assert ":oda@" not in payload
+    assert "sk-test" not in payload
+
+
+def test_ontology_rules_dom_contract_exists() -> None:
+    page = Path("src/oda/transport/web/static/index.html").read_text(encoding="utf-8")
+    source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")
+    styles = Path("src/oda/transport/web/static/style.css").read_text(encoding="utf-8")
+
+    assert 'data-ontology-tab="rules"' in page
+    assert 'id="ontology-rules"' in page
+    assert "function renderRulesBrowser" in source
+    assert "semantic-only" in source
+    assert "evaluable" in source
+    assert "ontology-rule-state" in source
+    assert '"ontology-dependencies"' in source
+    assert '"constants"' in source
+    assert '"inputs"' in source
+    assert 'elem("details", "ontology-implementation")' in source
+    assert ".ontology-rule-state" in styles
+    assert ".ontology-implementation" in styles
 
 
 def test_config_apply_updates_and_drops_sessions(engine) -> None:
