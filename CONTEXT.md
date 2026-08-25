@@ -5,11 +5,11 @@ Ontology-driven agent infrastructure: a service that lets an agent query a proje
 ## Language
 
 **Ontology**:
-A formal description of a domain, split into a schema layer (T-Box) and an instance layer (A-Box), covering the domain's object types, properties, links, and actions.
+A formal description of a domain, split into a schema layer (T-Box) and an instance layer (A-Box), covering the domain's object types, properties, links, actions, and rules.
 _Avoid_: taxonomy, knowledge graph
 
 **T-Box**:
-The schema layer of an ontology — the object types, properties, links, and actions. Declared declaratively (YAML/DSL) and versioned in git.
+The schema layer of an ontology — the object types, properties, links, actions, and rules. Declared declaratively (YAML/DSL) and versioned in git.
 _Avoid_: schema, metamodel
 
 **A-Box**:
@@ -21,7 +21,7 @@ The binding from a T-Box to an existing PostgreSQL schema so that A-Box instance
 _Avoid_: ETL, ingestion, materialization
 
 **Typed object model**:
-The ontology metamodel — four primitives: Object Type, Property, Link, Action.
+The ontology metamodel — five primitives: Object Type, Property, Link, Action, Rule.
 _Avoid_: RDF/OWL, LPG, property graph
 
 **Object Type**:
@@ -48,6 +48,22 @@ _Avoid_: display column, name field
 A named, permissioned operation on an object type with typed inputs and outputs, executable against the mapped database (a parameterized SQL write) or an external HTTP endpoint.
 _Avoid_: method, function, command
 
+**Rule**:
+A T-Box business criterion that states when a business outcome applies to a subject Object Type. A Rule may have a deterministic implementation, but remains a valid business definition without one.
+_Avoid_: saved query, prompt instruction, database constraint
+
+**Rule Implementation**:
+An optional deterministic realization of a Rule. It is distinct from the Rule's authoritative business meaning.
+_Avoid_: rule text, generated SQL, LLM reasoning
+
+**Rule Evaluation**:
+One execution of a Rule against a pinned T-Box snapshot, an A-Box state, and explicit evaluation inputs.
+_Avoid_: inference session, rule trigger
+
+**Rule Match**:
+A positive Rule Evaluation result bound to one subject A-Box instance and its evidence. It is ephemeral unless a separate Object Type and approved process explicitly persist it.
+_Avoid_: tag, stored fact, materialized rule
+
 **Recall**:
 Discovering which T-Box concepts are relevant to the current task, by exact match plus semantic similarity. Targets the T-Box only.
 _Avoid_: lookup, search
@@ -61,7 +77,7 @@ An immutable, content-hash-pinned version of a T-Box that a tenant runs against;
 _Avoid_: live schema, current schema
 
 **Concept card**:
-The unit returned by recall — a compact summary of one Object Type (name, description, and the names of its properties, links, and actions) without full definitions.
+The unit returned by recall — a compact, typed summary of one T-Box concept such as an Object Type or Rule, without its full definition.
 _Avoid_: snippet, summary, hit
 
 **Schema drift**:
