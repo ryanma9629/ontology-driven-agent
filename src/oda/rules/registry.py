@@ -130,6 +130,13 @@ def validate_rule_references(tbox: TBox) -> list[str]:
             step_path = f"{path}.implementation.workflow.steps.{step.id}"
             if step.rule is not None and step.rule not in rule.uses.rules:
                 errors.append(f"{step_path}: workflow rule step {step.rule!r} is not declared in uses.rules")
+            if step.rule is not None and (referenced_rule := tbox.rules.get(step.rule)) is not None:
+                for input_name in step.inputs:
+                    if input_name not in referenced_rule.inputs:
+                        errors.append(
+                            f"{step_path}.inputs.{input_name}: unknown workflow rule input "
+                            f"{input_name!r} for Rule {step.rule!r}"
+                        )
             if step.query is not None:
                 selected = step.query.get("select")
                 if isinstance(selected, str) and selected not in rule.uses.object_types:

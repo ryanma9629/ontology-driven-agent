@@ -247,6 +247,16 @@ def test_workflow_references_and_graph_are_validated(
         parse_tbox(raw)
 
 
+def test_workflow_rule_step_rejects_unknown_input() -> None:
+    raw = _workflow_rule([{"id": "matches", "rule": "OtherRule", "inputs": {"typo": "value"}}])
+    raw["rules"]["OtherRule"] = _v3_rule(
+        inputs={"as_of": {"type": "date", "description": "Assessment date."}}
+    )["rules"]["EligibleCustomer"]
+
+    with pytest.raises(TBoxError, match="unknown workflow rule input 'typo'"):
+        parse_tbox(raw)
+
+
 def test_rule_registry_resolves_names_codes_and_dependency_order_deterministically() -> None:
     raw = _v3_rule(code="R001", uses={"rules": ["Alpha", "Beta"]})
     raw["rules"]["Alpha"] = _v3_rule(code="R002", uses={"rules": ["Gamma"]})["rules"]["EligibleCustomer"]
