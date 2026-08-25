@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 
 import pytest
 
@@ -45,6 +46,7 @@ def test_public_tools_registered(mcp) -> None:
         "property_lookup",
         "list_concepts",
         "column_stats",
+        "evaluate_rule",
     }
 
 
@@ -52,6 +54,47 @@ def test_recall_tool(mcp) -> None:
     result = _call(mcp, "recall_ontology", query="bill")
     assert result["ok"] is True
     assert result["data"]["cards"][0]["name"] == "Invoice"
+
+
+def test_recall_tool_exposes_and_forwards_rule_kinds() -> None:
+    class Service:
+        @contextmanager
+        def admit_tool(self, _tool):
+            yield
+
+        def recall(self, query, **kwargs):
+            assert query == "eligibility"
+            assert kwargs["kinds"] == ["rule"]
+            return {"cards": []}
+
+    result = _call(create_mcp(Service()), "recall_ontology", query="eligibility", kinds=["rule"])
+    assert result == {"ok": True, "data": {"cards": []}}
+
+
+def test_evaluate_rule_tool_uses_standard_envelope_and_admission() -> None:
+    admitted: list[str] = []
+
+    class Service:
+        @contextmanager
+        def admit_tool(self, tool):
+            admitted.append(tool)
+            yield
+
+        def evaluate_rule(self, **kwargs):
+            assert kwargs == {
+                "rule": "EligibleCustomer",
+                "inputs": {},
+                "subjects": None,
+                "limit": None,
+                "cursor": None,
+                "include_evidence": True,
+                "explain": False,
+            }
+            return {"rule": "EligibleCustomer", "matches": []}
+
+    result = _call(create_mcp(Service()), "evaluate_rule", rule="EligibleCustomer")
+    assert result == {"ok": True, "data": {"rule": "EligibleCustomer", "matches": []}}
+    assert admitted == ["evaluate_rule"]
 
 
 def test_expand_tool(mcp) -> None:

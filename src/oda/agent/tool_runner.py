@@ -66,6 +66,17 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             data = service.sample(arguments["concept"], arguments.get("limit", 5))
         elif name == "plan_query":
             data = service.plan_query(arguments["intent"], arguments.get("hints"))
+        elif name == "evaluate_rule":
+            with service.admit_tool("evaluate_rule"):
+                data = service.evaluate_rule(
+                    rule=arguments["rule"],
+                    inputs=arguments.get("inputs", {}),
+                    subjects=arguments.get("subjects"),
+                    limit=arguments.get("limit"),
+                    cursor=arguments.get("cursor"),
+                    include_evidence=arguments.get("include_evidence", True),
+                    explain=arguments.get("explain", False),
+                )
         else:
             hint = repair_hint(name, "unknown_concept", f"unknown tool {name!r}")
             return {

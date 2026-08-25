@@ -50,7 +50,15 @@ class TracePrinter:
             if not result.get("ok"):
                 code = (result.get("error") or {}).get("code", "failed")
                 failure_status = payload.get("failure_status") or "pending"
-                summary = f"{code} ({failure_status})"
+                error = result.get("error") or {}
+                details = error.get("details") or {}
+                if code == "rule_evaluation_incomplete":
+                    summary = (
+                        f"{code} ({failure_status}; {details.get('rule', 'Rule')}; "
+                        f"{details.get('reason', 'incomplete')})"
+                    )
+                else:
+                    summary = f"{code} ({failure_status})"
             else:
                 data = result.get("data") or {}
                 name = payload.get("name")
@@ -75,6 +83,21 @@ class TracePrinter:
                     summary = f"{len(data.get('items') or [])} rows"
                 elif name == "list_concepts":
                     summary = f"{len(data.get('concepts') or [])} concepts"
+                elif name == "evaluate_rule":
+                    rule = data.get("rule", "Rule")
+                    decisions = data.get("decisions")
+                    if isinstance(decisions, list):
+                        states: dict[str, int] = {}
+                        for decision in decisions:
+                            state = str((decision or {}).get("state", "unknown"))
+                            states[state] = states.get(state, 0) + 1
+                        state_summary = ", ".join(
+                            f"{count} {state}" for state, count in states.items()
+                        ) or "0 decisions"
+                    else:
+                        state_summary = f"{len(data.get('matches') or [])} matches"
+                    steps = len((data.get("explanation") or {}).get("steps") or [])
+                    summary = f"{rule}: {state_summary}; {steps} steps"
                 else:
                     summary = "ok"
             self._line(

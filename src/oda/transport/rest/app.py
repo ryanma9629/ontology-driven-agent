@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ...application.service import OdaService
+from ...context.recall.index import OntologyKind
 from ...errors import OdaError, repair_hint
 from ...abox.query.dsl import Query
 from ...runtime.tenants import TenantRegistry
@@ -28,12 +29,12 @@ class RecallRequest(BaseModel):
     domain: Optional[str] = None
     threshold: Optional[float] = None
     token_budget: Optional[int] = None
-    kinds: Optional[list[str]] = None
+    kinds: list[OntologyKind] | None = None
 
 
 class ExpandRequest(BaseModel):
     concept: str
-    kind: Optional[str] = None
+    kind: OntologyKind | None = None
 
 
 class QueryRequest(BaseModel):
@@ -83,7 +84,7 @@ class PropertyLookupRequest(BaseModel):
 
 class ListConceptsRequest(BaseModel):
     domain: Optional[str] = None
-    kind: Optional[str] = None
+    kind: OntologyKind | None = None
 
 
 class ColumnStatsRequest(BaseModel):
@@ -94,6 +95,16 @@ class ColumnStatsRequest(BaseModel):
 class PlanQueryRequest(BaseModel):
     intent: str
     hints: dict = Field(default_factory=dict)
+
+
+class EvaluateRuleRequest(BaseModel):
+    rule: str
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    subjects: list[dict[str, Any]] | None = None
+    limit: int | None = None
+    cursor: str | None = None
+    include_evidence: bool = True
+    explain: bool = False
 
 
 def _api_key(request: Request) -> str:
@@ -283,6 +294,23 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def plan_query(request: Request, req: PlanQueryRequest) -> dict:
         return invoke_tool(request, "plan_query", lambda service: service.plan_query(req.intent, req.hints))
+
+    @app.post("/tools/evaluate_rule")
+    @guard
+    def evaluate_rule(request: Request, req: EvaluateRuleRequest) -> dict:
+        return invoke_tool(
+            request,
+            "evaluate_rule",
+            lambda service: service.evaluate_rule(
+                rule=req.rule,
+                inputs=req.inputs,
+                subjects=req.subjects,
+                limit=req.limit,
+                cursor=req.cursor,
+                include_evidence=req.include_evidence,
+                explain=req.explain,
+            ),
+        )
 
     @app.post("/tools/property_lookup")
     @guard

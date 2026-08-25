@@ -18,6 +18,7 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
         "recall_ontology", "expand", "query_ontology", "invoke_action",
         "ontology_domains", "relate", "property_values", "sample",
         "plan_query", "property_lookup", "list_concepts", "column_stats",
+        "evaluate_rule",
     ]
     for contract in TOOL_CONTRACTS:
         assert contract.rest_path == f"/tools/{contract.name}"
@@ -32,6 +33,33 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     schema = contract_input_schema(recall)
     assert schema["required"] == ["query"]
     assert schema["properties"]["top_k"]["anyOf"][0]["type"] == "integer"
+    assert schema["properties"]["kinds"]["anyOf"][0]["items"]["enum"] == [
+        "object_type", "rule"
+    ]
+
+
+def test_evaluate_rule_contract_uses_the_canonical_request_and_error_surface() -> None:
+    from oda.transport.rest.contracts import TOOL_CONTRACTS, contract_input_schema
+
+    evaluate = next(contract for contract in TOOL_CONTRACTS if contract.name == "evaluate_rule")
+    schema = contract_input_schema(evaluate)
+
+    assert schema["required"] == ["rule"]
+    assert set(schema["properties"]) == {
+        "rule", "inputs", "subjects", "limit", "cursor", "include_evidence", "explain",
+    }
+    assert evaluate.error_codes == (
+        "validation_error",
+        "unknown_rule",
+        "rule_not_executable",
+        "rule_input_missing",
+        "rule_input_invalid",
+        "rule_dependency_cycle",
+        "rule_backend_unsupported",
+        "rule_scope_invalid",
+        "rule_evaluation_incomplete",
+        "db_error",
+    )
 
 
 def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:

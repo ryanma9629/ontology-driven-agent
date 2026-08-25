@@ -5,6 +5,7 @@ The chat endpoint is mocked (httpx MockTransport); no real LLM is used.
 
 from __future__ import annotations
 
+import io
 import json
 
 import httpx
@@ -69,6 +70,7 @@ def test_public_tool_specs_registered() -> None:
         "property_lookup",
         "list_concepts",
         "column_stats",
+        "evaluate_rule",
     }
 
 
@@ -91,6 +93,15 @@ def test_prompt_explains_plan_query_hint_and_having_boundaries() -> None:
     assert "do not rely on plan_query to infer business meaning" in SYSTEM_PROMPT
     assert "having keys must be aggregate aliases" in SYSTEM_PROMPT
     assert "raw field filters belong in where" in SYSTEM_PROMPT
+
+
+def test_prompt_guides_rule_discovery_and_semantic_only_handling() -> None:
+    from oda.agent.prompts import SYSTEM_PROMPT
+
+    assert "Object Types and Rules" in SYSTEM_PROMPT
+    assert "expand a relevant Rule before evaluating it" in SYSTEM_PROMPT
+    assert "semantic-only Rules as business context" in SYSTEM_PROMPT
+    assert "never claim semantic-only Rules were deterministically evaluated" in SYSTEM_PROMPT
 
 
 def test_prompt_requires_multi_question_answers_to_cover_each_subgoal() -> None:
@@ -739,6 +750,88 @@ def test_demo_action_dispatch_forwards_approval_and_dry_run() -> None:
     assert result == {"ok": True, "data": {"dry_run": True}}
     assert captured["args"] == ("Track", "set_unit_price", 1, {"unit_price": 1.29}, "request-1", 42)
     assert captured["kwargs"] == {"dry_run": True}
+
+
+def test_demo_rule_dispatch_forwards_the_full_evaluation_request() -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    captured: dict = {}
+
+    class Service:
+        from contextlib import contextmanager
+
+        @contextmanager
+        def admit_tool(self, _tool):
+            yield
+
+        def evaluate_rule(self, **kwargs):
+            captured.update(kwargs)
+            return {"rule": "EligibleCustomer", "matches": []}
+
+    result = _run_tool(
+        Service(),
+        "evaluate_rule",
+        {
+            "rule": "EligibleCustomer",
+            "inputs": {"as_of": "2026-08-25"},
+            "subjects": [{"customer_id": "c-1"}],
+            "limit": 5,
+            "cursor": "page-2",
+            "include_evidence": False,
+            "explain": True,
+        },
+    )
+
+    assert result == {"ok": True, "data": {"rule": "EligibleCustomer", "matches": []}}
+    assert captured == {
+        "rule": "EligibleCustomer",
+        "inputs": {"as_of": "2026-08-25"},
+        "subjects": [{"customer_id": "c-1"}],
+        "limit": 5,
+        "cursor": "page-2",
+        "include_evidence": False,
+        "explain": True,
+    }
+
+
+def test_trace_summarizes_rule_evaluation_and_incomplete_reason() -> None:
+    from oda.agent.trace import TracePrinter
+
+    stream = io.StringIO()
+    trace = TracePrinter(stream=stream)
+    trace(
+        "tool_finished",
+        {
+            "call_id": "call-rule",
+            "name": "evaluate_rule",
+            "result": {
+                "ok": True,
+                "data": {
+                    "rule": "EligibleCustomer",
+                    "decisions": [{"state": "matched"}, {"state": "not_matched"}],
+                    "explanation": {"steps": [{"id": "query"}, {"id": "result"}]},
+                },
+            },
+        },
+    )
+    trace(
+        "tool_finished",
+        {
+            "call_id": "call-incomplete",
+            "name": "evaluate_rule",
+            "result": {
+                "ok": False,
+                "error": {
+                    "code": "rule_evaluation_incomplete",
+                    "details": {"rule": "EligibleCustomer", "reason": "step_budget"},
+                },
+            },
+        },
+    )
+
+    text = stream.getvalue()
+    assert "EligibleCustomer: 1 matched, 1 not_matched; 2 steps" in text
+    assert "rule_evaluation_incomplete (pending; EligibleCustomer; step_budget)" in text
 
 
 def test_conversation_reports_outcome_and_attempts(service) -> None:

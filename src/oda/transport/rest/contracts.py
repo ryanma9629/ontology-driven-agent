@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from .app import (
     ColumnStatsRequest,
     ExpandRequest,
+    EvaluateRuleRequest,
     InvokeActionRequest,
     ListConceptsRequest,
     PlanQueryRequest,
@@ -344,6 +345,23 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         ColumnStatsRequest,
         "Row, null, distinct, and applicable range or aggregate statistics.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",
+    ),
+    _tool(
+        "evaluate_rule",
+        "Deterministically evaluate one executable T-Box Rule against the current A-Box.",
+        "After expanding a Rule, use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.",
+        EvaluateRuleRequest,
+        "Rule matches or scoped decision states, with optional evidence and an execution explanation.",
+        "validation_error",
+        "unknown_rule",
+        "rule_not_executable",
+        "rule_input_missing",
+        "rule_input_invalid",
+        "rule_dependency_cycle",
+        "rule_backend_unsupported",
+        "rule_scope_invalid",
+        "rule_evaluation_incomplete",
+        "db_error",
     ),
 )
 

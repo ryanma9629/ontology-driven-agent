@@ -11,6 +11,7 @@ from typing import Any, Optional
 from mcp.server.fastmcp import FastMCP
 
 from ..application.service import OdaService
+from ..context.recall.index import OntologyKind
 from .rest.envelope import guard
 
 INSTRUCTIONS = (
@@ -40,13 +41,14 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         domain: Optional[str] = None,
         threshold: Optional[float] = None,
         token_budget: Optional[int] = None,
+        kinds: Optional[list[OntologyKind]] = None,
     ) -> dict:
         """Discover relevant T-Box concepts (exact + semantic, hybrid)."""
         return invoke_tool(
             "recall_ontology",
             lambda: service.recall(
                 query, top_k=top_k, domain=domain,
-                threshold=threshold, token_budget=token_budget,
+                threshold=threshold, token_budget=token_budget, kinds=kinds,
             ),
         )
 
@@ -140,6 +142,35 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         {"partition_by": ["track.genre.name"], "order_by": [{"property": "sold",
         "direction": "desc"}], "per_group": 5}."""
         return invoke_tool("plan_query", lambda: service.plan_query(intent, hints))
+
+    @mcp.tool()
+    @guard
+    def evaluate_rule(
+        rule: str,
+        inputs: Optional[dict] = None,
+        subjects: Optional[list[dict]] = None,
+        limit: Optional[int] = None,
+        cursor: Optional[str] = None,
+        include_evidence: bool = True,
+        explain: bool = False,
+    ) -> dict:
+        """Evaluate one executable Rule after expanding its definition.
+
+        Semantic-only Rules are business context and cannot be deterministically
+        evaluated.
+        """
+        return invoke_tool(
+            "evaluate_rule",
+            lambda: service.evaluate_rule(
+                rule=rule,
+                inputs=inputs or {},
+                subjects=subjects,
+                limit=limit,
+                cursor=cursor,
+                include_evidence=include_evidence,
+                explain=explain,
+            ),
+        )
 
     @mcp.tool()
     @guard
