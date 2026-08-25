@@ -1,32 +1,50 @@
-"""T-Box path search (SPEC §7: the ``relate`` tool).
-
-Finds the shortest link chains between two Object Types by breadth-first
-search over the link graph, navigating bidirectionally (a link's target is
-reachable from both ends — the query engine already navigates both ways).
-Returns hops so the model can write the corresponding DSL query; instance
-data is NOT expanded here (ADR-0007).
-"""
+"""T-Box path search over Object Types and Rules for the ``relate`` tool."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
-from ..errors import OdaError
+from ..context.recall.index import OntologyKind
+from ..rules.introspection import RuleIntrospection
 from ..tbox.model import TBox
 
+Node = tuple[OntologyKind, str]
 
 
+def _adjacency(tbox: TBox) -> dict[Node, list[dict[str, Any]]]:
+    """Build the deterministic mixed discovery graph keyed by ``(kind, name)``."""
+    adj: dict[Node, list[dict[str, Any]]] = {}
 
-def _adjacency(tbox: TBox) -> dict[str, list[tuple[str, str, str, str]]]:
-    """node -> [(neighbor, link_name, direction, cardinality)]."""
-    adj: dict[str, list[tuple[str, str, str, str]]] = {}
+    def add(source: Node, target: Node, edge_type: str, **extra: Any) -> None:
+        adj.setdefault(source, []).append(
+            {
+                "edge_type": edge_type,
+                "from": source[1],
+                "from_kind": source[0],
+                "to": target[1],
+                "to_kind": target[0],
+                **extra,
+            }
+        )
     for name, ot in tbox.object_types.items():
-        adj.setdefault(name, [])
+        source = ("object_type", name)
+        adj.setdefault(source, [])
         for link_name, link in ot.links.items():
-            adj[name].append((link.target, link_name, "forward", link.cardinality))
-            adj.setdefault(link.target, []).append(
-                (name, link_name, "backward", link.cardinality)
-            )
+            target = ("object_type", link.target)
+            add(source, target, "link", link=link_name, direction="forward", cardinality=link.cardinality)
+            add(target, source, "link", link=link_name, direction="backward", cardinality=link.cardinality)
+    for name, rule in tbox.rules.items():
+        source = ("rule", name)
+        add(source, ("object_type", rule.subject), "subject", direction="forward")
+        add(("object_type", rule.subject), source, "subject", direction="backward")
+        for target_name in rule.uses.object_types:
+            target = ("object_type", target_name)
+            add(source, target, "uses_object", direction="forward")
+            add(target, source, "uses_object", direction="backward")
+        for target_name in rule.uses.rules:
+            target = ("rule", target_name)
+            add(source, target, "uses_rule", direction="forward")
+            add(target, source, "uses_rule", direction="backward")
     return adj
 
 
@@ -36,12 +54,12 @@ def relate_paths(
     goal: str,
     max_depth: Optional[int] = None,
     max_paths: Optional[int] = None,
+    kind_start: OntologyKind | None = None,
+    kind_goal: OntologyKind | None = None,
 ) -> list[list[dict[str, Any]]]:
-    """Return up to ``max_paths`` shortest simple link chains from start to goal.
+    """Return up to ``max_paths`` simple mixed-ontology paths from start to goal.
 
-    Each path is a list of hops ``{link, from, to, direction, cardinality}``,
-    ordered shortest-first. ``direction`` is ``forward`` when the link is
-    declared on ``from`` and ``backward`` when it is declared on ``to``.
+    Each path is ordered shortest-first and its nodes have both a name and kind.
     """
     from ..runtime.config import DEFAULT_CONFIG
 
@@ -50,45 +68,34 @@ def relate_paths(
         max_depth = rc.max_path_depth
     if max_paths is None:
         max_paths = rc.max_paths
-    if start not in tbox.object_types:
-        raise OdaError("unknown_concept", f"unknown object type {start!r}")
-    if goal not in tbox.object_types:
-        raise OdaError("unknown_concept", f"unknown object type {goal!r}")
-    if start == goal:
+    resolver = RuleIntrospection(tbox)
+    resolved_start = resolver.resolve(start, kind_start)
+    resolved_goal = resolver.resolve(goal, kind_goal)
+    start_node: Node = (resolved_start.kind, resolved_start.name)
+    goal_node: Node = (resolved_goal.kind, resolved_goal.name)
+    if start_node == goal_node:
         return []
 
     adj = _adjacency(tbox)
     results: list[list[dict[str, Any]]] = []
 
-    def dfs(node: str, hops: list[dict[str, Any]], visited: set[str]) -> None:
+    def dfs(node: Node, hops: list[dict[str, Any]], visited: set[Node]) -> None:
         if len(results) >= max_paths:
             return
-        if node == goal:
+        if node == goal_node:
             results.append(list(hops))
             return
         if len(hops) >= max_depth:
             return
-        for neighbor, link_name, direction, cardinality in adj.get(node, []):
+        for hop in adj.get(node, []):
+            neighbor: Node = (hop["to_kind"], hop["to"])
             if neighbor in visited:
                 continue
             visited.add(neighbor)
-            dfs(
-                neighbor,
-                hops
-                + [
-                    {
-                        "link": link_name,
-                        "from": node,
-                        "to": neighbor,
-                        "direction": direction,
-                        "cardinality": cardinality,
-                    }
-                ],
-                visited,
-            )
+            dfs(neighbor, hops + [hop], visited)
             visited.remove(neighbor)
 
-    dfs(start, [], {start})
+    dfs(start_node, [], {start_node})
     results.sort(key=len)
     return results[:max_paths]
 
@@ -99,6 +106,6 @@ def summarize(hops: list[dict[str, Any]]) -> tuple[list[str], str]:
     parts = [concepts[0]]
     for hop in hops:
         arrow = "->" if hop["direction"] == "forward" else "<-"
-        parts.append(f"-[{hop['link']}]-{arrow}")
+        parts.append(f"-[{hop.get('link', hop['edge_type'])}]-{arrow}")
         parts.append(hop["to"])
     return concepts, " ".join(parts)

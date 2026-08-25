@@ -15,6 +15,72 @@ from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox, parse_tbox
 
 
+def _rule_tbox(*, collision: bool = False):
+    """A deterministic v3 fixture for Rule discovery tests."""
+    object_types = {
+        "Customer": {
+            "description": "A customer.",
+            "source": "customers",
+            "key": {"parts": ["customer_id"]},
+            "title": "customer_id",
+            "domain": "sales",
+            "properties": {
+                "customer_id": {"type": "uuid", "description": "Identity."},
+                "email": {"type": "string", "description": "Email."},
+            },
+        }
+    }
+    if collision:
+        object_types["EligibleCustomer"] = {
+            "description": "A colliding object type.",
+            "source": "eligible_customers",
+            "key": {"parts": ["customer_id"]},
+            "title": "customer_id",
+            "properties": {"customer_id": {"type": "uuid", "description": "Identity."}},
+        }
+    return parse_tbox(
+        {
+            "version": 3,
+            "domains": {"sales": "Sales data."},
+            "object_types": object_types,
+            "rules": {
+                "EligibleCustomer": {
+                    "code": "R-ELIGIBLE",
+                    "display_name": "Eligible customer",
+                    "description": "Identifies eligible customers.",
+                    "domains": ["sales"],
+                    "subject": "Customer",
+                    "statement": "A customer is eligible when its email is present.",
+                    "uses": {"object_types": ["Customer"], "rules": ["EmailVerified"]},
+                    "constants": {
+                        "minimum_score": {"type": "int", "value": 10, "description": "Threshold."}
+                    },
+                    "inputs": {
+                        "as_of": {"type": "date", "description": "Assessment date."}
+                    },
+                    "outcome": {"name": "eligible_customer", "description": "Customer is eligible."},
+                    "implementation": {
+                        "query": {"select": "Customer", "where": {"email": {"$ne": None}}},
+                        "result": {
+                            "subject_key": {"customer_id": "customer_id"},
+                            "scope_bindings": {},
+                        },
+                    },
+                },
+                "EmailVerified": {
+                    "display_name": "Email verified",
+                    "description": "Checks customer email verification.",
+                    "domains": ["sales"],
+                    "subject": "Customer",
+                    "statement": "A customer has a verified email.",
+                    "uses": {"object_types": ["Customer"]},
+                    "outcome": {"name": "email_verified", "description": "Email is verified."},
+                },
+            },
+        }
+    )
+
+
 @pytest.fixture(scope="module")
 def service(engine):
     return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
@@ -79,6 +145,58 @@ def test_expand_unknown_concept(service) -> None:
     with pytest.raises(OdaError) as exc:
         service.expand("Nope")
     assert exc.value.code == "unknown_concept"
+
+
+def test_rule_expand_exposes_semantics_and_evaluability(engine) -> None:
+    service = OdaService(_rule_tbox(), engine)
+
+    definition = service.expand("EligibleCustomer", kind="rule")
+
+    concept = definition["concept"]
+    assert concept["kind"] == "rule"
+    assert concept["semantics"] == {
+        "subject": "Customer",
+        "statement": "A customer is eligible when its email is present.",
+        "outcome": {"name": "eligible_customer", "description": "Customer is eligible."},
+    }
+    assert concept["inputs"]["as_of"]["type"] == "date"
+    assert concept["constants"]["minimum_score"]["value"] == 10
+    assert concept["dependencies"] == {
+        "subject": "Customer", "object_types": ["Customer"], "rules": ["EmailVerified"]
+    }
+    assert concept["implementation_present"] is True
+    assert concept["evaluable"] is True
+    assert concept["snapshot_hash"] == service.snapshot_hash
+
+
+def test_discovery_requires_kind_for_colliding_rule_and_object_type(engine) -> None:
+    service = OdaService(_rule_tbox(collision=True), engine)
+
+    with pytest.raises(OdaError) as exc:
+        service.expand("EligibleCustomer")
+
+    assert exc.value.code == "ambiguous_concept"
+    assert exc.value.details == {
+        "candidates": [
+            {"kind": "object_type", "name": "EligibleCustomer"},
+            {"kind": "rule", "name": "EligibleCustomer"},
+        ]
+    }
+
+
+def test_list_concepts_and_domains_include_rules(engine) -> None:
+    service = OdaService(_rule_tbox(), engine)
+
+    assert {concept["kind"] for concept in service.list_concepts()["concepts"]} == {"object_type", "rule"}
+    assert [concept["name"] for concept in service.list_concepts(kind="rule")["concepts"]] == [
+        "EligibleCustomer", "EmailVerified"
+    ]
+    assert service.list_concepts(domain="sales", kind="object_type")["concepts"] == [
+        {"name": "Customer", "kind": "object_type", "domain": "sales", "description": "A customer."}
+    ]
+    assert service.domains()["domains"] == [
+        {"name": "sales", "description": "Sales data.", "object_type_count": 1, "rule_count": 2}
+    ]
 
 
 def test_query_executes(service) -> None:
@@ -522,6 +640,12 @@ def test_property_lookup_finds_concepts_by_property(service) -> None:
 def test_property_lookup_unknown_returns_empty(service) -> None:
     result = service.property_lookup("no_such_field_xyz")
     assert result["concepts"] == []
+
+
+def test_property_lookup_includes_rules_structurally_using_property(engine) -> None:
+    result = OdaService(_rule_tbox(), engine).property_lookup("email")
+
+    assert result["used_by_rules"] == ["EligibleCustomer"]
 
 
 def test_list_concepts_all_and_by_domain(service) -> None:

@@ -9,6 +9,39 @@ from oda.context.relate import relate_paths
 from oda.tbox.loader import load_tbox, parse_tbox
 
 
+def _rule_tbox():
+    return parse_tbox(
+        {
+            "version": 3,
+            "object_types": {
+                "Customer": {
+                    "description": "Customer.", "source": "customers",
+                    "key": {"parts": ["id"]}, "title": "id",
+                    "properties": {"id": {"type": "int", "description": "Identity."}},
+                },
+                "Invoice": {
+                    "description": "Invoice.", "source": "invoices",
+                    "key": {"parts": ["id"]}, "title": "id",
+                    "properties": {"id": {"type": "int", "description": "Identity."}},
+                },
+            },
+            "rules": {
+                "EligibleCustomer": {
+                    "display_name": "Eligible customer", "description": "Eligibility.",
+                    "subject": "Customer", "statement": "Customer is eligible.",
+                    "uses": {"object_types": ["Invoice"], "rules": ["InvoicePaid"]},
+                    "outcome": {"name": "eligible", "description": "Eligible."},
+                },
+                "InvoicePaid": {
+                    "display_name": "Invoice paid", "description": "Payment.",
+                    "subject": "Invoice", "statement": "Invoice is paid.",
+                    "outcome": {"name": "paid", "description": "Paid."},
+                },
+            },
+        }
+    )
+
+
 @pytest.fixture(scope="module")
 def tbox():
     return load_tbox("examples/chinook/tbox.yaml")
@@ -91,3 +124,29 @@ def test_relate_no_path() -> None:
         }
     )
     assert relate_paths(mini, "X", "Y") == []
+
+
+def test_relate_rules_expose_typed_dependency_edges() -> None:
+    paths = relate_paths(
+        _rule_tbox(), "EligibleCustomer", "InvoicePaid", kind_start="rule", kind_goal="rule"
+    )
+
+    assert paths[0] == [{
+        "edge_type": "uses_rule", "from": "EligibleCustomer", "from_kind": "rule",
+        "to": "InvoicePaid", "to_kind": "rule", "direction": "forward",
+    }]
+
+
+def test_relate_rule_to_object_returns_typed_nodes() -> None:
+    paths = relate_paths(
+        _rule_tbox(), "EligibleCustomer", "Invoice", kind_start="rule", kind_goal="object_type"
+    )
+
+    assert paths[0] == [{
+        "edge_type": "uses_object", "from": "EligibleCustomer", "from_kind": "rule",
+        "to": "Invoice", "to_kind": "object_type", "direction": "forward",
+    }]
+    subject_path = relate_paths(
+        _rule_tbox(), "EligibleCustomer", "Customer", kind_start="rule", kind_goal="object_type"
+    )
+    assert subject_path[0][0]["edge_type"] == "subject"

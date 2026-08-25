@@ -27,7 +27,9 @@ from ..context.planning import QueryPlanner
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash
 from ..context.recall.embed import Embedder
 from ..context.relate import relate_paths, summarize
+from ..context.recall.index import OntologyKind
 from ..errors import OdaError
+from ..rules.introspection import RuleIntrospection
 from ..runtime.config import DEFAULT_CONFIG, OdaConfig
 from ..tbox.loader import load_tbox
 from ..tbox.model import TBox
@@ -118,6 +120,7 @@ class OdaService:
             config=self._config,
             emit=self._emit,
         )
+        self._introspection = RuleIntrospection(self.tbox)
         self._actions = ActionOperations(
             tbox=self.tbox,
             engine=self._engine,
@@ -315,8 +318,13 @@ class OdaService:
     def property_lookup(self, property: str) -> dict:
         return self._exploration.property_lookup(property)
 
-    def list_concepts(self, domain: Optional[str] = None) -> dict:
-        return self._exploration.list_concepts(domain)
+    def list_concepts(
+        self, domain: Optional[str] = None, kind: OntologyKind | None = None
+    ) -> dict:
+        concepts = self._exploration.list_concepts(domain, kind)["concepts"]
+        if kind in (None, "rule"):
+            concepts.extend(self._introspection.list_rules(domain))
+        return {"concepts": concepts}
 
     def column_stats(
         self, concept: str, property: Optional[str] = None
@@ -339,25 +347,37 @@ class OdaService:
 
     # -- relate (T-Box path search) ------------------------------------
 
-    def relate(self, concept_a: str, concept_b: str) -> dict:
+    def relate(
+        self,
+        concept_a: str,
+        concept_b: str,
+        kind_a: OntologyKind | None = None,
+        kind_b: OntologyKind | None = None,
+    ) -> dict:
         rc = self._config.relate
         paths = relate_paths(
             self.tbox, concept_a, concept_b,
             max_depth=rc.max_path_depth, max_paths=rc.max_paths,
+            kind_start=kind_a, kind_goal=kind_b,
         )
-        counts: dict[str, Any] = {}
+        counts: dict[tuple[str, str], Any] = {}
         for path in paths:
             for hop in path:
-                if hop["to"] not in counts:
-                    counts[hop["to"]] = self._count_concept(hop["to"])
+                key = (hop["to_kind"], hop["to"])
+                if key not in counts:
+                    counts[key] = self._count_concept(hop["to"]) if hop["to_kind"] == "object_type" else None
         result_paths = []
         for path in paths:
             concepts, summary = summarize(path)
             result_paths.append(
                 {
                     "concepts": concepts,
+                    "nodes": [
+                        {"name": path[0]["from"], "kind": path[0]["from_kind"]},
+                        *[{"name": hop["to"], "kind": hop["to_kind"]} for hop in path],
+                    ],
                     "hops": [
-                        {**hop, "count": counts[hop["to"]]} for hop in path
+                        {**hop, "count": counts[(hop["to_kind"], hop["to"])]} for hop in path
                     ],
                     "summary": summary,
                 }
@@ -371,8 +391,13 @@ class OdaService:
 
     # -- expand ---------------------------------------------------------
 
-    def expand(self, concept: str) -> dict:
-        return self._exploration.expand(concept)
+    def expand(self, concept: str, kind: OntologyKind | None = None) -> dict:
+        resolved = self._introspection.resolve(concept, kind)
+        if resolved.kind == "rule":
+            return self._introspection.expand_rule(resolved.name, self.snapshot_hash)
+        result = self._exploration.expand(resolved.name)
+        result["concept"]["kind"] = "object_type"
+        return result
 
     # -- query ----------------------------------------------------------
 
@@ -515,7 +540,12 @@ class OdaService:
     def domains(self) -> dict:
         return {
             "domains": [
-                {"name": name, "description": description}
+                {
+                    "name": name,
+                    "description": description,
+                    "object_type_count": sum(ot.domain == name for ot in self.tbox.object_types.values()),
+                    "rule_count": sum(name in rule.domains for rule in self.tbox.rules.values()),
+                }
                 for name, description in self.tbox.domains.items()
             ]
         }

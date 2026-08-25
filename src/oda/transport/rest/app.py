@@ -33,6 +33,7 @@ class RecallRequest(BaseModel):
 
 class ExpandRequest(BaseModel):
     concept: str
+    kind: Optional[str] = None
 
 
 class QueryRequest(BaseModel):
@@ -61,6 +62,8 @@ class FeedbackRequest(BaseModel):
 class RelateRequest(BaseModel):
     concept_a: str
     concept_b: str
+    kind_a: Optional[str] = None
+    kind_b: Optional[str] = None
 
 
 class PropertyValuesRequest(BaseModel):
@@ -80,6 +83,7 @@ class PropertyLookupRequest(BaseModel):
 
 class ListConceptsRequest(BaseModel):
     domain: Optional[str] = None
+    kind: Optional[str] = None
 
 
 class ColumnStatsRequest(BaseModel):
@@ -223,7 +227,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/expand")
     @guard
     def expand(request: Request, req: ExpandRequest) -> dict:
-        return invoke_tool(request, "expand", lambda service: service.expand(req.concept))
+        return invoke_tool(request, "expand", lambda service: service.expand(req.concept, req.kind))
 
     @app.post("/tools/query_ontology")
     @guard
@@ -259,7 +263,11 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/relate")
     @guard
     def relate(request: Request, req: RelateRequest) -> dict:
-        return invoke_tool(request, "relate", lambda service: service.relate(req.concept_a, req.concept_b))
+        return invoke_tool(
+            request, "relate", lambda service: service.relate(
+                req.concept_a, req.concept_b, req.kind_a, req.kind_b
+            )
+        )
 
     @app.post("/tools/property_values")
     @guard
@@ -284,7 +292,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/list_concepts")
     @guard
     def list_concepts(request: Request, req: ListConceptsRequest) -> dict:
-        return invoke_tool(request, "list_concepts", lambda service: service.list_concepts(req.domain))
+        return invoke_tool(request, "list_concepts", lambda service: service.list_concepts(req.domain, req.kind))
 
     @app.post("/tools/column_stats")
     @guard

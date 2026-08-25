@@ -13,6 +13,7 @@ from typing import Any, Callable, Optional
 import sqlalchemy as sa
 
 from ..errors import OdaError
+from ..rules.registry import walk_rule_template
 from ..tbox.model import TBox
 from .backends.relational.compiler import (
     _JSONPATH_RE,
@@ -81,9 +82,23 @@ class ExplorationOperations:
                         "description": prop.description,
                     }
                 )
-        return {"concepts": concepts}
+        used_by_rules = []
+        for name, rule in self._tbox.rules.items():
+            implementation = rule.implementation
+            if implementation is None:
+                continue
+            templates = [implementation.query] if implementation.query is not None else []
+            if implementation.workflow is not None:
+                templates.extend(step.query for step in implementation.workflow.steps if step.query is not None)
+            if any(property in path for template in templates for path, _ in walk_rule_template(template)):
+                used_by_rules.append(name)
+        return {"concepts": concepts, "used_by_rules": used_by_rules}
 
-    def list_concepts(self, domain: Optional[str] = None) -> dict:
+    def list_concepts(self, domain: Optional[str] = None, kind: Optional[str] = None) -> dict:
+        if kind not in (None, "object_type", "rule"):
+            raise OdaError("validation_error", "kind must be object_type or rule")
+        if kind == "rule":
+            return {"concepts": []}
         concepts = []
         for name, object_type in self._tbox.object_types.items():
             if domain is not None and object_type.domain != domain:
@@ -91,6 +106,7 @@ class ExplorationOperations:
             concepts.append(
                 {
                     "name": name,
+                    "kind": "object_type",
                     "domain": object_type.domain,
                     "description": object_type.description,
                 }
