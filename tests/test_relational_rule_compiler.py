@@ -286,3 +286,23 @@ def test_native_execution_counts_every_intermediate_plan_node(relational_tbox, e
         RelationalRulePlanOptimizer(relational_tbox, engine).execute(plan, RuleBudget(maximum=2))
 
     assert exc.value.code == "rule_evaluation_incomplete"
+
+
+def test_native_node_budget_uses_bounded_probes_not_full_counts(relational_tbox, engine) -> None:
+    statements: list[str] = []
+
+    def capture_sql(_connection, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement.lower())
+
+    sa.event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        plan = RuleCompiler(relational_tbox).compile("All_OfRule", {})
+        with pytest.raises(OdaError):
+            RelationalRulePlanOptimizer(relational_tbox, engine).execute(
+                plan, RuleBudget(maximum=2)
+            )
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", capture_sql)
+
+    assert any("limit" in statement for statement in statements)
+    assert not any("count(" in statement for statement in statements)

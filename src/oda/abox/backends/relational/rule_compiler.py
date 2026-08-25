@@ -72,20 +72,23 @@ class RelationalRulePlanOptimizer:
             node.id: self._compose(node.id, by_id, ctes, {})
             for node in plan.nodes
         }
-        statement = composed[plan.result_step].subquery("rule_subjects")
-        rows_statement = sa.select(statement.c.subject_key).limit(budget.maximum + 1)
+        values: list[Any] = []
         with self._engine.connect() as connection:
             for node in plan.nodes:
-                count_statement = sa.select(sa.func.count()).select_from(
-                    composed[node.id].subquery(f"{node.id}_rows")
+                remaining = budget.maximum - budget.used
+                node_statement = composed[node.id].subquery(f"{node.id}_rows")
+                probe_statement = sa.select(node_statement.c.subject_key).limit(
+                    remaining + 1
                 )
+                node_values = list(connection.execute(probe_statement).scalars())
                 self._account_rows(
                     budget,
-                    int(connection.execute(count_statement).scalar_one()),
+                    len(node_values),
                     plan,
                     node.id,
                 )
-            values = list(connection.execute(rows_statement).scalars())
+                if node.id == plan.result_step:
+                    values = node_values
         part = plan.subject_key_parts[0]
         records = {
             ((part, value),): RuleMatch({part: value}, {}, ())
