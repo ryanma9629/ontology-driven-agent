@@ -189,6 +189,224 @@ Each action needs:
 Use `dry_run` through `invoke_action` for previews. Write actions are
 approval-gated unless policy allows them.
 
+## Rules (T-Box v3)
+
+A Rule is a business criterion for a subject Object Type. Rules require
+`version: 3`; v1 and v2 files remain readable but cannot declare top-level
+`rules`.
+
+The `statement` is the authoritative, human-readable criterion. The `outcome`
+is the stable name and description for a positive match. An `implementation`
+is optional: a semantic-only Rule is still indexed, recalled, expanded, and
+related, but `evaluate_rule` returns `rule_not_executable`. Do not turn a
+missing implementation into an agent-generated query at runtime.
+
+An executable Rule is deterministic and intentionally bounded. It may use only
+the existing Query DSL and the workflow forms below. It does not accept
+arbitrary SQL, Python, JavaScript, string interpolation, continuous evaluation,
+or a second condition language.
+
+### Semantic-only Rule
+
+This complete valid YAML defines a Rule without an implementation:
+
+```yaml
+version: 3
+domains:
+  customer: "Customer profiles and review criteria."
+object_types:
+  Customer:
+    description: "A person or company that buys products."
+    domain: customer
+    source: customer
+    key: {parts: [customer_id]}
+    title: customer_id
+    properties:
+      customer_id: {type: int, description: "Stable customer identity."}
+rules:
+  CustomerNeedsReview:
+    display_name: "Customer needs review"
+    description: "Captures the documented policy for customers needing review."
+    subject: Customer
+    statement: "A customer needs review under the approved business policy."
+    outcome:
+      name: customer_needs_review
+      description: "The customer requires a business review."
+```
+
+### Constants, inputs, and exact template nodes
+
+Constants are immutable parts of Rule identity: callers cannot override them.
+Inputs are typed scalar values supplied for one evaluation, such as an
+assessment date. Use scalar types supported by T-Box properties; enum inputs
+and constants also declare their permitted `values`.
+
+Bind a value only with an exact one-key mapping: `{"$input": name}` or
+`{"$constant": name}`. The mapping must contain no other keys. The binder
+recurses through Query DSL data, but never evaluates strings, arithmetic, SQL,
+or code. For example, `"total >= $constant.minimum_total"` is invalid; use a
+Query DSL comparison with `{"$constant": minimum_total}` instead.
+
+### Single Query Rule
+
+A single Query implementation has exactly one `query` (not a `workflow`) and
+a mapping-form `scope_bindings`. `result.subject_key` maps every key part of the
+subject Object Type to a field produced by the Query. `scope_bindings` maps a
+subject key part to a Query property path where a requested subject can be
+safely injected.
+
+```yaml
+version: 3
+domains:
+  sales: "Invoices and sale amounts."
+object_types:
+  Invoice:
+    description: "A bill issued for a completed purchase."
+    domain: sales
+    source: invoice
+    key: {parts: [invoice_id]}
+    title: invoice_id
+    properties:
+      invoice_id: {type: int, description: "Stable invoice identity."}
+      total: {type: decimal, description: "Total amount billed."}
+      issued_on: {type: date, description: "Date the invoice was issued."}
+rules:
+  HighValueInvoice:
+    display_name: "High-value invoice"
+    description: "Identifies invoices meeting the fixed review threshold."
+    aliases: [large invoice]
+    domains: [sales]
+    subject: Invoice
+    statement: "An invoice matches when its total meets the immutable threshold."
+    uses: {object_types: [Invoice], rules: []}
+    constants:
+      minimum_total:
+        type: decimal
+        value: "1000.00"
+        description: "Fixed amount at which an invoice is considered high value."
+    inputs:
+      as_of:
+        type: date
+        description: "Latest invoice issue date included in this evaluation."
+    outcome:
+      name: high_value_invoice
+      description: "The invoice meets the high-value review threshold."
+    implementation:
+      query:
+        select: Invoice
+        where:
+          issued_on: {$lte: {"$input": as_of}}
+          total: {$gte: {"$constant": minimum_total}}
+        project: [invoice_id, total, issued_on]
+      result:
+        subject_key: {invoice_id: invoice_id}
+        scope_bindings: {invoice_id: invoice_id}
+```
+
+### Composite workflow Rule
+
+A workflow implementation has exactly one `workflow` (not a top-level
+`query`). Each step has exactly one of `query`, `rule`, or `combine`; `inputs`
+are permitted only on a `rule` step. A `combine` uses `all_of` (intersection),
+`any_of` (union), or `exclude` (first set minus subsequent sets). Declare every
+selected Object Type in `uses.object_types` and every dependency Rule in
+`uses.rules`.
+
+For workflow form, `scope_bindings` is a list. Each binding names a Query
+`step`, one subject-key field, and a `to_filter` Query property path. It never
+injects scope into a Rule step or a combine step.
+
+```yaml
+version: 3
+domains:
+  sales: "Invoices and sale amounts."
+object_types:
+  Invoice:
+    description: "A bill issued for a completed purchase."
+    domain: sales
+    source: invoice
+    key: {parts: [invoice_id]}
+    title: invoice_id
+    properties:
+      invoice_id: {type: int, description: "Stable invoice identity."}
+      total: {type: decimal, description: "Total amount billed."}
+rules:
+  InvoiceOverMinimum:
+    display_name: "Invoice over minimum"
+    description: "Finds invoices above the fixed amount used for this example."
+    subject: Invoice
+    statement: "An invoice matches when its total is at least 1000.00."
+    uses: {object_types: [Invoice], rules: []}
+    constants:
+      minimum_total:
+        type: decimal
+        value: "1000.00"
+        description: "Fixed amount used by the deterministic example."
+    outcome:
+      name: invoice_over_minimum
+      description: "The invoice is above the fixed amount."
+    implementation:
+      query:
+        select: Invoice
+        where: {total: {$gte: {"$constant": minimum_total}}}
+        project: [invoice_id, total]
+      result:
+        subject_key: {invoice_id: invoice_id}
+        scope_bindings: {invoice_id: invoice_id}
+  HighValueInvoice:
+    display_name: "High-value invoice"
+    description: "Combines a dependent threshold Rule with the assessed invoice set."
+    subject: Invoice
+    statement: "An assessable invoice matches when it is above the fixed amount."
+    uses: {object_types: [Invoice], rules: [InvoiceOverMinimum]}
+    outcome:
+      name: high_value_invoice
+      description: "The invoice is assessable and above the fixed amount."
+    implementation:
+      workflow:
+        steps:
+          - id: threshold_match
+            rule: InvoiceOverMinimum
+          - id: assessed_invoices
+            query:
+              select: Invoice
+              project: [invoice_id]
+          - id: matched
+            combine: {operator: all_of, inputs: [threshold_match, assessed_invoices]}
+        result_step: matched
+        assessed_step: assessed_invoices
+      result:
+        subject_key: {invoice_id: invoice_id}
+        scope_bindings:
+          - step: assessed_invoices
+            subject_key: invoice_id
+            to_filter: invoice_id
+```
+
+`result_step` is the positive match set. `assessed_step` is optional, but when
+present it establishes the assessed subjects: a scoped subject absent from the
+result is `not_matched` only if it is in that set. Without it, an absent scoped
+subject is `indeterminate`, never implicitly `not_matched`.
+
+Workflow Rule dependencies and combine inputs form an acyclic graph. Recursive
+or cyclic Rule dependencies are rejected rather than repeatedly evaluated.
+
+### Validate Rules
+
+Use strict validation for the structural service contract and lint for
+deterministic authoring-quality warnings:
+
+```bash
+uv run oda validate <tbox.yaml> --strict
+uv run oda tbox-lint <tbox.yaml>
+```
+
+Strict validation checks Rule descriptions, outcomes, inputs, constants,
+references, result keys, template-backed Query DSL, implementation form, and
+workflow graph validity. Lint is non-blocking: it can flag missing aliases,
+unused or undeclared dependencies, and isolated Rules. Fix validation errors
+before service startup; use lint findings as concrete review prompts.
+
 ## Strict validation versus linting
 
 `oda validate --strict` checks whether a T-Box is ready to serve as an Oda

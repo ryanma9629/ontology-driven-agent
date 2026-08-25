@@ -2,7 +2,7 @@
 # Covers every table (11, incl. the playlist_track join), every column
 # (all 43 scalars), all foreign keys, expression properties, aliases,
 # and a mix of read/write/idempotent/http actions.
-version: 2
+version: 3
 
 domains:
   catalog: "The music catalog: artists, albums, tracks, genres, formats."
@@ -503,3 +503,32 @@ object_types:
         inverse: reports_to
         description: "Employees who report to this employee."
         source: { via: reports_to }
+
+rules:
+  HighValueInvoice:
+    display_name: "High-value invoice"
+    description: "Identifies invoices whose recorded total meets the fixed review threshold."
+    aliases: [large invoice]
+    domains: [sales]
+    subject: Invoice
+    statement: "An invoice matches when its total is at least the immutable minimum total."
+    uses:
+      object_types: [Invoice]
+      rules: []
+    constants:
+      minimum_total:
+        type: decimal
+        value: "10.00"
+        description: "Fixed invoice total used by this smoke-test Rule."
+    outcome:
+      name: high_value_invoice
+      description: "The invoice meets the fixed high-value threshold."
+    implementation:
+      query:
+        select: Invoice
+        where:
+          total: {$gte: {"$constant": minimum_total}}
+        project: [invoice_id, total]
+      result:
+        subject_key: {invoice_id: invoice_id}
+        scope_bindings: {invoice_id: invoice_id}

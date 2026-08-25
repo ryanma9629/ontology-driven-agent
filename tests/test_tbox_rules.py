@@ -10,7 +10,7 @@ import pytest
 
 from oda.errors import OdaError
 from oda.rules.registry import RuleRegistry, walk_rule_template
-from oda.tbox.loader import TBoxError, parse_tbox
+from oda.tbox.loader import TBoxError, load_tbox, parse_tbox
 
 
 def _v3_rule(**overrides: object) -> dict[str, object]:
@@ -281,3 +281,12 @@ def test_walk_rule_template_visits_every_nested_value_with_structural_paths() ->
         (("where", "amount", "$lte", "$constant"), "limit"),
         (("project", "0"), "customer_id"),
     ]
+
+
+def test_tracked_chinook_tbox_loads_the_v3_high_value_invoice_rule_strictly() -> None:
+    tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
+
+    rule = tbox.rules["HighValueInvoice"]
+    assert rule.subject == "Invoice"
+    assert rule.implementation is not None
+    assert rule.implementation.query is not None
