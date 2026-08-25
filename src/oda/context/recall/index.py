@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Any, Literal, Optional, Sequence
 
 import sqlalchemy as sa
 
@@ -28,6 +28,7 @@ from .embed import Embedder
 from .errors import RecallError
 
 _WORD_RE = re.compile(r"[a-z0-9_]+")
+OntologyKind = Literal["object_type", "rule"]
 
 
 def tbox_hash(tbox: TBox) -> str:
@@ -40,14 +41,13 @@ def tbox_hash(tbox: TBox) -> str:
 
 @dataclass(frozen=True)
 class ConceptCard:
-    """The recall unit: one Object Type's compact summary (SPEC §7)."""
+    """The recall unit: a compact Object Type or Rule summary."""
 
+    kind: OntologyKind
     name: str
-    domain: Optional[str]
+    domains: tuple[str, ...]
     description: str
-    properties: dict[str, str]  # name -> scalar type
-    links: dict[str, tuple[str, str]]  # name -> (target, cardinality)
-    actions: dict[str, str]  # name -> description
+    payload: dict[str, Any]
     score: float
 
 
@@ -95,20 +95,25 @@ class RecallIndex:
         with self._engine.begin() as conn:
             conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
             conn.execute(sa.text(f'CREATE SCHEMA IF NOT EXISTS "{self._schema}"'))
-            current = conn.execute(
+            columns = dict(conn.execute(
                 sa.text(
                     """
-                    SELECT pg_catalog.format_type(a.atttypid, a.atttypmod)
+                    SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod)
                     FROM pg_attribute a
                     JOIN pg_class c ON c.oid = a.attrelid
                     JOIN pg_namespace n ON n.oid = c.relnamespace
                     WHERE n.nspname = :schema AND c.relname = :table
-                      AND a.attname = 'embedding'
+                      AND a.attname IN ('embedding', 'kind', 'domains')
                     """
                 ),
                 {"schema": self._schema, "table": self._table},
-            ).scalar()
-            if current is not None and current != expected:
+            ).all())
+            current = columns.get("embedding")
+            if columns and (
+                current != expected
+                or columns.get("kind") != "text"
+                or columns.get("domains") != "text[]"
+            ):
                 conn.execute(sa.text(f"DROP TABLE IF EXISTS {self._qualified}"))
                 current = None
             if current is None:
@@ -117,13 +122,13 @@ class RecallIndex:
                         f"""
                         CREATE TABLE {self._qualified} (
                             snapshot_hash TEXT NOT NULL,
+                            kind          TEXT NOT NULL,
                             entry_id      TEXT NOT NULL,
-                            object_type   TEXT NOT NULL,
-                            domain        TEXT,
+                            domains       TEXT[] NOT NULL DEFAULT '{{}}',
                             name          TEXT NOT NULL,
                             tokens        TEXT[] NOT NULL DEFAULT '{{}}',
                             embedding     vector({self._embedder.dimension}) NOT NULL,
-                            PRIMARY KEY (snapshot_hash, entry_id)
+                            PRIMARY KEY (snapshot_hash, kind, entry_id)
                         )
                         """
                     )
@@ -136,24 +141,16 @@ class RecallIndex:
         self.ensure_schema()
         rows = []
         for name, ot in tbox.object_types.items():
-            text = self._blob(name, ot)
-            rows.append(
-                {
-                    "snapshot_hash": snapshot_hash,
-                    "entry_id": name,
-                    "object_type": name,
-                    "domain": ot.domain,
-                    "name": name,
-                    "tokens": self._tokens(name, ot),
-                    "text": text,
-                }
-            )
+            rows.append(self._entry(snapshot_hash, "object_type", name, (ot.domain,) if ot.domain else (), ot))
+        if tbox.version >= 3:
+            for name, rule in tbox.rules.items():
+                rows.append(self._entry(snapshot_hash, "rule", name, tuple(rule.domains), rule))
         embeddings = self._embedder.embed([row["text"] for row in rows])
         insert = sa.text(
             f"""
             INSERT INTO {self._qualified}
-                (snapshot_hash, entry_id, object_type, domain, name, tokens, embedding)
-            VALUES (:snapshot_hash, :entry_id, :object_type, :domain, :name, :tokens,
+                (snapshot_hash, kind, entry_id, domains, name, tokens, embedding)
+            VALUES (:snapshot_hash, :kind, :entry_id, :domains, :name, :tokens,
                     CAST(:embedding AS vector))
             """
         )
@@ -177,6 +174,7 @@ class RecallIndex:
         domain: Optional[str] = None,
         threshold: Optional[float] = None,
         token_budget: Optional[int] = None,
+        kinds: Sequence[OntologyKind] | None = None,
     ) -> RecallResult:
         top_k = self._default_top_k if top_k is None else top_k
         threshold = self._threshold if threshold is None else threshold
@@ -190,7 +188,12 @@ class RecallIndex:
             raise RecallError("validation_error", "threshold must be between 0 and 1")
         if token_budget < 1:
             raise RecallError("validation_error", "token_budget must be >= 1")
+        if kinds is not None and (not kinds or any(kind not in {"object_type", "rule"} for kind in kinds)):
+            raise RecallError("validation_error", "kinds must contain object_type and/or rule")
         top_k = min(top_k, self._hard_cap)
+        selected_kinds: tuple[OntologyKind, ...] = tuple(
+            kinds or (("object_type", "rule") if tbox.version >= 3 else ("object_type",))
+        )  # type: ignore[arg-type]
 
         self.ensure_schema()
         with self._engine.connect() as conn:
@@ -205,25 +208,32 @@ class RecallIndex:
             )
 
         # exact match (in-memory; the T-Box is the source of truth)
-        exact: list[str] = []
+        exact: list[tuple[OntologyKind, str]] = []
         for name, ot in tbox.object_types.items():
-            if domain is not None and ot.domain != domain:
+            if "object_type" not in selected_kinds or (domain is not None and ot.domain != domain):
                 continue
             if self._exact_match(query, name, ot):
-                exact.append(name)
+                exact.append(("object_type", name))
+        if "rule" in selected_kinds:
+            for name, rule in tbox.rules.items():
+                if domain is not None and domain not in rule.domains:
+                    continue
+                if self._exact_match(query, name, rule):
+                    exact.append(("rule", name))
         exact_names = set(exact)
 
         # semantic match (pgvector), excluding exact hits
         query_vec = _vector_literal(self._embedder.embed([query])[0])
         sql = sa.text(
             f"""
-            SELECT entry_id,
+            SELECT kind, entry_id,
                    1 - (embedding <=> CAST(:q AS vector)) AS sim
             FROM {self._qualified}
             WHERE snapshot_hash = :h
               AND 1 - (embedding <=> CAST(:q AS vector)) >= :threshold
-              {"AND domain = :domain" if domain is not None else ""}
-              {"AND NOT (entry_id = ANY(:exact))" if exact_names else ""}
+              AND kind = ANY(:kinds)
+              {"AND :domain = ANY(domains)" if domain is not None else ""}
+              {"AND NOT ((kind, entry_id) IN (SELECT * FROM unnest(CAST(:exact_kinds AS text[]), CAST(:exact_ids AS text[]))))" if exact_names else ""}
             ORDER BY embedding <=> CAST(:q AS vector)
             LIMIT :n
             """
@@ -232,26 +242,27 @@ class RecallIndex:
             "q": query_vec,
             "h": snapshot_hash,
             "threshold": threshold,
-            "n": top_k,
+            "n": top_k, "kinds": list(selected_kinds),
         }
         if domain is not None:
             params["domain"] = domain
         if exact_names:
-            params["exact"] = list(exact_names)
+            params["exact_kinds"] = [kind for kind, _ in exact_names]
+            params["exact_ids"] = [name for _, name in exact_names]
 
         with self._engine.connect() as conn:
             semantic = [
-                (row[0], float(row[1])) for row in conn.execute(sql, params).all()
+                ((row[0], row[1]), float(row[2])) for row in conn.execute(sql, params).all()
             ]
 
         # merge: exact first (T-Box declaration order), then semantic by score
-        ranked: list[tuple[str, float]] = [(name, 1.0) for name in exact]
+        ranked: list[tuple[tuple[OntologyKind, str], float]] = [(entry, 1.0) for entry in exact]
         ranked.extend(semantic)
 
         cards: list[ConceptCard] = []
         total_tokens = 0
-        for name, score in ranked:
-            card = self._card(tbox, name, score)
+        for (kind, name), score in ranked:
+            card = self._card(tbox, kind, name, score)
             tokens = self._card_tokens(card)
             if len(cards) >= top_k:
                 break
@@ -264,6 +275,24 @@ class RecallIndex:
 
     # -- helpers --------------------------------------------------------
 
+    def _entry(
+        self,
+        snapshot_hash: str,
+        kind: OntologyKind,
+        name: str,
+        domains: tuple[str, ...],
+        entry: object,
+    ) -> dict[str, Any]:
+        return {
+            "snapshot_hash": snapshot_hash,
+            "kind": kind,
+            "entry_id": name,
+            "domains": list(domains),
+            "name": name,
+            "tokens": self._tokens(name, entry),
+            "text": self._blob(name, entry, kind),
+        }
+
     def _tokens(self, name: str, ot: object) -> list[str]:
         """Exact-match vocabulary of an Object Type (SPEC §9: name + aliases).
 
@@ -274,6 +303,9 @@ class RecallIndex:
         """
         toks = {name.lower()}
         toks.update(alias.lower() for alias in ot.aliases)
+        if hasattr(ot, "code"):
+            toks.add(ot.code.lower()) if ot.code else None
+            toks.add(ot.display_name.lower())
         return sorted(toks)
 
     def _exact_match(self, query: str, name: str, ot: object) -> bool:
@@ -282,8 +314,13 @@ class RecallIndex:
         tokens = set(self._tokens(name, ot))
         return normalized in tokens or bool(words & tokens)
 
-    def _blob(self, name: str, ot: object) -> str:
+    def _blob(self, name: str, ot: object, kind: OntologyKind) -> str:
         """The semantic embedding text of an Object Type."""
+        if kind == "rule":
+            return (f"{name}. Code: {ot.code or ''}. Display name: {ot.display_name}. "
+                    f"Aliases: {', '.join(ot.aliases)}. {ot.description} Statement: {ot.statement}. "
+                    f"Outcome: {ot.outcome.name} {ot.outcome.description}. Subject: {ot.subject}. "
+                    f"Domains: {', '.join(ot.domains)}. Dependencies: {', '.join(ot.uses.object_types + ot.uses.rules)}.")
         props = ", ".join(f"{p} ({prop.type})" for p, prop in ot.properties.items())
         links = ", ".join(f"{l} -> {link.target}" for l, link in ot.links.items())
         actions = ", ".join(ot.actions.keys())
@@ -292,24 +329,25 @@ class RecallIndex:
             f"Properties: {props}. Links: {links}. Actions: {actions}."
         )
 
-    def _card(self, tbox: TBox, name: str, score: float) -> ConceptCard:
+    def _card(self, tbox: TBox, kind: OntologyKind, name: str, score: float) -> ConceptCard:
+        if kind == "rule":
+            rule = tbox.rules[name]
+            return ConceptCard(kind=kind, name=name, domains=tuple(rule.domains), description=rule.description,
+                payload={"code": rule.code, "display_name": rule.display_name, "subject": rule.subject, "outcome": rule.outcome.model_dump(mode="json"), "evaluable": rule.implementation is not None}, score=score)
         ot = tbox.object_types[name]
         return ConceptCard(
+            kind=kind,
             name=name,
-            domain=ot.domain,
+            domains=(ot.domain,) if ot.domain else (),
             description=ot.description,
-            properties={p: prop.type for p, prop in ot.properties.items()},
-            links={l: (link.target, link.cardinality) for l, link in ot.links.items()},
-            actions={a: action.description for a, action in ot.actions.items()},
+            payload={"domain": ot.domain, "properties": {p: prop.type for p, prop in ot.properties.items()}, "links": {l: (link.target, link.cardinality) for l, link in ot.links.items()}, "actions": {a: action.description for a, action in ot.actions.items()}},
             score=score,
         )
 
     def _card_tokens(self, card: ConceptCard) -> int:
         text = (
             f"{card.name} {card.description} "
-            + " ".join(card.properties)
-            + " ".join(card.links)
-            + " ".join(card.actions)
+            + json.dumps(card.payload, sort_keys=True)
         )
         return len(text) // 4 + 1
 

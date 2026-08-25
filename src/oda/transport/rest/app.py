@@ -28,6 +28,7 @@ class RecallRequest(BaseModel):
     domain: Optional[str] = None
     threshold: Optional[float] = None
     token_budget: Optional[int] = None
+    kinds: Optional[list[str]] = None
 
 
 class ExpandRequest(BaseModel):
@@ -215,7 +216,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             "recall_ontology",
             lambda service: service.recall(
                 req.query, top_k=req.top_k, domain=req.domain,
-                threshold=req.threshold, token_budget=req.token_budget,
+                threshold=req.threshold, token_budget=req.token_budget, kinds=req.kinds,
             ),
         )
 

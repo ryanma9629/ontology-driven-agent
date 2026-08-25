@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import pytest
 import sqlalchemy as sa
+from fastapi.testclient import TestClient
 
 from oda.errors import OdaError
 from oda.abox.query.errors import QueryError
@@ -32,6 +35,37 @@ def test_recall_rejects_invalid_numeric_strings_as_validation_error(service) -> 
     with pytest.raises(OdaError) as exc:
         service.recall("bill", top_k="many")
     assert exc.value.code == "validation_error"
+
+
+def test_recall_forwards_kind_filter(engine) -> None:
+    tbox = parse_tbox(
+        {"version": 3, "object_types": {"Customer": {"description": "Customer.", "source": "customers", "key": {"parts": ["id"]}, "title": "id", "properties": {"id": {"type": "int", "description": "Identity."}}}}, "rules": {"CustomerReview": {"display_name": "Customer review", "description": "Review customers.", "subject": "Customer", "statement": "Customer must be reviewed.", "outcome": {"name": "review", "description": "Review."}}}}
+    )
+    result = OdaService(tbox, engine).recall("customer", kinds=["rule"])
+    assert result["cards"] and {card["kind"] for card in result["cards"]} == {"rule"}
+
+
+def test_rest_recall_request_accepts_and_forwards_kinds() -> None:
+    from oda.runtime.tenants import TenantRegistry
+    from oda.transport.rest.app import create_app
+
+    class StubService:
+        @contextmanager
+        def admit_tool(self, _tool):
+            yield
+
+        def recall(self, query, **kwargs):
+            assert query == "review"
+            assert kwargs["kinds"] == ["rule"]
+            return {"cards": [], "exact_matches": 0}
+
+    registry = TenantRegistry()
+    registry.register_service("test-key", StubService())
+    response = TestClient(create_app(registry)).post(
+        "/tools/recall_ontology", json={"query": "review", "kinds": ["rule"]},
+        headers={"Authorization": "Bearer test-key"},
+    )
+    assert response.json()["ok"] is True
 
 
 def test_expand_full_definition(service) -> None:

@@ -229,11 +229,14 @@ class OdaService:
         domain: Optional[str] = None,
         threshold: Optional[float] = None,
         token_budget: Optional[int] = None,
+        kinds: Optional[list[str]] = None,
     ) -> dict:
         if not isinstance(query, str):
             raise OdaError("validation_error", "query must be a string")
         if domain is not None and not isinstance(domain, str):
             raise OdaError("validation_error", "domain must be a string")
+        if kinds is not None and (not isinstance(kinds, list) or any(not isinstance(kind, str) for kind in kinds)):
+            raise OdaError("validation_error", "kinds must be a list of strings")
         top_k = _recall_int(top_k, "top_k")
         threshold = _recall_float(threshold, "threshold")
         token_budget = _recall_int(token_budget, "token_budget")
@@ -253,6 +256,7 @@ class OdaService:
             domain=domain,
             threshold=threshold,
             token_budget=token_budget,
+            kinds=kinds,
         )
         from ..runtime.metrics import get_metrics
         from ..runtime.tracing import get_tracer
@@ -265,15 +269,17 @@ class OdaService:
             span.set_attribute("exact_matches", result.exact_matches)
             cards = [
                 {
+                    "kind": card.kind,
                     "name": card.name,
-                    "domain": card.domain,
+                    "domains": list(card.domains),
                     "description": card.description,
-                    "properties": card.properties,
-                    "links": {
+                    "payload": {
+                        **card.payload,
+                        **({"links": {
                         name: {"target": target, "cardinality": cardinality}
-                        for name, (target, cardinality) in card.links.items()
+                        for name, (target, cardinality) in card.payload.get("links", {}).items()
+                        }} if card.kind == "object_type" else {}),
                     },
-                    "actions": card.actions,
                     "score": card.score,
                 }
                 for card in result.cards

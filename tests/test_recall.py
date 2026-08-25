@@ -10,7 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from oda.context.recall import HashEmbedder, RecallError, RecallIndex, tbox_hash
-from oda.tbox.loader import load_tbox
+from oda.tbox.loader import load_tbox, parse_tbox
 
 
 @pytest.fixture(scope="module")
@@ -31,6 +31,49 @@ def index(vector_engine):
 @pytest.fixture(scope="module")
 def indexed(index, tbox, snapshot_hash):
     index.index_tbox(tbox, snapshot_hash)
+    return index
+
+
+@pytest.fixture(scope="module")
+def rule_tbox():
+    return parse_tbox(
+        {
+            "version": 3,
+            "domains": {"sales": "Sales records.", "risk": "Risk controls."},
+            "object_types": {
+                "Customer": {
+                    "description": "A customer account.", "domain": "sales", "source": "customers",
+                    "key": {"parts": ["customer_id"]}, "title": "customer_id",
+                    "properties": {"customer_id": {"type": "int", "description": "Identity."}},
+                },
+                "DormantCustomer": {
+                    "description": "An imported dormant customer record.", "domain": "sales", "source": "dormant_customers",
+                    "key": {"parts": ["customer_id"]}, "title": "customer_id",
+                    "properties": {"customer_id": {"type": "int", "description": "Identity."}},
+                },
+            },
+            "rules": {
+                "DormantCustomer": {
+                    "code": "DORMANT-001", "display_name": "Dormant customer review",
+                    "description": "Finds customer accounts with no recent purchases.",
+                    "aliases": ["inactive customer"], "domains": ["sales", "risk"],
+                    "subject": "Customer", "statement": "Customer has not purchased recently.",
+                    "uses": {"object_types": ["Customer"]},
+                    "outcome": {"name": "needs_review", "description": "Needs review."},
+                }
+            },
+        }
+    )
+
+
+@pytest.fixture(scope="module")
+def rule_snapshot_hash(rule_tbox):
+    return tbox_hash(rule_tbox)
+
+
+@pytest.fixture(scope="module")
+def rule_indexed(index, rule_tbox, rule_snapshot_hash):
+    index.index_tbox(rule_tbox, rule_snapshot_hash)
     return index
 
 
@@ -74,7 +117,7 @@ def test_exact_ranks_above_semantic(indexed, tbox, snapshot_hash) -> None:
 
 def test_domain_filter(indexed, tbox, snapshot_hash) -> None:
     result = indexed.recall(tbox, snapshot_hash, "invoice", domain="catalog")
-    assert all(card.domain == "catalog" for card in result.cards)
+    assert all(card.domains == ("catalog",) for card in result.cards)
     assert all(card.name != "Invoice" for card in result.cards)
     result = indexed.recall(tbox, snapshot_hash, "invoice", domain="sales")
     assert result.cards[0].name == "Invoice"
@@ -100,8 +143,9 @@ def test_token_budget_limits_results(indexed, tbox, snapshot_hash) -> None:
 
 def test_card_contents(indexed, tbox, snapshot_hash) -> None:
     card = indexed.recall(tbox, snapshot_hash, "Invoice").cards[0]
-    assert card.properties["total"] == "decimal"
-    assert card.links["customer"] == ("Customer", "N:1")
+    assert card.kind == "object_type"
+    assert card.payload["properties"]["total"] == "decimal"
+    assert card.payload["links"]["customer"] == ("Customer", "N:1")
     assert card.description
 
 
@@ -148,3 +192,39 @@ def test_dimension_change_recreates_table(vector_engine, tbox, snapshot_hash) ->
             )
         ).scalar_one()
     assert dim == "vector(8)"
+
+
+def test_rule_canonical_name_is_an_exact_match(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
+    card = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "DormantCustomer", kinds=["rule"]).cards[0]
+    assert card.kind == "rule" and card.name == "DormantCustomer" and card.score == 1.0
+
+
+@pytest.mark.parametrize("query", ["DORMANT-001", "Dormant customer review", "inactive customer"])
+def test_rule_code_display_name_and_alias_are_exact_matches(rule_indexed, rule_tbox, rule_snapshot_hash, query) -> None:
+    card = rule_indexed.recall(rule_tbox, rule_snapshot_hash, query, kinds=["rule"]).cards[0]
+    assert card.kind == "rule" and card.name == "DormantCustomer" and card.score == 1.0
+
+
+def test_semantic_recall_finds_rule(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
+    cards = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "accounts with no recent purchases", threshold=0.0).cards
+    assert any(card.kind == "rule" and card.name == "DormantCustomer" for card in cards)
+
+
+def test_kind_filter_returns_only_rules(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
+    cards = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "customer", threshold=0.0, kinds=["rule"]).cards
+    assert cards and {card.kind for card in cards} == {"rule"}
+
+
+def test_multi_domain_rule_filtering(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
+    cards = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "inactive customer", domain="risk").cards
+    assert cards[0].kind == "rule" and cards[0].domains == ("sales", "risk")
+
+
+def test_mixed_token_budget_counts_object_types_and_rules(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
+    cards = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "customer", threshold=0.0, token_budget=5).cards
+    assert len(cards) == 1
+
+
+def test_name_collision_returns_distinct_typed_cards(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
+    cards = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "DormantCustomer", threshold=0.0).cards
+    assert {(card.kind, card.name) for card in cards} >= {("object_type", "DormantCustomer"), ("rule", "DormantCustomer")}
