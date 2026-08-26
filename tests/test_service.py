@@ -700,11 +700,14 @@ def test_property_lookup_includes_rules_structurally_using_property(engine) -> N
 
 def test_list_concepts_all_and_by_domain(service) -> None:
     all_concepts = service.list_concepts()
-    assert len(all_concepts["concepts"]) == 10
-    sales = service.list_concepts(domain="sales")
+    assert len(all_concepts["concepts"]) == 11
+    assert any(c["name"] == "HighValueInvoice" and c["kind"] == "rule" for c in all_concepts["concepts"])
+    sales = service.list_concepts(domain="sales", kind="object_type")
     assert {c["name"] for c in sales["concepts"]} == {"Customer", "Invoice", "InvoiceLine"}
     assert all(c["domain"] == "sales" for c in sales["concepts"])
     assert all(c["description"] for c in sales["concepts"])
+    sales_all = service.list_concepts(domain="sales")
+    assert "HighValueInvoice" in {c["name"] for c in sales_all["concepts"]}
 
 
 def test_column_stats_scalar_property(service) -> None:

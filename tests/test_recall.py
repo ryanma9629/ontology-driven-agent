@@ -169,7 +169,7 @@ def test_invalid_arguments(indexed, tbox, snapshot_hash) -> None:
 def test_index_is_idempotent(indexed, tbox, snapshot_hash) -> None:
     first = indexed.index_tbox(tbox, snapshot_hash)
     second = indexed.index_tbox(tbox, snapshot_hash)
-    assert first == second == len(tbox.object_types)
+    assert first == second == len(tbox.object_types) + len(tbox.rules)
 
 
 def test_dimension_change_recreates_table(vector_engine, tbox, snapshot_hash) -> None:

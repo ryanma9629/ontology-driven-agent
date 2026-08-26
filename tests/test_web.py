@@ -368,7 +368,7 @@ def test_tool_trace_stays_with_the_session_that_started_it(engine) -> None:
         service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
         original_expand = service.expand
 
-        def slow_expand(concept):
+        def slow_expand(concept, kind=None):
             tool_started.set()
             release_tool.wait(timeout=5)
             return original_expand(concept)
@@ -435,7 +435,7 @@ def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["config"]["tbox"] == "examples/chinook/tbox.yaml"
-    assert "oda@" not in body["config"]["abox"]
+    assert body["config"]["abox"] == "configured"
     assert body["readiness"]["ok"] is True
     assert body["tbox"]["summary"]["object_types"] == 10
     assert body["tbox"]["summary"]["properties"] == 56
@@ -509,7 +509,14 @@ def test_ontology_rule_payload_discloses_safe_implementation_without_credentials
     assert '"select":"invoice"' in payload
     assert '"where"' in payload
     assert '"backend_available":true' in payload
-    assert "sql" not in payload
+    body = TestClient(app).get("/ontology").json()
+    implementation = next(
+        rule["implementation"]
+        for rule in body["tbox"]["rules"]
+        if rule["name"] == "HighValueInvoice"
+    )
+    assert "sql" not in json.dumps(implementation).lower()
+    assert "postgresql+psycopg" not in payload
     assert ":oda@" not in payload
     assert "sk-test" not in payload
 

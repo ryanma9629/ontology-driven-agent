@@ -43,8 +43,8 @@ def test_gc_removes_old_snapshots_and_index_rows(engine, tbox) -> None:
         conn.execute(
             sa.text(
                 "INSERT INTO oda.recall_index "
-                "(snapshot_hash, entry_id, object_type, name, tokens, embedding) "
-                "VALUES (:h, 'x', 'x', 'x', '{}', :v)"
+                "(snapshot_hash, kind, entry_id, domains, name, tokens, embedding) "
+                "VALUES (:h, 'object_type', 'x', '{}', 'x', '{}', :v)"
             ),
             {"h": h_old, "v": vec128},
         )

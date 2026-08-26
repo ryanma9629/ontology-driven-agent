@@ -130,9 +130,10 @@ def create_web_app(
 
     def _masked_abox(value: str) -> str:
         try:
-            return str(sa.engine.make_url(value).render_as_string(hide_password=True))
+            sa.engine.make_url(value)
+            return "configured"
         except Exception:  # noqa: BLE001 - config may be an unresolved placeholder
-            return value
+            return "configured" if value else ""
 
     def _tbox_payload(service: OdaService) -> dict:
         tbox = service.tbox
