@@ -19,6 +19,8 @@ from ...errors import OdaError
 class OpenAIEmbedder:
     """A Bearer-token, OpenAI-compatible embeddings client."""
 
+    _MAX_BATCH_SIZE = 20
+
     def __init__(
         self,
         base_url: str,
@@ -44,6 +46,15 @@ class OpenAIEmbedder:
         return self._dimension
 
     def embed(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+        vectors: list[Sequence[float]] = []
+        items = list(texts)
+        for start in range(0, len(items), self._MAX_BATCH_SIZE):
+            vectors.extend(
+                self._embed_batch(items[start : start + self._MAX_BATCH_SIZE])
+            )
+        return vectors
+
+    def _embed_batch(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
         response = self._client.post(
             f"{self.base_url}/embeddings",
             json={"model": self.model, "input": list(texts)},

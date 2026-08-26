@@ -62,6 +62,34 @@ def test_results_ordered_by_index() -> None:
     assert embedder.embed(["a", "b"]) == [[1.0], [9.0]]
 
 
+def test_embed_batches_requests_to_provider_limit() -> None:
+    captured_batches: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        batch = json.loads(request.content)["input"]
+        captured_batches.append(batch)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": index, "embedding": [float(len(captured_batches)), float(index)]}
+                    for index, _ in enumerate(batch)
+                ]
+            },
+        )
+
+    embedder = OpenAIEmbedder(
+        "https://example.com/v1", "k", "m", dimension=2, client=_client(handler)
+    )
+    vectors = embedder.embed([f"text-{i}" for i in range(45)])
+
+    assert [len(batch) for batch in captured_batches] == [20, 20, 5]
+    assert len(vectors) == 45
+    assert vectors[0] == [1.0, 0.0]
+    assert vectors[20] == [2.0, 0.0]
+    assert vectors[40] == [3.0, 0.0]
+
+
 def test_dimension_probes_once_when_not_configured() -> None:
     calls: list[httpx.Request] = []
 
@@ -130,6 +158,5 @@ def test_embedder_from_config_values(monkeypatch) -> None:
     embedder = embedder_from_env(config=config)
     assert embedder.model == "m-test"
     assert embedder.base_url == "https://example.com/v1"
-
 
 

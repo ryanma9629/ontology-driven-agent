@@ -360,6 +360,53 @@ def test_query_ontology_lifts_misplaced_include_refs_from_query_dsl(service) -> 
     assert result["data"]["items"][0]["invoice_count"] >= 0
 
 
+def test_query_ontology_accepts_json_string_query_from_agent() -> None:
+    from oda.agent.tool_runner import _normalize_query_arguments
+
+    query, include_refs = _normalize_query_arguments(
+        {
+            "query": json.dumps(
+                {
+                    "select": "Invoice",
+                    "aggregate": [{"function": "count", "alias": "invoice_count"}],
+                }
+            )
+        }
+    )
+
+    assert query == {
+        "select": "Invoice",
+        "aggregate": [{"function": "count", "alias": "invoice_count"}],
+    }
+    assert include_refs is False
+
+
+def test_query_ontology_accepts_json_string_wrapped_tool_payload() -> None:
+    from oda.agent.tool_runner import _normalize_query_arguments
+
+    query, include_refs = _normalize_query_arguments(
+        {
+            "query": json.dumps(
+                {
+                    "query": {
+                        "select": "Invoice",
+                        "aggregate": [
+                            {"function": "count", "alias": "invoice_count"}
+                        ],
+                    },
+                    "include_refs": True,
+                }
+            )
+        }
+    )
+
+    assert query == {
+        "select": "Invoice",
+        "aggregate": [{"function": "count", "alias": "invoice_count"}],
+    }
+    assert include_refs is True
+
+
 def test_query_ontology_top_level_include_refs_wins_over_misplaced_value(service) -> None:
     from oda.agent.tool_runner import _normalize_query_arguments
 

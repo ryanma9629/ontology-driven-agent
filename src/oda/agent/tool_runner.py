@@ -143,6 +143,27 @@ def _normalize_query_arguments(arguments: dict) -> tuple[dict, bool]:
     """
     query = arguments["query"]
     include_refs = arguments.get("include_refs", False)
+    if isinstance(query, str):
+        try:
+            query = json.loads(query)
+        except json.JSONDecodeError as exc:
+            raise OdaError(
+                "validation_error",
+                f"query must be a JSON object, got invalid JSON string: {exc.msg}",
+            ) from exc
+    if isinstance(query, dict) and "query" in query:
+        wrapper = dict(query)
+        query = wrapper.pop("query")
+        if isinstance(query, str):
+            try:
+                query = json.loads(query)
+            except json.JSONDecodeError as exc:
+                raise OdaError(
+                    "validation_error",
+                    f"query.query must be a JSON object, got invalid JSON string: {exc.msg}",
+                ) from exc
+        if "include_refs" in wrapper and "include_refs" not in arguments:
+            include_refs = wrapper["include_refs"]
     if isinstance(query, dict) and "include_refs" in query:
         query = dict(query)
         misplaced = query.pop("include_refs")
