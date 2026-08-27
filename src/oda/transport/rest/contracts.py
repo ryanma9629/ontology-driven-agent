@@ -16,7 +16,6 @@ from pydantic import BaseModel
 
 from .app import (
     ExpandRequest,
-    EvaluateRuleRequest,
     InspectAboxRequest,
     InvokeActionRequest,
     ListConceptsRequest,
@@ -319,23 +318,6 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         ListConceptsRequest,
         "Optional domain names plus object type or Rule [experimental] names and concise descriptions.",
         "validation_error", "db_error",
-    ),
-    _tool(
-        "evaluate_rule",
-        "Deterministically evaluate one executable T-Box Rule [experimental] against the current A-Box.",
-        "After expanding a Rule [experimental], use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.",
-        EvaluateRuleRequest,
-        "Rule [experimental] matches or scoped decision states, with optional evidence and an execution explanation.",
-        "validation_error",
-        "unknown_rule",
-        "rule_not_executable",
-        "rule_input_missing",
-        "rule_input_invalid",
-        "rule_dependency_cycle",
-        "rule_backend_unsupported",
-        "rule_scope_invalid",
-        "rule_evaluation_incomplete",
-        "db_error",
     ),
 )
 

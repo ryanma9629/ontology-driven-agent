@@ -222,43 +222,18 @@ def create_web_app(
                 }
             )
 
-        rules = []
-        for name, rule in tbox.rules.items():
-            implementation = None
-            if rule.implementation is not None:
-                implementation = {
-                    "kind": "query" if rule.implementation.query is not None else "workflow",
-                    "backend_available": service._rule_evaluator.backend_available(name),
-                    **rule.implementation.model_dump(
-                        mode="json", by_alias=True, exclude_none=True
-                    ),
-                }
-            rules.append(
-                {
-                    "name": name,
-                    "code": rule.code,
-                    "display_name": rule.display_name,
-                    "description": rule.description,
-                    "domains": list(rule.domains),
-                    "subject": rule.subject,
-                    "statement": rule.statement,
-                    "outcome": rule.outcome.model_dump(mode="json"),
-                    "dependencies": {
-                        "object_types": list(rule.uses.object_types),
-                        "rules": list(rule.uses.rules),
-                    },
-                    "constants": [
-                        {"name": constant_name, **constant.model_dump(mode="json")}
-                        for constant_name, constant in rule.constants.items()
-                    ],
-                    "inputs": [
-                        {"name": input_name, **input_def.model_dump(mode="json")}
-                        for input_name, input_def in rule.inputs.items()
-                    ],
-                    "state": "evaluable" if implementation is not None else "semantic_only",
-                    "implementation": implementation,
-                }
-            )
+        rules = [
+            {
+                "name": name,
+                "code": rule.code,
+                "display_name": rule.name,
+                "purpose": rule.purpose,
+                "definition": rule.definition,
+                "aliases": list(rule.aliases),
+                "domains": list(rule.domains),
+            }
+            for name, rule in tbox.rules.items()
+        ]
 
         return {
             "summary": {
@@ -268,8 +243,6 @@ def create_web_app(
                 "links": sum(len(ot.links) for ot in tbox.object_types.values()),
                 "actions": sum(len(ot.actions) for ot in tbox.object_types.values()),
                 "rules": len(rules),
-                "evaluable_rules": sum(rule["implementation"] is not None for rule in rules),
-                "semantic_only_rules": sum(rule["implementation"] is None for rule in rules),
             },
             "domains": [
                 {"name": name, "description": description}

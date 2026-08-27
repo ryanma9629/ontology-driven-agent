@@ -54,14 +54,6 @@ def test_ready_checks_tbox_database_and_pgvector(client) -> None:
         "checks": {
             "tenants": [{"tbox": "ok", "database": "ok", "pgvector": "ok"}]
         },
-        "rules": {
-            "total": 1,
-            "semantic_only": 0,
-            "declared_executable": 1,
-            "backend_available": 1,
-            "backend_unavailable": 0,
-            "status": "ok",
-        },
     }
 
 
@@ -89,81 +81,8 @@ def test_query_ok_envelope(client) -> None:
     assert len(body["data"]["items"]) == 8
 
 
-def test_evaluate_rule_uses_the_standard_success_envelope_and_admission() -> None:
-    calls: dict[str, object] = {}
-
-    class Service:
-        @contextmanager
-        def admit_tool(self, tool):
-            calls["admitted"] = tool
-            yield
-
-        def evaluate_rule(self, **kwargs):
-            calls["arguments"] = kwargs
-            return {"rule": "EligibleCustomer", "matches": []}
-
-    client = _make_client(None, service=Service())
-    body = _post(
-        client,
-        "/tools/evaluate_rule",
-        {
-            "rule": "EligibleCustomer",
-            "inputs": {"as_of": "2026-08-25"},
-            "subjects": [{"customer_id": "c-1"}],
-            "limit": 2,
-            "cursor": "cursor-1",
-            "include_evidence": False,
-            "explain": True,
-        },
-    ).json()
-
-    assert body == {"ok": True, "data": {"rule": "EligibleCustomer", "matches": []}}
-    assert calls == {
-        "admitted": "evaluate_rule",
-        "arguments": {
-            "rule": "EligibleCustomer",
-            "inputs": {"as_of": "2026-08-25"},
-            "subjects": [{"customer_id": "c-1"}],
-            "limit": 2,
-            "cursor": "cursor-1",
-            "include_evidence": False,
-            "explain": True,
-        },
-    }
-
-
-@pytest.mark.parametrize(
-    "code",
-    [
-        "unknown_rule",
-        "rule_not_executable",
-        "rule_input_missing",
-        "rule_input_invalid",
-        "rule_dependency_cycle",
-        "rule_backend_unsupported",
-        "rule_scope_invalid",
-        "rule_evaluation_incomplete",
-    ],
-)
-def test_evaluate_rule_errors_use_the_standard_envelope(code) -> None:
-    class Service:
-        @contextmanager
-        def admit_tool(self, _tool):
-            yield
-
-        def evaluate_rule(self, **_kwargs):
-            raise OdaError(code, f"{code} message", details={"reason": "budget"})
-
-    body = _post(
-        _make_client(None, service=Service()),
-        "/tools/evaluate_rule",
-        {"rule": "EligibleCustomer"},
-    ).json()
-
-    assert body["ok"] is False
-    assert body["error"]["code"] == code
-    assert body["error"]["details"] == {"reason": "budget"}
-    assert body["error"]["hint"]
+def test_rule_evaluation_route_is_not_exposed(client) -> None:
+    assert _post(client, "/tools/evaluate_rule", {"rule": "eligible_customer"}).status_code == 404
 
 
 def test_query_error_envelope(client) -> None:

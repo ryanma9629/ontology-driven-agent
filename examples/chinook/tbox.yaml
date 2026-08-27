@@ -505,30 +505,9 @@ object_types:
         source: { via: reports_to }
 
 rules:
-  HighValueInvoice:
-    display_name: "High-value invoice"
-    description: "Identifies invoices whose recorded total meets the fixed review threshold."
+  high_value_invoice:
+    name: "High-value invoice"
+    purpose: "Identify invoices whose recorded total merits review."
+    definition: "An invoice is high-value when its recorded total is at least 10.00."
     aliases: [large invoice]
     domains: [sales]
-    subject: Invoice
-    statement: "An invoice matches when its total is at least the immutable minimum total."
-    uses:
-      object_types: [Invoice]
-      rules: []
-    constants:
-      minimum_total:
-        type: decimal
-        value: "10.00"
-        description: "Fixed invoice total used by this smoke-test Rule."
-    outcome:
-      name: high_value_invoice
-      description: "The invoice meets the fixed high-value threshold."
-    implementation:
-      query:
-        select: Invoice
-        where:
-          total: {$gte: {"$constant": minimum_total}}
-        project: [invoice_id, total]
-      result:
-        subject_key: {invoice_id: invoice_id}
-        scope_bindings: {invoice_id: invoice_id}

@@ -61,30 +61,8 @@ def test_recall_tool_exposes_and_forwards_rule_kinds() -> None:
     assert result == {"ok": True, "data": {"cards": []}}
 
 
-def test_evaluate_rule_tool_uses_standard_envelope_and_admission() -> None:
-    admitted: list[str] = []
-
-    class Service:
-        @contextmanager
-        def admit_tool(self, tool):
-            admitted.append(tool)
-            yield
-
-        def evaluate_rule(self, **kwargs):
-            assert kwargs == {
-                "rule": "EligibleCustomer",
-                "inputs": {},
-                "subjects": None,
-                "limit": None,
-                "cursor": None,
-                "include_evidence": True,
-                "explain": False,
-            }
-            return {"rule": "EligibleCustomer", "matches": []}
-
-    result = _call(create_mcp(Service()), "evaluate_rule", rule="EligibleCustomer")
-    assert result == {"ok": True, "data": {"rule": "EligibleCustomer", "matches": []}}
-    assert admitted == ["evaluate_rule"]
+def test_rule_evaluation_is_not_exposed_over_mcp(mcp) -> None:
+    assert "evaluate_rule" not in _tool_names(mcp)
 
 
 def test_expand_tool(mcp) -> None:

@@ -21,7 +21,6 @@ from pydantic_core import to_jsonable_python
 from ..abox.actions.operations import ActionOperations, _action_key_params
 from ..abox.backends.relational.compiler import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
 from ..abox.backends.relational.executor import QueryExecutor
-from ..abox.backends.relational.rule_compiler import RelationalRulePlanOptimizer
 from ..abox.exploration import ExplorationOperations
 from ..abox.query.dsl import Query
 from ..context.digest import build_digest
@@ -31,7 +30,6 @@ from ..context.recall.embed import Embedder
 from ..context.relate import relate_paths, summarize
 from ..context.recall.index import OntologyKind
 from ..errors import OdaError
-from ..rules.evaluator import RuleEvaluator
 from ..rules.introspection import RuleIntrospection
 from ..runtime.config import DEFAULT_CONFIG, OdaConfig
 from ..tbox.loader import load_tbox
@@ -124,19 +122,6 @@ class OdaService:
             emit=self._emit,
         )
         self._introspection = RuleIntrospection(self.tbox)
-        self._rule_evaluator = RuleEvaluator(
-            self.tbox,
-            self.snapshot_hash,
-            lambda query, **kwargs: self.query(query, **kwargs),
-            max_steps=self._config.rules.max_steps,
-            max_dependency_depth=self._config.rules.max_dependency_depth,
-            max_subjects_per_call=self._config.rules.max_subjects_per_call,
-            max_intermediate_rows=self._config.rules.max_intermediate_rows,
-            max_matches_per_page=self._config.rules.max_matches_per_page,
-            timeout_seconds=self._config.rules.timeout_seconds,
-            optimizer=RelationalRulePlanOptimizer(self.tbox, self._engine),
-            emit=self._emit,
-        )
         self._actions = ActionOperations(
             tbox=self.tbox,
             engine=self._engine,
@@ -230,7 +215,7 @@ class OdaService:
 
     def readiness(self) -> dict:
         """Check dependencies that must be available before serving tools."""
-        return readiness(self.tbox, self._engine, self._rule_evaluator)
+        return readiness(self.tbox, self._engine)
 
     # -- recall ---------------------------------------------------------
 
@@ -410,11 +395,7 @@ class OdaService:
     def expand(self, concept: str, kind: OntologyKind | None = None) -> dict:
         resolved = self._introspection.resolve(concept, kind)
         if resolved.kind == "rule":
-            return self._introspection.expand_rule(
-                resolved.name,
-                self.snapshot_hash,
-                self._rule_evaluator.backend_available(resolved.name),
-            )
+            return self._introspection.expand_rule(resolved.name, self.snapshot_hash)
         result = self._exploration.expand(resolved.name)
         result["concept"]["kind"] = "object_type"
         return result
@@ -503,29 +484,6 @@ class OdaService:
                     max_distinct=dc.max_distinct, max_values=dc.max_values,
                 )
             return response
-
-    # -- Rule evaluation -------------------------------------------------
-
-    def evaluate_rule(
-        self,
-        rule: str,
-        inputs: dict[str, Any],
-        subjects: list[dict[str, Any]] | None = None,
-        limit: int | None = None,
-        cursor: str | None = None,
-        include_evidence: bool = True,
-        explain: bool = False,
-    ) -> dict[str, Any]:
-        """Evaluate one deterministic T-Box Rule through the Rule evaluator."""
-        return self._rule_evaluator.evaluate(
-            rule,
-            inputs,
-            subjects=subjects,
-            limit=limit,
-            cursor=cursor,
-            include_evidence=include_evidence,
-            explain=explain,
-        )
 
     # -- actions --------------------------------------------------------
 

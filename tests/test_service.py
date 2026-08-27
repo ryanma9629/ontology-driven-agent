@@ -18,8 +18,8 @@ from oda.application.service import OdaService, _query_fingerprint
 from oda.tbox.loader import load_tbox, parse_tbox
 
 
-def _rule_tbox(*, collision: bool = False):
-    """A deterministic v3 fixture for Rule discovery tests."""
+def _rule_tbox():
+    """A v3 fixture for semantic Rule discovery tests."""
     object_types = {
         "Customer": {
             "description": "A customer.",
@@ -33,65 +33,24 @@ def _rule_tbox(*, collision: bool = False):
             },
         }
     }
-    if collision:
-        object_types["EligibleCustomer"] = {
-            "description": "A colliding object type.",
-            "source": "eligible_customers",
-            "key": {"parts": ["customer_id"]},
-            "title": "customer_id",
-            "properties": {"customer_id": {"type": "uuid", "description": "Identity."}},
-        }
     return parse_tbox(
         {
             "version": 3,
             "domains": {"sales": "Sales data."},
             "object_types": object_types,
             "rules": {
-                "EligibleCustomer": {
+                "eligible_customer": {
                     "code": "R-ELIGIBLE",
-                    "display_name": "Eligible customer",
-                    "description": "Identifies eligible customers.",
+                    "name": "Eligible customer",
+                    "purpose": "Describe the approved eligibility concept.",
+                    "definition": "A customer is eligible when their email is present.",
                     "domains": ["sales"],
-                    "subject": "Customer",
-                    "statement": "A customer is eligible when its email is present.",
-                    "uses": {"object_types": ["Customer"], "rules": ["EmailVerified"]},
-                    "constants": {
-                        "minimum_score": {"type": "int", "value": 10, "description": "Threshold."}
-                    },
-                    "inputs": {
-                        "as_of": {"type": "date", "description": "Assessment date."}
-                    },
-                    "outcome": {"name": "eligible_customer", "description": "Customer is eligible."},
-                    "implementation": {
-                        "query": {
-                            "select": "Customer",
-                            "where": {"email": {"$not_null": True}},
-                        },
-                        "result": {
-                            "subject_key": {"customer_id": "customer_id"},
-                            "scope_bindings": {},
-                        },
-                    },
                 },
-                "EmailVerified": {
-                    "display_name": "Email verified",
-                    "description": "Checks customer email verification.",
+                "email_verified": {
+                    "name": "Email verified",
+                    "purpose": "Describe verified contact information.",
+                    "definition": "A customer has a verified email when their contact address is confirmed.",
                     "domains": ["sales"],
-                    "subject": "Customer",
-                    "statement": "A customer has a verified email.",
-                    "uses": {"object_types": ["Customer"]},
-                    "outcome": {"name": "email_verified", "description": "Email is verified."},
-                    "implementation": {
-                        "query": {
-                            "select": "Customer",
-                            "where": {"email": {"$not_null": True}},
-                            "project": ["customer_id"],
-                        },
-                        "result": {
-                            "subject_key": {"customer_id": "customer_id"},
-                            "scope_bindings": {},
-                        },
-                    },
                 },
             },
         }
@@ -122,7 +81,7 @@ def test_recall_rejects_invalid_numeric_strings_as_validation_error(service) -> 
 
 def test_recall_forwards_kind_filter(engine) -> None:
     tbox = parse_tbox(
-        {"version": 3, "object_types": {"Customer": {"description": "Customer.", "source": "customers", "key": {"parts": ["id"]}, "title": "id", "properties": {"id": {"type": "int", "description": "Identity."}}}}, "rules": {"CustomerReview": {"display_name": "Customer review", "description": "Review customers.", "subject": "Customer", "statement": "Customer must be reviewed.", "outcome": {"name": "review", "description": "Review."}}}}
+        {"version": 3, "object_types": {"Customer": {"description": "Customer.", "source": "customers", "key": {"parts": ["id"]}, "title": "id", "properties": {"id": {"type": "int", "description": "Identity."}}}}, "rules": {"customer_review": {"name": "Customer review", "definition": "Customer must be reviewed."}}}
     )
     result = OdaService(tbox, engine).recall("customer", kinds=["rule"])
     assert result["cards"] and {card["kind"] for card in result["cards"]} == {"rule"}
@@ -164,70 +123,19 @@ def test_expand_unknown_concept(service) -> None:
     assert exc.value.code == "unknown_concept"
 
 
-def test_rule_expand_exposes_semantics_and_evaluability() -> None:
+def test_rule_expand_exposes_a_business_definition() -> None:
     service = OdaService(_rule_tbox(), sa.create_engine("sqlite://"))
 
-    definition = service.expand("EligibleCustomer", kind="rule")
+    definition = service.expand("eligible_customer", kind="rule")
 
     concept = definition["concept"]
     assert concept["kind"] == "rule"
-    assert concept["semantics"] == {
-        "subject": "Customer",
-        "statement": "A customer is eligible when its email is present.",
-        "outcome": {"name": "eligible_customer", "description": "Customer is eligible."},
-    }
-    assert concept["inputs"]["as_of"]["type"] == "date"
-    assert concept["constants"]["minimum_score"]["value"] == 10
-    assert concept["dependencies"] == {
-        "subject": "Customer", "object_types": ["Customer"], "rules": ["EmailVerified"]
-    }
-    assert concept["implementation_present"] is True
-    assert concept["evaluable"] is True
-    assert concept["backend_available"] is True
-    assert concept["implementation"] == {
-        "kind": "query",
-        "query": {
-            "select": "Customer",
-            "where": {"email": {"$not_null": True}},
-        },
-        "result": {
-            "subject_key": {"customer_id": "customer_id"},
-            "scope_bindings": {},
-        },
-    }
+    assert concept["name"] == "eligible_customer"
+    assert concept["display_name"] == "Eligible customer"
+    assert concept["purpose"] == "Describe the approved eligibility concept."
+    assert concept["definition"] == "A customer is eligible when their email is present."
+    assert concept["domains"] == ["sales"]
     assert concept["snapshot_hash"] == service.snapshot_hash
-
-
-def test_rule_expand_distinguishes_declaration_from_backend_availability(
-    monkeypatch,
-) -> None:
-    service = OdaService(_rule_tbox(), sa.create_engine("sqlite://"))
-    monkeypatch.setattr(
-        service._rule_evaluator,
-        "backend_available",
-        lambda rule: False,
-    )
-
-    concept = service.expand("EligibleCustomer", kind="rule")["concept"]
-
-    assert concept["implementation_present"] is True
-    assert concept["evaluable"] is True
-    assert concept["backend_available"] is False
-
-
-def test_discovery_requires_kind_for_colliding_rule_and_object_type(engine) -> None:
-    service = OdaService(_rule_tbox(collision=True), engine)
-
-    with pytest.raises(OdaError) as exc:
-        service.expand("EligibleCustomer")
-
-    assert exc.value.code == "ambiguous_concept"
-    assert exc.value.details == {
-        "candidates": [
-            {"kind": "object_type", "name": "EligibleCustomer"},
-            {"kind": "rule", "name": "EligibleCustomer"},
-        ]
-    }
 
 
 def test_list_ontology_entities_and_domains_include_rules(engine) -> None:
@@ -235,7 +143,7 @@ def test_list_ontology_entities_and_domains_include_rules(engine) -> None:
 
     assert {concept["kind"] for concept in service.list_ontology_entities()["concepts"]} == {"object_type", "rule"}
     assert [concept["name"] for concept in service.list_ontology_entities(kind="rule")["concepts"]] == [
-        "EligibleCustomer", "EmailVerified"
+        "eligible_customer", "email_verified"
     ]
     assert service.list_ontology_entities(domain="sales", kind="object_type")["concepts"] == [
         {"name": "Customer", "kind": "object_type", "domain": "sales", "description": "A customer."}
@@ -590,14 +498,14 @@ def test_service_delegates_readiness_to_application_check(service, monkeypatch) 
     expected = {"ok": False, "checks": {"fixture": "called"}}
     passed = {}
 
-    def readiness_check(_tbox, _engine, evaluator):
-        passed["evaluator"] = evaluator
+    def readiness_check(_tbox, _engine):
+        passed["called"] = True
         return expected
 
     monkeypatch.setattr("oda.application.service.readiness", readiness_check, raising=False)
 
     assert service.readiness() == expected
-    assert passed["evaluator"] is service._rule_evaluator
+    assert passed == {"called": True}
 
 
 def test_query_digest_shape_and_preview(service) -> None:
@@ -746,22 +654,22 @@ def test_find_properties_unknown_returns_empty(service) -> None:
     assert result["concepts"] == []
 
 
-def test_find_properties_includes_rules_structurally_using_property(engine) -> None:
+def test_find_properties_does_not_infer_rule_dependencies(engine) -> None:
     result = OdaService(_rule_tbox(), engine).find_properties("email")
 
-    assert result["used_by_rules"] == ["EligibleCustomer", "EmailVerified"]
+    assert "used_by_rules" not in result
 
 
 def test_list_ontology_entities_all_and_by_domain(service) -> None:
     all_concepts = service.list_ontology_entities()
     assert len(all_concepts["concepts"]) == 11
-    assert any(c["name"] == "HighValueInvoice" and c["kind"] == "rule" for c in all_concepts["concepts"])
+    assert any(c["name"] == "high_value_invoice" and c["kind"] == "rule" for c in all_concepts["concepts"])
     sales = service.list_ontology_entities(domain="sales", kind="object_type")
     assert {c["name"] for c in sales["concepts"]} == {"Customer", "Invoice", "InvoiceLine"}
     assert all(c["domain"] == "sales" for c in sales["concepts"])
     assert all(c["description"] for c in sales["concepts"])
     sales_all = service.list_ontology_entities(domain="sales")
-    assert "HighValueInvoice" in {c["name"] for c in sales_all["concepts"]}
+    assert "high_value_invoice" in {c["name"] for c in sales_all["concepts"]}
 
 
 def test_profile_property_stats_scalar_property(service) -> None:

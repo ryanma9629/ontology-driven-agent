@@ -305,7 +305,7 @@ class RecallIndex:
         toks.update(alias.lower() for alias in ot.aliases)
         if hasattr(ot, "code"):
             toks.add(ot.code.lower()) if ot.code else None
-            toks.add(ot.display_name.lower())
+            toks.add(ot.name.lower())
         return sorted(toks)
 
     def _exact_match(self, query: str, name: str, ot: object) -> bool:
@@ -317,10 +317,11 @@ class RecallIndex:
     def _blob(self, name: str, ot: object, kind: OntologyKind) -> str:
         """The semantic embedding text of an Object Type."""
         if kind == "rule":
-            return (f"{name}. Code: {ot.code or ''}. Display name: {ot.display_name}. "
-                    f"Aliases: {', '.join(ot.aliases)}. {ot.description} Statement: {ot.statement}. "
-                    f"Outcome: {ot.outcome.name} {ot.outcome.description}. Subject: {ot.subject}. "
-                    f"Domains: {', '.join(ot.domains)}. Dependencies: {', '.join(ot.uses.object_types + ot.uses.rules)}.")
+            return (
+                f"{name}. Code: {ot.code or ''}. Name: {ot.name}. "
+                f"Aliases: {', '.join(ot.aliases)}. Purpose: {ot.purpose or ''}. "
+                f"Definition: {ot.definition}. Domains: {', '.join(ot.domains)}."
+            )
         props = ", ".join(f"{p} ({prop.type})" for p, prop in ot.properties.items())
         links = ", ".join(f"{l} -> {link.target}" for l, link in ot.links.items())
         actions = ", ".join(ot.actions.keys())
@@ -332,8 +333,14 @@ class RecallIndex:
     def _card(self, tbox: TBox, kind: OntologyKind, name: str, score: float) -> ConceptCard:
         if kind == "rule":
             rule = tbox.rules[name]
-            return ConceptCard(kind=kind, name=name, domains=tuple(rule.domains), description=rule.description,
-                payload={"code": rule.code, "display_name": rule.display_name, "subject": rule.subject, "outcome": rule.outcome.model_dump(mode="json"), "evaluable": rule.implementation is not None}, score=score)
+            return ConceptCard(
+                kind=kind,
+                name=name,
+                domains=tuple(rule.domains),
+                description=rule.definition,
+                payload={"code": rule.code, "display_name": rule.name, "purpose": rule.purpose},
+                score=score,
+            )
         ot = tbox.object_types[name]
         return ConceptCard(
             kind=kind,

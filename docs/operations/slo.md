@@ -18,11 +18,6 @@ intentionally rejected requests: `validation_error`, `permission_denied`, and
 `db_error`, `internal_error`, `timeout`, and `schema_drift` consume the error
 budget. Empty data results do not count as service failures.
 
-`rule_evaluation_incomplete` is a safe, explicit refusal to claim a result after
-an experimental Rule execution bound is reached. Track it with the Rule
-evaluation metrics [experimental] and investigate the configured bound or query
-shape; do not classify it as an empty match result.
-
 ### Latency
 
 Target: mean `query_abox` duration below two seconds and mean non-query

@@ -327,7 +327,6 @@ Ten tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 | `list_ontology_entities` | List domains, object types, or Rules [experimental] | `{domains?: [...], concepts: [...]}` |
 | `inspect_abox` | A-Box inspection with `mode=sample|stats|values` | `{items: [...]}`, property statistics, or `{values: [...]}` / `{properties: ...}` |
 | `plan_abox_query` | Compile explicit analytical hints into validated candidate DSLs or return path-disambiguation candidates | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
-| `evaluate_rule` [experimental] | Deterministically evaluate an executable T-Box Rule | matches or scoped decision states, with optional evidence and explanation |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 

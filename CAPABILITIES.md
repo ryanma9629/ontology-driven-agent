@@ -4,16 +4,12 @@ Oda provides an ontology service that lets agents discover and inspect T-Box
 concepts, retrieve grounded A-Box evidence through its Query DSL, and invoke
 permissioned actions.
 
-## Deterministic Rules [experimental]
+## Semantic Rules [experimental]
 
-Oda supports semantic-only Rules and deterministic Rules expressible by the
-current Query DSL and bounded orchestration. An executable Rule may use typed
-inputs, immutable constants, a single Query, or an acyclic workflow that
-combines Query and dependent-Rule subject sets. A semantic-only Rule remains
-discoverable but cannot be evaluated.
+Rules are retrievable T-Box business definitions. When a question matches a
+Rule, an agent can retrieve its name, purpose, definition, aliases, and
+domains, then use that context to form normal `plan_abox_query` and
+`query_abox` calls. Oda does not execute Rules as a separate rule engine.
 
-This capability is experimental and deliberately not a general-purpose rule
-engine: Oda does not provide continuous evaluation, event scheduling, forward
-chaining, arbitrary SQL, Python, JavaScript, or automatic persistence of Rule
-matches. The current coverage is intentionally bounded rather than complete
-industrial coverage.
+This intentionally keeps policy meaning close to the ontology while avoiding a
+second condition language, rule-specific runtime, or fabricated A-Box evidence.

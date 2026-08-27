@@ -77,6 +77,30 @@ def test_load_trace_questions_accepts_simple_yaml(tmp_path: Path) -> None:
     ]
 
 
+def test_load_trace_sessions_accepts_ordered_sessions(tmp_path: Path) -> None:
+    helper = _eval_helper()
+    path = tmp_path / "sessions.yaml"
+    path.write_text(
+        "sessions:\n"
+        "  - id: investigation\n"
+        "    questions:\n"
+        "      - id: first\n"
+        "        question: Find the customers.\n"
+        "      - question: Where did their money go?\n"
+        "  - id: separate\n"
+        "    questions:\n"
+        "      - question: Analyze a different population.\n",
+        encoding="utf-8",
+    )
+
+    sessions = helper.load_trace_sessions(path)
+
+    assert [(session.id, [question.id for question in session.questions]) for session in sessions] == [
+        ("investigation", ["first", "q2"]),
+        ("separate", ["q1"]),
+    ]
+
+
 def test_chinook_demo_question_suites_are_loadable() -> None:
     helper = _eval_helper()
 
@@ -263,19 +287,12 @@ def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(se
         "plan_abox_query",
         "find_properties",
         "list_ontology_entities",
-        "evaluate_rule",
     ]
     assert next(item for item in summary["tools"] if item["tool"] == "query_abox") == {
         "tool": "query_abox",
         "calls": 2,
         "failures": 1,
         "repairs": 1,
-    }
-    assert next(item for item in summary["tools"] if item["tool"] == "evaluate_rule") == {
-        "tool": "evaluate_rule",
-        "calls": 0,
-        "failures": 0,
-        "repairs": 0,
     }
 
 
@@ -330,7 +347,7 @@ def test_write_json_report_contains_records_and_summary(tmp_path: Path) -> None:
     assert report["suite"] == "objective"
     assert report["questions_path"] == "examples/chinook/demo_questions.yaml"
     assert report["records"] == records
-    assert len(report["summary"]["tools"]) == 10
+    assert len(report["summary"]["tools"]) == 9
 
 
 def test_chinook_eval_shell_script_exposes_help() -> None:
@@ -342,13 +359,14 @@ def test_chinook_eval_shell_script_exposes_help() -> None:
     )
 
     assert result.returncode == 0
-    assert "Run Chinook demo questions" in result.stdout
+    assert "Run demo questions" in result.stdout
     assert "--suite" in result.stdout
     assert "objective" in result.stdout
     assert "analysis" in result.stdout
     assert "boundary" in result.stdout
     assert "--json" in result.stdout
     assert "--jsonl" not in result.stdout
+    assert "--sessions" in result.stdout
 
 
 def test_chinook_eval_defaults_to_example_local_json_report() -> None:
@@ -357,3 +375,43 @@ def test_chinook_eval_defaults_to_example_local_json_report() -> None:
     args = helper.build_parser().parse_args([])
 
     assert Path(args.json) == Path(helper.__file__).resolve().with_name("eval-report.json")
+
+
+def test_demo_trace_sessions_preserve_context_within_a_session_and_isolate_sessions(service) -> None:
+    helper = _eval_helper()
+    requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=_content_response("done"))
+
+    chat = ChatClient(
+        "https://example.com/v1",
+        "sk-test",
+        "qwen-test",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    records = helper.run_demo_trace_sessions(
+        [
+            {"id": "investigation", "questions": [
+                {"id": "first", "question": "Find the customers."},
+                {"id": "follow_up", "question": "Where did their money go?"},
+            ]},
+            {"id": "isolated", "questions": [
+                {"id": "separate", "question": "Analyze a different population."},
+            ]},
+        ],
+        service,
+        chat,
+    )
+
+    assert [(record["session_id"], record["session_question_index"]) for record in records] == [
+        ("investigation", 1), ("investigation", 2), ("isolated", 1),
+    ]
+    second_contents = [message["content"] for message in requests[1]["messages"]]
+    assert "Find the customers." in second_contents
+    assert "Where did their money go?" in second_contents
+    third_contents = [message["content"] for message in requests[2]["messages"]]
+    assert "Analyze a different population." in third_contents
+    assert "Find the customers." not in third_contents

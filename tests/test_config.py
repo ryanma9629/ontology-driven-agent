@@ -22,8 +22,6 @@ def test_defaults_without_file_or_env(monkeypatch) -> None:
     assert config.rate_limit.requests_per_minute == 120
     assert config.agent.max_parallel_tools == 4
     assert config.agent.max_clarifications == 2
-    assert config.rules.max_steps == 12
-    assert config.rules.timeout_seconds == 30.0
     assert not hasattr(config, "tui")
     assert config.tbox is None
 
@@ -42,9 +40,6 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
         "  max_concurrent_queries: 2\n"
         "agent:\n"
         "  max_parallel_tools: 8\n"
-        "rules:\n"
-        "  max_steps: 7\n"
-        "  timeout_seconds: 4.5\n"
     )
     config = load_config(str(path))
     assert config.tbox == "examples/chinook/tbox.yaml"
@@ -55,8 +50,6 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
     assert config.query.max_response_bytes == 2048
     assert config.rate_limit.max_concurrent_queries == 2
     assert config.agent.max_parallel_tools == 8
-    assert config.rules.max_steps == 7
-    assert config.rules.timeout_seconds == 4.5
 
 
 def test_example_configuration_file_is_loadable(monkeypatch) -> None:
@@ -102,8 +95,6 @@ def test_env_uses_section_key_names(monkeypatch) -> None:
     monkeypatch.setenv("ODA_ENGINE_POOL_SIZE", "7")
     monkeypatch.setenv("ODA_QUERY_MAX_OFFSET", "123")
     monkeypatch.setenv("ODA_RATE_LIMIT_ENABLED", "false")
-    monkeypatch.setenv("ODA_RULES_MAX_SUBJECTS_PER_CALL", "23")
-    monkeypatch.setenv("ODA_RULES_TIMEOUT_SECONDS", "2.5")
     config = load_config(path="/nonexistent.yaml")
     assert config.query.max_depth == 8
     assert config.service.sample_limit == 9
@@ -111,8 +102,6 @@ def test_env_uses_section_key_names(monkeypatch) -> None:
     assert config.engine.pool_size == 7
     assert config.query.max_offset == 123
     assert config.rate_limit.enabled is False
-    assert config.rules.max_subjects_per_call == 23
-    assert config.rules.timeout_seconds == 2.5
 
 
 def test_legacy_tbox_dsn_env(monkeypatch) -> None:

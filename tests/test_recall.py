@@ -53,13 +53,11 @@ def rule_tbox():
                 },
             },
             "rules": {
-                "DormantCustomer": {
-                    "code": "DORMANT-001", "display_name": "Dormant customer review",
-                    "description": "Finds customer accounts with no recent purchases.",
+                "dormant_customer_review": {
+                    "code": "DORMANT-001", "name": "Dormant customer review",
+                    "purpose": "Find customer accounts that may need attention.",
+                    "definition": "A customer is dormant when they have not purchased recently.",
                     "aliases": ["inactive customer"], "domains": ["sales", "risk"],
-                    "subject": "Customer", "statement": "Customer has not purchased recently.",
-                    "uses": {"object_types": ["Customer"]},
-                    "outcome": {"name": "needs_review", "description": "Needs review."},
                 }
             },
         }
@@ -106,7 +104,7 @@ def test_link_name_does_not_hijack_exact_match(indexed, tbox, snapshot_hash) -> 
 
 
 def test_semantic_recall_finds_track(indexed, tbox, snapshot_hash) -> None:
-    result = indexed.recall(tbox, snapshot_hash, "piece of music")
+    result = indexed.recall(tbox, snapshot_hash, "piece of music", kinds=["object_type"])
     assert result.cards[0].name == "Track"
 
 
@@ -195,19 +193,19 @@ def test_dimension_change_recreates_table(vector_engine, tbox, snapshot_hash) ->
 
 
 def test_rule_canonical_name_is_an_exact_match(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
-    card = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "DormantCustomer", kinds=["rule"]).cards[0]
-    assert card.kind == "rule" and card.name == "DormantCustomer" and card.score == 1.0
+    card = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "dormant_customer_review", kinds=["rule"]).cards[0]
+    assert card.kind == "rule" and card.name == "dormant_customer_review" and card.score == 1.0
 
 
 @pytest.mark.parametrize("query", ["DORMANT-001", "Dormant customer review", "inactive customer"])
 def test_rule_code_display_name_and_alias_are_exact_matches(rule_indexed, rule_tbox, rule_snapshot_hash, query) -> None:
     card = rule_indexed.recall(rule_tbox, rule_snapshot_hash, query, kinds=["rule"]).cards[0]
-    assert card.kind == "rule" and card.name == "DormantCustomer" and card.score == 1.0
+    assert card.kind == "rule" and card.name == "dormant_customer_review" and card.score == 1.0
 
 
 def test_semantic_recall_finds_rule(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
     cards = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "accounts with no recent purchases", threshold=0.0).cards
-    assert any(card.kind == "rule" and card.name == "DormantCustomer" for card in cards)
+    assert any(card.kind == "rule" and card.name == "dormant_customer_review" for card in cards)
 
 
 def test_kind_filter_returns_only_rules(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
@@ -227,4 +225,4 @@ def test_mixed_token_budget_counts_object_types_and_rules(rule_indexed, rule_tbo
 
 def test_name_collision_returns_distinct_typed_cards(rule_indexed, rule_tbox, rule_snapshot_hash) -> None:
     cards = rule_indexed.recall(rule_tbox, rule_snapshot_hash, "DormantCustomer", threshold=0.0).cards
-    assert {(card.kind, card.name) for card in cards} >= {("object_type", "DormantCustomer"), ("rule", "DormantCustomer")}
+    assert {(card.kind, card.name) for card in cards} >= {("object_type", "DormantCustomer"), ("rule", "dormant_customer_review")}

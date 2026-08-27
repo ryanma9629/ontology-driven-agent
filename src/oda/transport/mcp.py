@@ -177,35 +177,6 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
 
     @mcp.tool()
     @guard
-    def evaluate_rule(
-        rule: str,
-        inputs: Optional[dict] = None,
-        subjects: Optional[list[dict]] = None,
-        limit: Optional[int] = None,
-        cursor: Optional[str] = None,
-        include_evidence: bool = True,
-        explain: bool = False,
-    ) -> dict:
-        """Evaluate one executable Rule [experimental] after expanding its definition.
-
-        Semantic-only Rules are business context and cannot be deterministically
-        evaluated.
-        """
-        return invoke_tool(
-            "evaluate_rule",
-            {"rule": rule, "inputs": inputs, "subjects": subjects, "limit": limit,
-             "cursor": cursor, "include_evidence": include_evidence, "explain": explain},
-            lambda arguments: service.evaluate_rule(
-                rule=arguments["rule"], inputs=arguments.get("inputs", {}),
-                subjects=arguments.get("subjects"), limit=arguments.get("limit"),
-                cursor=arguments.get("cursor"),
-                include_evidence=arguments.get("include_evidence", True),
-                explain=arguments.get("explain", False),
-            ),
-        )
-
-    @mcp.tool()
-    @guard
     def find_properties(property: str) -> dict:
         """Reverse T-Box index: which object types declare this property."""
         return invoke_tool(

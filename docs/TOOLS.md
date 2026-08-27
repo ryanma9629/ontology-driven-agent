@@ -500,27 +500,3 @@ List ontology domains, object types, or Rules [experimental].
 **Successful result:** Optional domain names plus object type or Rule [experimental] names and concise descriptions.
 
 **Handle errors:** `validation_error`, `db_error`.
-
-## `evaluate_rule`
-
-Deterministically evaluate one executable T-Box Rule [experimental] against the current A-Box.
-
-**When to use:** After expanding a Rule [experimental], use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.
-
-**Available through:** REST `/tools/evaluate_rule`, MCP, Demo Agent.
-
-**Inputs**
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `rule` | `string` | yes |  |
-| `inputs` | `object` | no |  |
-| `subjects` | `array | null` | no |  |
-| `limit` | `integer | null` | no |  |
-| `cursor` | `string | null` | no |  |
-| `include_evidence` | `boolean` | no |  |
-| `explain` | `boolean` | no |  |
-
-**Successful result:** Rule [experimental] matches or scoped decision states, with optional evidence and an execution explanation.
-
-**Handle errors:** `validation_error`, `unknown_rule`, `rule_not_executable`, `rule_input_missing`, `rule_input_invalid`, `rule_dependency_cycle`, `rule_backend_unsupported`, `rule_scope_invalid`, `rule_evaluation_incomplete`, `db_error`.

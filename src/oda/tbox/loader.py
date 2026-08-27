@@ -8,8 +8,6 @@ from typing import Union
 import yaml
 from pydantic import ValidationError
 
-from ..errors import OdaError
-from ..rules.compiler import RuleCompiler
 from ..rules.registry import validate_rule_references
 from .model import _PASCAL_RE, TBox
 
@@ -118,23 +116,6 @@ def _strict_errors(tbox: TBox) -> list[str]:
                 if not param.description:
                     errors.append(f"{action_path}.outputs.{param_name}: strict mode requires description")
 
-    for rule_name, rule in tbox.rules.items():
-        rule_path = f"rules.{rule_name}"
-        if not rule.description:
-            errors.append(f"{rule_path}: strict mode requires description")
-        if not rule.outcome.description:
-            errors.append(f"{rule_path}.outcome: strict mode requires description")
-        for input_name, rule_input in rule.inputs.items():
-            if not rule_input.description:
-                errors.append(
-                    f"{rule_path}.inputs.{input_name}: strict mode requires description"
-                )
-        for constant_name, constant in rule.constants.items():
-            if not constant.description:
-                errors.append(
-                    f"{rule_path}.constants.{constant_name}: strict mode requires description"
-                )
-
     return errors
 
 
@@ -160,19 +141,6 @@ def parse_tbox(raw: object, *, strict: bool = False) -> TBox:
         ) from exc
 
     errors.extend(validate_rule_references(tbox))
-    if errors:
-        raise TBoxError(
-            f"{len(errors)} validation error(s): {'; '.join(errors)}", errors=errors
-        )
-
-    compiler = RuleCompiler(tbox)
-    for rule_name, rule in tbox.rules.items():
-        if rule.implementation is None:
-            continue
-        try:
-            compiler.validate_definition(rule_name)
-        except OdaError as exc:
-            errors.append(f"rules.{rule_name}.implementation: {exc.message}")
     if errors:
         raise TBoxError(
             f"{len(errors)} validation error(s): {'; '.join(errors)}", errors=errors

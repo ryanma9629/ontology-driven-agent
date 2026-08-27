@@ -1,8 +1,8 @@
-"""Non-public Chinook demo trace helper.
+"""Non-public demo trace helper.
 
-This script is intentionally scoped to the Chinook example. It batch-runs the
-reference demo agent, records tool-call failures, and writes one JSON
-object per question. It does not judge final answer correctness.
+This script batch-runs the reference demo agent, records tool-call failures,
+and writes one JSON object per question.  It supports both independent
+questions and ordered multi-turn sessions; it does not judge answer quality.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from oda.agent import ChatClient, DemoAgent  # noqa: E402
+from oda.agent import ChatClient, Conversation, DemoAgent  # noqa: E402
 from oda.application.service import OdaService  # noqa: E402
 from oda.context.recall.factory import embedder_from_env  # noqa: E402
 from oda.runtime.config import AgentConfig, load_config  # noqa: E402
@@ -40,6 +40,12 @@ PUBLIC_TOOL_NAMES = tuple(contract.name for contract in TOOL_CONTRACTS)
 class TraceQuestion:
     id: str
     question: str
+
+
+@dataclass(frozen=True)
+class TraceSession:
+    id: str
+    questions: tuple[TraceQuestion, ...]
 
 
 def load_trace_questions(path: str | Path, *, region: str | None = None) -> list[TraceQuestion]:
@@ -79,19 +85,59 @@ def load_trace_questions(path: str | Path, *, region: str | None = None) -> list
     return questions
 
 
+def load_trace_sessions(
+    path: str | Path, *, session_ids: Sequence[str] | None = None
+) -> list[TraceSession]:
+    """Load ordered, context-preserving question sessions from a YAML file."""
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    items = raw.get("sessions") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("session demo trace YAML must contain a sessions list")
+    requested = set(session_ids or [])
+    sessions: list[TraceSession] = []
+    known: set[str] = set()
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"session #{index} must be a mapping")
+        session_id = item.get("id")
+        questions = item.get("questions")
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError(f"session #{index} must have a non-empty id")
+        if session_id in known:
+            raise ValueError(f"duplicate session id: {session_id!r}")
+        known.add(session_id)
+        if not isinstance(questions, list) or not questions:
+            raise ValueError(
+                f"session {session_id!r} must contain a non-empty questions list"
+            )
+        parsed = tuple(_coerce_questions(questions))
+        if not requested or session_id in requested:
+            sessions.append(TraceSession(session_id, parsed))
+    missing = requested - known
+    if missing:
+        raise ValueError(f"unknown demo session(s): {', '.join(sorted(missing))}")
+    return sessions
+
+
 def default_questions_path(suite: str = "objective") -> str:
     if suite not in QUESTION_REGIONS:
         raise ValueError(f"unknown demo question region: {suite!r}")
     return DEFAULT_QUESTIONS_PATH
 
 
-def _coerce_questions(questions: Sequence[TraceQuestion | dict[str, Any]]) -> list[TraceQuestion]:
+def _coerce_questions(
+    questions: Sequence[TraceQuestion | dict[str, Any]],
+) -> list[TraceQuestion]:
     coerced: list[TraceQuestion] = []
     for index, question in enumerate(questions, 1):
         if isinstance(question, TraceQuestion):
             coerced.append(question)
             continue
-        coerced.append(TraceQuestion(str(question.get("id") or f"q{index}"), str(question["question"])))
+        coerced.append(
+            TraceQuestion(
+                str(question.get("id") or f"q{index}"), str(question["question"])
+            )
+        )
     return coerced
 
 
@@ -200,6 +246,72 @@ def run_demo_trace(
     return records
 
 
+def run_demo_trace_sessions(
+    sessions: Sequence[TraceSession | dict[str, Any]],
+    service: OdaService,
+    chat: ChatClient,
+    *,
+    max_turns: int | None = None,
+    agent_config: AgentConfig | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> list[dict]:
+    """Run each session with one Agent; isolate conversation state between sessions."""
+    normalized: list[TraceSession] = []
+    for index, session in enumerate(sessions, 1):
+        if isinstance(session, TraceSession):
+            normalized.append(session)
+            continue
+        session_id = str(session.get("id") or f"session_{index}")
+        normalized.append(
+            TraceSession(session_id, tuple(_coerce_questions(session["questions"])))
+        )
+
+    records: list[dict] = []
+    for session_index, session in enumerate(normalized, 1):
+        if progress is not None:
+            progress(
+                f"→ session [{session_index}/{len(normalized)}] {session.id}: "
+                f"{len(session.questions)} question(s)"
+            )
+        events: list[tuple[str, dict]] = []
+        conversation = Conversation(
+            service,
+            chat,
+            max_turns=max_turns,
+            agent_config=agent_config,
+            trace=lambda kind, payload: events.append((kind, payload)),
+        )
+        for question_index, question in enumerate(session.questions, 1):
+            if progress is not None:
+                progress(
+                    f"  → [{question_index}/{len(session.questions)}] "
+                    f"{question.id}: {question.question}"
+                )
+            event_start = len(events)
+            answer = conversation.ask(question.question)
+            record = _record(
+                question,
+                answer,
+                conversation.last_outcome,
+                conversation.last_attempts,
+                events[event_start:],
+            )
+            record["session_id"] = session.id
+            record["session_question_index"] = question_index
+            records.append(record)
+            if progress is not None:
+                progress(
+                    f"    ✓ {question.id}: outcome={record['outcome']} "
+                    f"tool_calls={record['tool_calls']} failed={record['failed_tool_calls']}"
+                )
+                for failure in record["failures"]:
+                    progress(
+                        f"      ! {failure.get('tool')} {failure.get('error_code')} "
+                        f"(repaired={'yes' if failure.get('repaired') else 'no'})"
+                    )
+    return records
+
+
 def write_json_report(path: str | Path, report: dict) -> None:
     """Write the complete Chinook evaluation report as readable JSON."""
     target = Path(path)
@@ -255,9 +367,10 @@ def build_report(
     suite: str,
     questions_path: str,
     tbox: str,
+    sessions: Sequence[TraceSession] | None = None,
 ) -> dict:
     """Build the self-contained, non-sensitive evaluation report."""
-    return {
+    report = {
         "format_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "suite": suite,
@@ -266,6 +379,18 @@ def build_report(
         "summary": summarize_records(records),
         "records": list(records),
     }
+    if sessions is not None:
+        report["sessions"] = [
+            {
+                "id": session.id,
+                "questions": len(session.questions),
+                "summary": summarize_records(
+                    [record for record in records if record.get("session_id") == session.id]
+                ),
+            }
+            for session in sessions
+        ]
+    return report
 
 
 def _resolve_abox(args: argparse.Namespace, config) -> str:
@@ -298,7 +423,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="examples/chinook/eval-demo.sh",
         description=(
-            "Run Chinook demo questions and write a JSON tool-failure report. "
+            "Run demo questions and write a JSON tool-failure report. "
             "This example helper records tool failures only; it does not judge answer correctness."
         ),
     )
@@ -311,7 +436,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--questions",
         default=None,
-        help="custom flat questions YAML; overrides the bundled --suite region",
+        help="questions YAML; use --sessions for ordered conversation sessions",
+    )
+    parser.add_argument(
+        "--sessions",
+        action="store_true",
+        help="read ordered conversation sessions from --questions instead of independent questions",
+    )
+    parser.add_argument(
+        "--session",
+        action="append",
+        default=[],
+        help="run only one named session; repeat to select multiple sessions (requires --sessions)",
     )
     parser.add_argument(
         "--json",
@@ -319,7 +455,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="output JSON report path (default: eval-report.json next to this script)",
     )
     parser.add_argument("--config", default=None, help="path to oda.config.yaml (env ODA_CONFIG)")
-    parser.add_argument("--tbox", default=None, help="path to Chinook T-Box YAML (default: examples/chinook/tbox.yaml)")
+    parser.add_argument(
+        "--tbox",
+        default=None,
+        help="path to T-Box YAML (default: examples/chinook/tbox.yaml)",
+    )
     parser.add_argument("--abox", default=None, help="A-Box PostgreSQL DSN (env ODA_ABOX)")
     parser.add_argument("--dsn", default=None, help="deprecated alias for --abox (env ODA_DSN)")
     parser.add_argument(
@@ -366,31 +506,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             embedder=embedder,
             statement_timeout_ms=config.engine.statement_timeout_ms,
         )
+        if args.sessions and not args.questions:
+            raise ValueError("--sessions requires --questions <sessions.yaml>")
+        if args.session and not args.sessions:
+            raise ValueError("--session requires --sessions")
         questions_path = args.questions or default_questions_path(args.suite)
-        questions = load_trace_questions(
-            questions_path,
-            region=None if args.questions else args.suite,
+        sessions = load_trace_sessions(questions_path, session_ids=args.session) if args.sessions else None
+        questions = None if sessions is not None else load_trace_questions(
+            questions_path, region=None if args.questions else args.suite,
         )
-        print("Chinook demo trace run")
-        print(f"suite: {args.suite}" + (" (custom questions override)" if args.questions else ""))
-        print(f"questions: {questions_path} ({len(questions)} items)")
+        print("Demo trace run")
+        print("mode: sessions" if sessions is not None else f"suite: {args.suite}" + (" (custom questions override)" if args.questions else ""))
+        print(f"questions: {questions_path} ({sum(len(item.questions) for item in sessions) if sessions is not None else len(questions)} items)")
         print(f"tbox: {tbox}")
         print(f"json: {args.json}")
         print(f"chat model: {chat_model}")
         print("")
-        records = run_demo_trace(
-            questions,
-            service,
-            ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout),
-            max_turns=max_turns,
-            agent_config=config.agent,
-            progress=print,
+        chat = ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout)
+        records = run_demo_trace_sessions(
+            sessions, service, chat, max_turns=max_turns, agent_config=config.agent, progress=print,
+        ) if sessions is not None else run_demo_trace(
+            questions or [], service, chat, max_turns=max_turns, agent_config=config.agent, progress=print,
         )
         report = build_report(
             records,
-            suite=args.suite,
+            suite="sessions" if sessions is not None else args.suite,
             questions_path=questions_path,
             tbox=tbox,
+            sessions=sessions,
         )
         write_json_report(args.json, report)
     except ValueError as exc:

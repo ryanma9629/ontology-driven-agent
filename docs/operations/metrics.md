@@ -43,16 +43,6 @@ not an exported metric label.
 | `oda_query_truncations_total` | counter | `reason` | Runtime trimming class such as `row_limit`, `response_bytes`, or `deferred_traverse_rows`. |
 | `oda_recall_cards_total` | counter | `tool` | Recall cards returned to an agent. |
 | `oda_recall_exact_total` | counter | `tool` | Exact recall matches returned to an agent. |
-| `oda_rule_evaluations_total` | counter | `status` | Completed executable Rule evaluations [experimental]: `success`, `error`, or `incomplete`. |
-| `oda_rule_evaluation_duration_seconds` | summary count/sum | `status` | End-to-end deterministic Rule evaluation duration [experimental]. |
-| `oda_rule_evaluation_steps_total` | counter | `step_type` | Rule plan steps entered [experimental], with bounded types `query`, `rule`, or `set`. |
-| `oda_rule_matches_total` | counter | none | Positive matches returned by successful Rule evaluations [experimental]. |
-| `oda_rule_evaluation_incomplete_total` | counter | `reason` | Safe Rule evaluation aborts [experimental], normalized by bound reason such as `timeout`, `intermediate_rows`, or `dependency_depth`. |
-
-Rule names [experimental] and individual subject keys belong in structured
-traces/logs, never in Prometheus labels. Use the evaluation fingerprint and
-request ID to correlate a Rule execution [experimental] with its trace.
-
 The response field may retain a detailed value such as
 `deferred_traverse_rows:lines`, but the metric normalizes it to
 `deferred_traverse_rows`. This prevents arbitrary T-Box link names from

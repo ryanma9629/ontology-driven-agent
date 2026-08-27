@@ -119,36 +119,6 @@ query:
 Static excesses return `query_too_expensive`. Runtime trimming returns
 `truncated: true` with `truncation_reasons`.
 
-## Rule evaluation budgets [experimental]
-
-Executable Rules use the same configured service process, but have independent
-hard bounds. Configure them under `rules` or with the matching `ODA_RULES_*`
-environment variable. Environment values override the YAML value.
-
-| Config key | Environment variable | Default | Bound |
-| --- | --- | ---: | --- |
-| `rules.max_steps` | `ODA_RULES_MAX_STEPS` | 12 | Query, dependent-Rule, and set-composition steps per evaluation. |
-| `rules.max_dependency_depth` | `ODA_RULES_MAX_DEPENDENCY_DEPTH` | 5 | Nested Rule dependency depth. |
-| `rules.max_subjects_per_call` | `ODA_RULES_MAX_SUBJECTS_PER_CALL` | 1000 | Explicit scoped subjects accepted in one call. |
-| `rules.max_intermediate_rows` | `ODA_RULES_MAX_INTERMEDIATE_ROWS` | 10000 | Cumulative intermediate subject-set rows. |
-| `rules.max_matches_per_page` | `ODA_RULES_MAX_MATCHES_PER_PAGE` | 500 | Maximum unscoped match-page size. |
-| `rules.timeout_seconds` | `ODA_RULES_TIMEOUT_SECONDS` | 30 | Wall-clock evaluation deadline in seconds. |
-
-```yaml
-rules:
-  max_steps: 12
-  max_dependency_depth: 5
-  max_subjects_per_call: 1000
-  max_intermediate_rows: 10000
-  max_matches_per_page: 500
-  timeout_seconds: 30
-```
-
-Exceeding a Rule execution bound returns `rule_evaluation_incomplete`; Oda does
-not return a complete-looking decision from a truncated intermediate result.
-`limit` on an unscoped `evaluate_rule` request is also capped by
-`rules.max_matches_per_page`.
-
 ## Rate limits
 
 ```yaml

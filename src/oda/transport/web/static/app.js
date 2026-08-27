@@ -240,8 +240,6 @@ function renderOverview(data) {
     card("links", t.links),
     card("actions", t.actions),
     card("Rules [experimental]", t.rules),
-    card("evaluable Rules [experimental]", t.evaluable_rules),
-    card("semantic-only Rules [experimental]", t.semantic_only_rules),
     card("A-Box tables", a.tables),
     card("columns", a.columns),
     card("pgvector", ready),
@@ -384,69 +382,18 @@ function renderABoxBrowser(data) {
   }
 }
 
-function ruleStateBadge(rule) {
-  const state = rule.state === "evaluable" ? "evaluable" : "semantic-only";
-  return elem("span", `ontology-rule-state ${state}`, state);
-}
-
 function renderRuleDetail(rule) {
   const detail = elem("div", "ontology-detail");
-  detail.appendChild(elem("p", "ontology-desc", rule.description));
+  detail.appendChild(elem("p", "ontology-desc", rule.definition));
   detail.appendChild(kv([
     ["code", rule.code],
-    ["subject", rule.subject],
-    ["statement", rule.statement],
-    ["outcome", `${rule.outcome.name}: ${rule.outcome.description}`],
+    ["purpose", rule.purpose || "—"],
   ]));
 
   detail.appendChild(elem("div", "ontology-section-title", "domains"));
   detail.appendChild(chipList(rule.domains));
-
-  const dependencies = elem("div", "ontology-dependencies");
-  dependencies.appendChild(elem("div", "ontology-section-title", "object type dependencies"));
-  dependencies.appendChild(chipList(rule.dependencies?.object_types));
-  dependencies.appendChild(elem("div", "ontology-section-title", "Rule dependencies"));
-  dependencies.appendChild(chipList(rule.dependencies?.rules));
-  detail.appendChild(dependencies);
-
-  detail.appendChild(elem("div", "ontology-section-title", "constants"));
-  detail.appendChild(smallTable(
-    ["name", "type", "value", "allowed values", "description"],
-    (rule.constants || []).map((constant) => [
-      constant.name, constant.type, JSON.stringify(constant.value),
-      (constant.values || []).join(", "), constant.description,
-    ]),
-  ));
-
-  detail.appendChild(elem("div", "ontology-section-title", "inputs"));
-  detail.appendChild(smallTable(
-    ["name", "type", "required", "allowed values", "description"],
-    (rule.inputs || []).map((input) => [
-      input.name, input.type, input.required ? "yes" : "no",
-      (input.values || []).join(", "), input.description,
-    ]),
-  ));
-
-  if (rule.implementation) {
-    const implementation = elem("details", "ontology-implementation");
-    const summary = document.createElement("summary");
-    summary.textContent = "implementation (read-only metadata)";
-    implementation.appendChild(summary);
-    const body = elem("div", "ontology-detail");
-    body.appendChild(kv([
-      ["kind", rule.implementation.kind],
-      ["backend available", rule.implementation.backend_available ? "yes" : "no"],
-      ["subject key", JSON.stringify(rule.implementation.result.subject_key)],
-      ["scope bindings", JSON.stringify(rule.implementation.result.scope_bindings)],
-    ]));
-    const definition = rule.implementation.query || rule.implementation.workflow;
-    body.appendChild(elem("div", "ontology-section-title", `${rule.implementation.kind} definition`));
-    const code = elem("pre", "ontology-implementation-code");
-    code.textContent = JSON.stringify(definition, null, 2);
-    body.appendChild(code);
-    implementation.appendChild(body);
-    detail.appendChild(implementation);
-  }
+  detail.appendChild(elem("div", "ontology-section-title", "aliases"));
+  detail.appendChild(chipList(rule.aliases));
   return detail;
 }
 
@@ -458,7 +405,6 @@ function renderRulesBrowser(data) {
     const summary = document.createElement("summary");
     summary.append(
       elem("span", "ontology-name", rule.display_name),
-      ruleStateBadge(rule),
       elem("span", "ontology-meta", ` ${rule.name}${rule.code ? ` · ${rule.code}` : ""}`),
     );
     item.append(summary, renderRuleDetail(rule));
@@ -494,7 +440,7 @@ async function loadOntology(force = false) {
     if (!res.ok || body.ok === false) throw new Error(body.error || `request failed: ${res.status}`);
     ontologyData = body;
     renderOntology(body);
-    ontologyStatusEl.textContent = "read-only T-Box Rules [experimental] and A-Box structure";
+  ontologyStatusEl.textContent = "read-only T-Box (including Rules [experimental]) and A-Box structure";
   } catch (err) {
     ontologyStatusEl.classList.add("error");
     ontologyStatusEl.textContent = err.message || "failed to load ontology";

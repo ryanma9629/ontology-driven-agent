@@ -61,7 +61,7 @@ def test_example_file_is_valid() -> None:
 def test_example_file_is_strict_valid() -> None:
     tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
     assert tbox.version == 3
-    assert "HighValueInvoice" in tbox.rules
+    assert "high_value_invoice" in tbox.rules
 
 
 def test_chinook_tbox_uses_chinook_schema_sources() -> None:

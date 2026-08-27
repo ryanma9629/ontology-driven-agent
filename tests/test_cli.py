@@ -209,8 +209,8 @@ def test_mcp_smoke_test_checks_service_and_lists_tools(monkeypatch, capsys) -> N
     assert code == 0
     output = capsys.readouterr().out
     assert "MCP client config" in output
-    assert "10 tools" in output
-    assert "evaluate_rule" in output
+    assert "9 tools" in output
+    assert "evaluate_rule" not in output
     assert "find_ontology_entities smoke: ok" in output
     assert "Customer, Invoice" in output
     assert "Claude Desktop, Cursor, pi" in output

@@ -95,16 +95,6 @@ class PlanQueryRequest(ToolRequest):
     hints: dict = Field(default_factory=dict)
 
 
-class EvaluateRuleRequest(ToolRequest):
-    rule: str
-    inputs: dict[str, Any] = Field(default_factory=dict)
-    subjects: list[dict[str, Any]] | None = None
-    limit: int | None = None
-    cursor: str | None = None
-    include_evidence: bool = True
-    explain: bool = False
-
-
 def _api_key(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
@@ -289,23 +279,6 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def plan_abox_query(request: Request, req: PlanQueryRequest) -> dict:
         return invoke_tool(request, "plan_abox_query", lambda service: service.plan_abox_query(req.intent, req.hints))
-
-    @app.post("/tools/evaluate_rule")
-    @guard
-    def evaluate_rule(request: Request, req: EvaluateRuleRequest) -> dict:
-        return invoke_tool(
-            request,
-            "evaluate_rule",
-            lambda service: service.evaluate_rule(
-                rule=req.rule,
-                inputs=req.inputs,
-                subjects=req.subjects,
-                limit=req.limit,
-                cursor=req.cursor,
-                include_evidence=req.include_evidence,
-                explain=req.explain,
-            ),
-        )
 
     @app.post("/tools/find_properties")
     @guard

@@ -134,63 +134,22 @@ object_types:
     assert main(["tbox-lint", str(path), "--fail-on", "warning"]) == 1
 
 
-def test_lint_reports_deterministic_rule_authoring_findings() -> None:
+def test_lint_accepts_semantic_rules_without_execution_analysis() -> None:
     raw = {
         "version": 3,
         "object_types": {
             "Customer": {
-                "description": "Customer information used for deterministic rule checks.",
-                "source": "customers",
+                "description": "Customer information.", "source": "customers",
                 "properties": {"customer_id": {"type": "int", "description": "Stable identity."}},
-                "key": {"parts": ["customer_id"]},
-                "title": "customer_id",
-            },
-            "Order": {
-                "description": "Order information used for deterministic rule checks.",
-                "source": "orders",
-                "properties": {"order_id": {"type": "int", "description": "Stable identity."}},
-                "key": {"parts": ["order_id"]},
-                "title": "order_id",
+                "key": {"parts": ["customer_id"]}, "title": "customer_id",
             },
         },
         "rules": {
-            "UnusedRule": {
-                "description": "A rule with declarations that its implementation does not use.",
-                "display_name": "Unused rule",
-                "subject": "Customer",
-                "statement": "A customer is included by deterministic rule processing.",
-                "uses": {"object_types": ["Customer"], "rules": ["IsolatedRule"]},
-                "outcome": {"name": "included", "description": "Customer is included."},
-                "implementation": {
-                    "query": {"select": "Order"},
-                    "result": {"subject_key": {"customer_id": "customer_id"}, "scope_bindings": {}},
-                },
-            },
-            "IsolatedRule": {
-                "description": "A disconnected rule that lacks aliases and dependencies.",
-                "display_name": "Isolated rule",
-                "subject": "Customer",
-                "statement": "A customer is included only when manually assessed.",
-                "outcome": {"name": "isolated", "description": "Customer is isolated."},
-            },
-            "IndependentRule": {
-                "description": "A standalone rule without declared dependencies or aliases.",
-                "display_name": "Independent rule",
-                "subject": "Customer",
-                "statement": "A customer is considered independently without related evidence.",
-                "outcome": {"name": "independent", "description": "Customer is independent."},
+            "customer_review": {
+                "name": "Customer review",
+                "definition": "A customer requires review under the approved policy.",
             },
         },
     }
-
-    # Lint can inspect programmatically constructed drafts; parse_tbox correctly
-    # rejects this undeclared implementation dependency as a hard Task 5 error.
     findings = lint_tbox(TBox.model_validate(raw))
-
-    assert {finding.code for finding in findings} >= {
-        "rule_missing_aliases",
-        "rule_declared_object_unused",
-        "rule_declared_dependency_unused",
-        "rule_implementation_dependency_undeclared",
-        "rule_isolated",
-    }
+    assert all(not finding.code.startswith("rule_") for finding in findings)

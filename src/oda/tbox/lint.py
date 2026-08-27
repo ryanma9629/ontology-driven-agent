@@ -11,9 +11,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from ..rules.registry import walk_rule_template
 from .model import TBox
-from .rules import RuleDef
 
 Severity = Literal["warning"]
 
@@ -177,89 +175,7 @@ def lint_tbox(tbox: TBox) -> list[TBoxLintFinding]:
                     )
                 )
 
-    referenced_rules = {dependency for rule in tbox.rules.values() for dependency in rule.uses.rules}
-    for rule_name, rule in tbox.rules.items():
-        rule_path = f"rules.{rule_name}"
-        if not rule.aliases:
-            findings.append(
-                _warning(
-                    "rule_missing_aliases",
-                    rule_path,
-                    f"Rule {rule_name!r} has no aliases.",
-                    "Add alternate business terms for rule discovery.",
-                )
-            )
-
-        implementation_objects, implementation_rules = _implementation_dependencies(rule)
-        for object_type in sorted(set(rule.uses.object_types) - implementation_objects):
-            findings.append(
-                _warning(
-                    "rule_declared_object_unused",
-                    f"{rule_path}.uses.object_types",
-                    f"Rule {rule_name!r} declares Object Type {object_type!r} but its implementation does not use it.",
-                    "Remove the declaration or reference it from the deterministic implementation.",
-                )
-            )
-        for dependency in sorted(set(rule.uses.rules) - implementation_rules):
-            findings.append(
-                _warning(
-                    "rule_declared_dependency_unused",
-                    f"{rule_path}.uses.rules",
-                    f"Rule {rule_name!r} declares Rule dependency {dependency!r} but its implementation does not use it.",
-                    "Remove the declaration or add a workflow Rule step.",
-                )
-            )
-        for object_type in sorted(implementation_objects - set(rule.uses.object_types)):
-            findings.append(
-                _warning(
-                    "rule_implementation_dependency_undeclared",
-                    rule_path,
-                    f"Rule {rule_name!r} implementation uses Object Type {object_type!r} without declaring it.",
-                    "Add the Object Type to uses.object_types.",
-                )
-            )
-        for dependency in sorted(implementation_rules - set(rule.uses.rules)):
-            findings.append(
-                _warning(
-                    "rule_implementation_dependency_undeclared",
-                    rule_path,
-                    f"Rule {rule_name!r} implementation uses Rule {dependency!r} without declaring it.",
-                    "Add the Rule to uses.rules.",
-                )
-            )
-        if not rule.uses.object_types and not rule.uses.rules and rule_name not in referenced_rules:
-            findings.append(
-                _warning(
-                    "rule_isolated",
-                    rule_path,
-                    f"Rule {rule_name!r} has no dependencies and no dependent Rules.",
-                    "Connect the Rule to relevant Object Types or Rules when appropriate.",
-                )
-            )
-
     return findings
-
-
-def _implementation_dependencies(rule: RuleDef) -> tuple[set[str], set[str]]:
-    """Extract deterministic Rule dependencies from a Query or workflow structure."""
-    objects: set[str] = set()
-    rules: set[str] = set()
-    implementation = rule.implementation
-    if implementation is None:
-        return objects, rules
-    templates = [implementation.query] if implementation.query is not None else []
-    if implementation.workflow is not None:
-        for step in implementation.workflow.steps:
-            if step.rule is not None:
-                rules.add(step.rule)
-            if step.query is not None:
-                templates.append(step.query)
-    for template in templates:
-        assert template is not None
-        for path, value in walk_rule_template(template):
-            if path == ("select",) and isinstance(value, str):
-                objects.add(value)
-    return objects, rules
 
 
 def summarize_findings(findings: list[TBoxLintFinding]) -> dict[str, int]:

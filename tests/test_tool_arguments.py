@@ -15,7 +15,6 @@ import pytest
     "plan_abox_query",
     "find_properties",
     "list_ontology_entities",
-    "evaluate_rule",
 ])
 def test_static_tool_request_models_forbid_unknown_top_level_fields(tool: str) -> None:
     from oda.transport.rest.contracts import contract_by_name

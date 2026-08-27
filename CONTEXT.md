@@ -49,20 +49,8 @@ A named, permissioned operation on an object type with typed inputs and outputs,
 _Avoid_: method, function, command
 
 **Rule**:
-A T-Box business criterion that states when a business outcome applies to a subject Object Type. A Rule may have a deterministic implementation, but remains a valid business definition without one.
-_Avoid_: saved query, prompt instruction, database constraint
-
-**Rule Implementation**:
-An optional deterministic realization of a Rule. It is distinct from the Rule's authoritative business meaning.
-_Avoid_: rule text, generated SQL, LLM reasoning
-
-**Rule Evaluation**:
-One execution of a Rule against a pinned T-Box snapshot, an A-Box state, and explicit evaluation inputs.
-_Avoid_: inference session, rule trigger
-
-**Rule Match**:
-A positive Rule Evaluation result bound to one subject A-Box instance and its evidence. It is ephemeral unless a separate Object Type and approved process explicitly persist it.
-_Avoid_: tag, stored fact, materialized rule
+A retrievable T-Box business definition that clarifies a named business concept and its criteria. Its required authoring fields are `name` and `definition`; optional metadata includes `code`, `purpose`, `aliases`, and `domains`. Rules guide an Agent's ordinary A-Box query planning but are not independently executable and do not imply that data satisfies the definition.
+_Avoid_: saved query, rule trigger, database constraint, data match
 
 **Recall**:
 Discovering which T-Box concepts are relevant to the current task, by exact match plus semantic similarity. Targets the T-Box only.

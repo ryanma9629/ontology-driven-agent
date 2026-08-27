@@ -123,7 +123,7 @@ Oda exposes 10 ontology tools:
 |---|---|
 | Discover | `find_ontology_entities`, `list_ontology_entities`, `find_properties` |
 | Understand | `get_ontology_entity`, `find_entity_paths`, `inspect_abox` |
-| Analyze | `plan_abox_query`, `query_abox`, `evaluate_rule` [experimental] |
+| Analyze | `plan_abox_query`, `query_abox` |
 | Act | `invoke_action` |
 
 The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).
@@ -133,7 +133,7 @@ The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).
 - [docs/TOOLS.md](docs/TOOLS.md) — agent-facing tool contract.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — config file, environment variables, embeddings, chat, tenants, and runtime limits.
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — REST/MCP serving, readiness, metrics, snapshots, drift checks, approvals, T-Box linting, and recall evaluation.
-- [docs/AUTHORING_TBOX.md](docs/AUTHORING_TBOX.md) — how to design a T-Box as a business ontology rather than a database mirror, including deterministic Rule authoring boundaries [experimental].
+- [docs/AUTHORING_TBOX.md](docs/AUTHORING_TBOX.md) — how to design a T-Box as a business ontology rather than a database mirror, including semantic Rules [experimental].
 - [examples/chinook/README.md](examples/chinook/README.md) — reproducible demo setup.
 
 ## Development

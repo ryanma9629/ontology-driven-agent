@@ -18,7 +18,6 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
         "find_ontology_entities", "get_ontology_entity", "query_abox", "invoke_action",
         "find_entity_paths", "inspect_abox",
         "plan_abox_query", "find_properties", "list_ontology_entities",
-        "evaluate_rule",
     ]
     for contract in TOOL_CONTRACTS:
         assert contract.rest_path == f"/tools/{contract.name}"
@@ -47,28 +46,10 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     assert browse_schema["properties"]["include_domains"]["default"] is False
 
 
-def test_evaluate_rule_contract_uses_the_canonical_request_and_error_surface() -> None:
-    from oda.transport.rest.contracts import TOOL_CONTRACTS, contract_input_schema
+def test_rule_evaluation_is_not_a_public_tool() -> None:
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
 
-    evaluate = next(contract for contract in TOOL_CONTRACTS if contract.name == "evaluate_rule")
-    schema = contract_input_schema(evaluate)
-
-    assert schema["required"] == ["rule"]
-    assert set(schema["properties"]) == {
-        "rule", "inputs", "subjects", "limit", "cursor", "include_evidence", "explain",
-    }
-    assert evaluate.error_codes == (
-        "validation_error",
-        "unknown_rule",
-        "rule_not_executable",
-        "rule_input_missing",
-        "rule_input_invalid",
-        "rule_dependency_cycle",
-        "rule_backend_unsupported",
-        "rule_scope_invalid",
-        "rule_evaluation_incomplete",
-        "db_error",
-    )
+    assert "evaluate_rule" not in {contract.name for contract in TOOL_CONTRACTS}
 
 
 def test_rule_aware_discovery_contract_metadata_describes_ontology_kinds() -> None:
@@ -87,7 +68,7 @@ def test_rule_aware_discovery_contract_metadata_describes_ontology_kinds() -> No
 
     assert "ambiguous_concept" in contracts["get_ontology_entity"].error_codes
     assert "ambiguous_concept" in contracts["find_entity_paths"].error_codes
-    assert "object types or Rules" in contracts["find_entity_paths"].summary
+    assert "object type" in contracts["find_entity_paths"].summary.lower()
 
 
 def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:

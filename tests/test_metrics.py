@@ -10,8 +10,6 @@ from fastapi.testclient import TestClient
 from oda.transport.rest.app import create_app
 from oda.runtime.metrics import Metrics
 from oda.application.service import OdaService
-from oda.context.recall import tbox_hash
-from oda.rules.evaluator import RuleEvaluator
 from oda.runtime.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
 
@@ -200,28 +198,3 @@ def test_query_budget_rejection_metric_has_only_budget_label(client) -> None:
     rendered = client.get("/metrics").text
     assert 'oda_query_budget_rejections_total{budget="max_offset"} 1' in rendered
     assert 'oda_errors_total{code="query_too_expensive",tool="query_abox"} 1' in rendered
-
-
-def test_rule_evaluation_metrics_use_only_low_cardinality_labels() -> None:
-    from oda.runtime.metrics import get_metrics, reset_metrics
-
-    reset_metrics()
-    tbox = load_tbox("tests/fixtures/tbox_rules.yaml")
-
-    def runner(query, cursor=None, *, include_refs):
-        return {
-            "items": [{"customer_id": "c-1", "balance_delta": "-1"}],
-            "truncated": False,
-            "next_cursor": None,
-        }
-
-    RuleEvaluator(tbox, tbox_hash(tbox), runner).evaluate(
-        "CustomerBalanceDecline", {"as_of": "2026-08-25"}
-    )
-
-    rendered = get_metrics().render()
-    assert 'oda_rule_evaluations_total{status="success"} 1' in rendered
-    assert 'oda_rule_evaluation_duration_seconds_count{status="success"} 1' in rendered
-    assert "oda_rule_matches_total 1" in rendered
-    assert 'oda_rule_evaluation_steps_total{step_type="query"} 1' in rendered
-    assert "CustomerBalanceDecline" not in rendered

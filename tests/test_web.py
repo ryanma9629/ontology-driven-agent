@@ -75,42 +75,22 @@ def _fixed_app(engine, answer="hello"):
 
 
 def _app_with_rules(engine):
-    """Build a demo app with both semantic-only and evaluable Rule metadata."""
+    """Build a demo app with semantic Rule metadata only."""
     tbox = load_tbox("examples/chinook/tbox.yaml")
     rules = {
-        "HighValueInvoice": RuleDef.model_validate({
+        "high_value_invoice": RuleDef.model_validate({
             "code": "INV-100",
-            "display_name": "High-value invoice",
-            "description": "Identifies invoices above the configured threshold.",
+            "name": "High-value invoice",
+            "purpose": "Identify invoices that merit review.",
+            "definition": "An invoice is high-value when its recorded total is at least 100.00.",
             "domains": ["sales"],
-            "subject": "Invoice",
-            "statement": "An invoice matches when its total exceeds the threshold.",
-            "uses": {"object_types": ["Invoice"], "rules": ["ReviewRequiredInvoice"]},
-            "constants": {
-                "minimum_total": {
-                    "type": "decimal", "value": "100.00",
-                    "description": "Minimum invoice total.",
-                },
-            },
-            "inputs": {
-                "as_of": {
-                    "type": "date", "required": False,
-                    "description": "Optional reporting date.",
-                },
-            },
-            "outcome": {"name": "high_value", "description": "Invoice is high value."},
-            "implementation": {
-                "query": {"select": "Invoice", "where": {"total": {"$gt": {"$constant": "minimum_total"}}}},
-                "result": {"subject_key": {"invoice_id": "invoice_id"}, "scope_bindings": {}},
-            },
+            "aliases": ["large invoice"],
         }),
-        "ReviewRequiredInvoice": RuleDef.model_validate({
-            "display_name": "Review-required invoice",
-            "description": "Describes invoices requiring manual review.",
+        "review_required_invoice": RuleDef.model_validate({
+            "name": "Review-required invoice",
+            "purpose": "Describe invoices that require a manual review.",
+            "definition": "An invoice may require review when a reviewer identifies an exception.",
             "domains": ["sales"],
-            "subject": "Invoice",
-            "statement": "An invoice may require review.",
-            "outcome": {"name": "review_required", "description": "Invoice requires review."},
         }),
     }
     rule_tbox = tbox.model_copy(update={"version": 3, "rules": rules})
@@ -119,10 +99,6 @@ def _app_with_rules(engine):
     def service_factory(tbox_path, abox, embedding_cfg):
         service = OdaService(rule_tbox, engine)
 
-        def must_not_run(*args, **kwargs):
-            raise AssertionError("/ontology must not execute Rules")
-
-        service.evaluate_rule = must_not_run
         created_services.append(service)
         return service
 
@@ -536,61 +512,26 @@ def test_ontology_endpoint_returns_read_only_rule_metadata(engine) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["tbox"]["summary"]["rules"] == 2
-    assert body["tbox"]["summary"]["evaluable_rules"] == 1
-    assert body["tbox"]["summary"]["semantic_only_rules"] == 1
-
-    evaluable = next(rule for rule in body["tbox"]["rules"] if rule["name"] == "HighValueInvoice")
-    assert evaluable == {
-        "name": "HighValueInvoice",
+    rule = next(rule for rule in body["tbox"]["rules"] if rule["name"] == "high_value_invoice")
+    assert rule == {
+        "name": "high_value_invoice",
         "code": "INV-100",
         "display_name": "High-value invoice",
-        "description": "Identifies invoices above the configured threshold.",
+        "purpose": "Identify invoices that merit review.",
+        "definition": "An invoice is high-value when its recorded total is at least 100.00.",
+        "aliases": ["large invoice"],
         "domains": ["sales"],
-        "subject": "Invoice",
-        "statement": "An invoice matches when its total exceeds the threshold.",
-        "outcome": {"name": "high_value", "description": "Invoice is high value."},
-        "dependencies": {"object_types": ["Invoice"], "rules": ["ReviewRequiredInvoice"]},
-        "constants": [{
-            "name": "minimum_total", "type": "decimal", "value": "100.00",
-            "description": "Minimum invoice total.", "values": None,
-        }],
-        "inputs": [{
-            "name": "as_of", "type": "date", "required": False,
-            "description": "Optional reporting date.", "values": None,
-        }],
-        "state": "evaluable",
-        "implementation": {
-            "kind": "query",
-            "backend_available": True,
-            "query": {
-                "select": "Invoice",
-                "where": {"total": {"$gt": {"$constant": "minimum_total"}}},
-            },
-            "result": {"subject_key": {"invoice_id": "invoice_id"}, "scope_bindings": {}},
-        },
     }
-    semantic_only = next(rule for rule in body["tbox"]["rules"] if rule["name"] == "ReviewRequiredInvoice")
-    assert semantic_only["state"] == "semantic_only"
-    assert semantic_only["implementation"] is None
     assert created_services  # the route built its read-only service lazily
 
 
-def test_ontology_rule_payload_discloses_safe_implementation_without_credentials(engine) -> None:
+def test_ontology_rule_payload_discloses_definition_without_credentials(engine) -> None:
     app, _ = _app_with_rules(engine)
 
     payload = TestClient(app).get("/ontology").text.lower()
 
-    assert "minimum_total" in payload
-    assert '"select":"invoice"' in payload
-    assert '"where"' in payload
-    assert '"backend_available":true' in payload
-    body = TestClient(app).get("/ontology").json()
-    implementation = next(
-        rule["implementation"]
-        for rule in body["tbox"]["rules"]
-        if rule["name"] == "HighValueInvoice"
-    )
-    assert "sql" not in json.dumps(implementation).lower()
+    assert "recorded total is at least 100.00" in payload
+    assert "implementation" not in payload
     assert "postgresql+psycopg" not in payload
     assert ":oda@" not in payload
     assert "sk-test" not in payload
@@ -604,17 +545,12 @@ def test_ontology_rules_dom_contract_exists() -> None:
     assert 'data-ontology-tab="rules"' in page
     assert 'id="ontology-rules"' in page
     assert "function renderRulesBrowser" in source
-    assert "semantic-only" in source
-    assert "evaluable" in source
-    assert "ontology-rule-state" in source
-    assert '"ontology-dependencies"' in source
-    assert '"constants"' in source
-    assert '"inputs"' in source
-    assert 'elem("details", "ontology-implementation")' in source
-    assert "rule.implementation.query" in source
-    assert '"ontology-implementation-code"' in source
-    assert ".ontology-rule-state" in styles
-    assert ".ontology-implementation" in styles
+    assert "rule.definition" in source
+    assert "rule.purpose" in source
+    assert "rule.aliases" in source
+    assert "semantic-only" not in source
+    assert "ontology-rule-state" not in source
+    assert ".ontology-rule-state" not in styles
 
 
 def test_config_apply_updates_and_drops_sessions(engine) -> None:

@@ -6,12 +6,11 @@ import time
 
 import sqlalchemy as sa
 
-from ..rules.evaluator import RuleEvaluator
 from ..runtime.metrics import get_metrics
 from ..tbox.model import TBox
 
 
-def readiness(tbox: TBox, engine: sa.Engine, rule_evaluator: RuleEvaluator | None = None) -> dict:
+def readiness(tbox: TBox, engine: sa.Engine) -> dict:
     """Check T-Box, PostgreSQL, and pgvector availability without indexing."""
     checks = {"tbox": "failed", "database": "failed", "pgvector": "failed"}
     metrics = get_metrics()
@@ -54,20 +53,7 @@ def readiness(tbox: TBox, engine: sa.Engine, rule_evaluator: RuleEvaluator | Non
     finally:
         if connection is not None:
             connection.close()
-    rules = _rule_readiness(tbox, rule_evaluator)
     return {
-        "ok": all(value == "ok" for value in checks.values()) and rules["status"] == "ok",
+        "ok": all(value == "ok" for value in checks.values()),
         "checks": checks,
-        "rules": rules,
     }
-
-
-def _rule_readiness(tbox: TBox, evaluator: RuleEvaluator | None) -> dict:
-    """Statically verify executable Rule declarations without querying data."""
-    if evaluator is None:
-        evaluator = RuleEvaluator(tbox, "readiness", _readiness_query_forbidden)
-    return evaluator.readiness_summary()
-
-
-def _readiness_query_forbidden(*args, **kwargs):
-    raise RuntimeError("Rule readiness must not execute a query")

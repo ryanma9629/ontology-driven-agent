@@ -290,8 +290,8 @@ class TBox(BaseModel):
                 raise ValueError(f"object type name {name!r} must be PascalCase")
 
         for name in self.rules:
-            if not _PASCAL_RE.match(name):
-                raise ValueError(f"rule name {name!r} must be PascalCase")
+            if not _SNAKE_RE.match(name):
+                raise ValueError(f"rule name {name!r} must be snake_case")
         if self.version < 3 and self.rules:
             raise ValueError("top-level rules require version 3")
         rule_codes = [rule.code for rule in self.rules.values() if rule.code is not None]

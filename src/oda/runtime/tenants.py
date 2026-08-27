@@ -117,14 +117,6 @@ class TenantRegistry:
         keys = list(dict.fromkeys([*self._services, *self._factories]))
         checks_by_tenant: list[dict] = []
         tenant_ok: list[bool] = []
-        rule_counts = {
-            "total": 0,
-            "semantic_only": 0,
-            "declared_executable": 0,
-            "backend_available": 0,
-            "backend_unavailable": 0,
-        }
-        rules_degraded = False
         for key in keys:
             try:
                 service = self.resolve(key)
@@ -133,16 +125,7 @@ class TenantRegistry:
                 result = {"ok": False, "checks": {"tbox": "failed", "database": "failed", "pgvector": "failed"}}
             checks_by_tenant.append(result["checks"])
             tenant_ok.append(bool(result.get("ok")))
-            rules = result.get("rules") or {}
-            for field in rule_counts:
-                rule_counts[field] += int(rules.get(field, 0))
-            rules_degraded = rules_degraded or rules.get("status") == "degraded"
-        aggregate_rules = {
-            **rule_counts,
-            "status": "degraded" if rules_degraded or rule_counts["backend_unavailable"] else "ok",
-        }
         return {
-            "ok": bool(tenant_ok) and all(tenant_ok) and aggregate_rules["status"] == "ok",
+            "ok": bool(tenant_ok) and all(tenant_ok),
             "checks": {"tenants": checks_by_tenant},
-            "rules": aggregate_rules,
         }

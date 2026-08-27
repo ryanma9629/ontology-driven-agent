@@ -12,8 +12,7 @@ uv run oda serve \
   --api-key dev
 ```
 
-REST exposes the same 10 ontology tools at `POST /tools/<tool-name>`, including
-`evaluate_rule` for executable T-Box Rules [experimental].
+REST exposes the same 9 ontology tools at `POST /tools/<tool-name>`.
 
 Useful endpoints:
 
@@ -65,39 +64,16 @@ tools, and runs one `find_ontology_entities` call.
 - Database checkout.
 - pgvector extension availability.
 
-It returns HTTP 503 until all configured tenants are ready. The response also
-contains a `rules` summary [experimental]: total Rules, semantic-only Rules, declared
-executable Rules, backend-available Rules, backend-unavailable Rules, and a
-status. A backend-unavailable executable Rule makes readiness `degraded` and
-therefore not ready, even when the T-Box, database, and pgvector checks pass.
-This readiness check compiles declarations only; it does not query business
-data.
+It returns HTTP 503 until all configured tenants are ready. Readiness validates
+the service boundary only; it does not query business data or evaluate Rules.
 
-## Operate Rule evaluation [experimental]
+## Operate semantic Rules [experimental]
 
-Use `evaluate_rule` only after calling `get_ontology_entity` for a Rule and confirming that it has an
-implementation. Semantic-only Rules return `rule_not_executable`. Validate Rule
-inputs before retrying errors: the public error surface also includes
-`unknown_rule`, `rule_input_missing`, `rule_input_invalid`,
-`rule_dependency_cycle`, `rule_backend_unsupported`, `rule_scope_invalid`, and
-`rule_evaluation_incomplete`.
-
-An unscoped evaluation returns positive matches in deterministic pagination.
-Pass its opaque `next_cursor` back as `cursor`; do not construct or reuse a
-cursor with a different Rule, inputs, or T-Box snapshot. Scoped evaluation
-returns one three-state decision for each requested subject and does not accept
-a cursor. `not_matched` is returned only when an `assessed_step` proves that the
-subject was assessable; otherwise absence is `indeterminate`.
-
-`rule_evaluation_incomplete` means a timeout, dependency-depth, step,
-subject-count, intermediate-row, or backend-completeness bound prevented a safe
-answer. Reduce scope, tune the documented `rules.*` budget deliberately, or
-investigate the backing service; never treat it as an empty match set.
-
-Rule traces are emitted as `rule_evaluation_started`, `rule_plan_compiled`,
-`rule_step_started`, `rule_step_finished`, and `rule_evaluation_finished`.
-They carry the Rule name, step metadata, status, count, and duration for
-structured trace/log investigation. Rule names must not be Prometheus labels.
+Rules are T-Box business definitions, not an executable rule engine. Agents
+discover them with `find_ontology_entities`, inspect them with
+`get_ontology_entity`, and use their definitions when planning ordinary A-Box
+queries. Rule retrieval has no independent database execution, pagination,
+runtime budget, or Rule-specific metrics.
 
 ## Metrics and alerts
 
