@@ -354,6 +354,188 @@ def test_bad_inverse() -> None:
     assert any("inverse" in e for e in exc.value.errors)
 
 
+def test_bidirectional_links_require_reciprocal_target_name_and_cardinality() -> None:
+    raw = {
+        "object_types": {
+            "Customer": {
+                "description": "c",
+                "source": "customers",
+                "links": {
+                    "orders": {
+                        "target": "Order",
+                        "cardinality": "1:N",
+                        "source": {"via": "customer_id"},
+                        "description": "Orders placed by this customer.",
+                        "inverse": "customer",
+                    }
+                },
+            },
+            "Order": {
+                "description": "o",
+                "source": "orders",
+                "links": {
+                    "customer": {
+                        "target": "Customer",
+                        "cardinality": "N:1",
+                        "source": {"via": "customer_id"},
+                        "description": "Customer that placed this order.",
+                        "inverse": "orders",
+                    }
+                },
+            },
+        }
+    }
+
+    assert parse_tbox(raw).object_types["Order"].links["customer"].inverse == "orders"
+
+
+def test_inverse_link_must_target_its_declaring_object() -> None:
+    raw = {
+        "object_types": {
+            "Customer": {
+                "description": "c",
+                "source": "customers",
+                "links": {
+                    "orders": {
+                        "target": "Invoice",
+                        "cardinality": "1:N",
+                        "source": {"via": "customer_id"},
+                        "description": "Invoices for this customer.",
+                        "inverse": "customer",
+                    }
+                },
+            },
+            "Order": {
+                "description": "o",
+                "source": "orders",
+                "links": {
+                    "customer": {
+                        "target": "Customer",
+                        "cardinality": "N:1",
+                        "source": {"via": "customer_id"},
+                        "description": "Customer that placed this order.",
+                        "inverse": "orders",
+                    }
+                },
+            },
+            "Invoice": {"description": "i", "source": "invoices"},
+        }
+    }
+
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(raw)
+
+    assert any("inverse link Customer.orders targets 'Invoice', expected 'Order'" in error for error in exc.value.errors)
+
+
+def test_inverse_link_must_name_its_declaring_link() -> None:
+    raw = {
+        "object_types": {
+            "Customer": {
+                "description": "c",
+                "source": "customers",
+                "links": {
+                    "orders": {
+                        "target": "Order",
+                        "cardinality": "1:N",
+                        "source": {"via": "customer_id"},
+                        "description": "Orders placed by this customer.",
+                        "inverse": "purchases",
+                    }
+                },
+            },
+            "Order": {
+                "description": "o",
+                "source": "orders",
+                "links": {
+                    "customer": {
+                        "target": "Customer",
+                        "cardinality": "N:1",
+                        "source": {"via": "customer_id"},
+                        "description": "Customer that placed this order.",
+                        "inverse": "orders",
+                    },
+                    "purchases": {
+                        "target": "Customer",
+                        "cardinality": "N:1",
+                        "source": {"via": "customer_id"},
+                        "description": "Customer purchase records.",
+                    },
+                },
+            },
+        }
+    }
+
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(raw)
+
+    assert any("inverse link Order.purchases must declare inverse 'orders'" in error for error in exc.value.errors)
+
+
+def test_inverse_link_must_have_reciprocal_cardinality() -> None:
+    raw = {
+        "object_types": {
+            "Customer": {
+                "description": "c",
+                "source": "customers",
+                "links": {
+                    "orders": {
+                        "target": "Order",
+                        "cardinality": "N:1",
+                        "source": {"via": "customer_id"},
+                        "description": "Orders placed by this customer.",
+                        "inverse": "customer",
+                    }
+                },
+            },
+            "Order": {
+                "description": "o",
+                "source": "orders",
+                "links": {
+                    "customer": {
+                        "target": "Customer",
+                        "cardinality": "N:1",
+                        "source": {"via": "customer_id"},
+                        "description": "Customer that placed this order.",
+                        "inverse": "orders",
+                    }
+                },
+            },
+        }
+    }
+
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(raw)
+
+    assert any("inverse link Customer.orders has cardinality 'N:1', expected '1:N'" in error for error in exc.value.errors)
+
+
+def test_inverse_validation_does_not_mask_malformed_target_links() -> None:
+    raw = {
+        "object_types": {
+            "Customer": {"description": "c", "source": "customers", "links": "customer"},
+            "Order": {
+                "description": "o",
+                "source": "orders",
+                "links": {
+                    "customer": {
+                        "target": "Customer",
+                        "cardinality": "N:1",
+                        "source": {"via": "customer_id"},
+                        "description": "Customer that placed this order.",
+                        "inverse": "customer",
+                    }
+                },
+            },
+        }
+    }
+
+    with pytest.raises(TBoxError) as exc:
+        parse_tbox(raw)
+
+    assert any("Customer.links" in error for error in exc.value.errors)
+
+
 def test_pascalcase_object_type_enforced() -> None:
     raw = {"object_types": {"order": {"description": "x", "source": "orders"}}}
     with pytest.raises(TBoxError) as exc:

@@ -9,7 +9,7 @@ import yaml
 from pydantic import ValidationError
 
 from ..rules.registry import validate_rule_references
-from .model import _PASCAL_RE, TBox
+from .model import _PASCAL_RE, TBox, inverse_cardinality
 
 
 class TBoxError(Exception):
@@ -66,10 +66,39 @@ def _semantic_errors(raw: dict) -> list[str]:
                 and isinstance(object_types[target], dict)
             ):
                 target_links = object_types[target].get("links") or {}
+                if not isinstance(target_links, dict):
+                    continue
                 if inverse not in target_links:
                     errors.append(
                         f"object_types.{name}.links.{lname}: inverse {inverse!r} "
                         f"is not a link of target {target!r}"
+                    )
+                    continue
+                inverse_link = target_links[inverse]
+                if not isinstance(inverse_link, dict):
+                    continue
+                inverse_path = f"object_types.{target}.links.{inverse}"
+                inverse_target = inverse_link.get("target")
+                if isinstance(inverse_target, str) and inverse_target != name:
+                    errors.append(
+                        f"{inverse_path}: inverse link {target}.{inverse} "
+                        f"targets {inverse_target!r}, expected {name!r}"
+                    )
+                if inverse_link.get("inverse") != lname:
+                    errors.append(
+                        f"{inverse_path}: inverse link {target}.{inverse} "
+                        f"must declare inverse {lname!r}"
+                    )
+                cardinality = link.get("cardinality")
+                inverse_cardinality_value = inverse_link.get("cardinality")
+                if cardinality in ("1:1", "1:N", "N:1", "M:N") and (
+                    inverse_cardinality_value in ("1:1", "1:N", "N:1", "M:N")
+                    and inverse_cardinality_value != inverse_cardinality(cardinality)
+                ):
+                    expected = inverse_cardinality(cardinality)
+                    errors.append(
+                        f"{inverse_path}: inverse link {target}.{inverse} "
+                        f"has cardinality {inverse_cardinality_value!r}, expected {expected!r}"
                     )
     return errors
 

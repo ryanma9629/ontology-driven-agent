@@ -27,6 +27,13 @@ ScalarType = Literal[
 ]
 Cardinality = Literal["1:1", "1:N", "N:1", "M:N"]
 
+_INVERSE_CARDINALITY: dict[Cardinality, Cardinality] = {
+    "1:1": "1:1",
+    "1:N": "N:1",
+    "N:1": "1:N",
+    "M:N": "M:N",
+}
+
 _PASCAL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 _SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -34,6 +41,11 @@ _SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 def _check_snake(value: str, what: str) -> None:
     if not _SNAKE_RE.match(value):
         raise ValueError(f"{what} {value!r} must be snake_case")
+
+
+def inverse_cardinality(cardinality: Cardinality) -> Cardinality:
+    """Return the cardinality required by a Link's declared inverse."""
+    return _INVERSE_CARDINALITY[cardinality]
 
 
 class ParamDef(BaseModel):
@@ -314,6 +326,25 @@ class TBox(BaseModel):
                         raise ValueError(
                             f"object_types.{name}.links.{lname}: inverse {link.inverse!r} "
                             f"is not a link of target {link.target!r}"
+                        )
+                    inverse_link = target.links[link.inverse]
+                    inverse_path = f"object_types.{link.target}.links.{link.inverse}"
+                    if inverse_link.target != name:
+                        raise ValueError(
+                            f"{inverse_path}: inverse link {link.target}.{link.inverse} "
+                            f"targets {inverse_link.target!r}, expected {name!r}"
+                        )
+                    if inverse_link.inverse != lname:
+                        raise ValueError(
+                            f"{inverse_path}: inverse link {link.target}.{link.inverse} "
+                            f"must declare inverse {lname!r}"
+                        )
+                    expected_cardinality = inverse_cardinality(link.cardinality)
+                    if inverse_link.cardinality != expected_cardinality:
+                        raise ValueError(
+                            f"{inverse_path}: inverse link {link.target}.{link.inverse} "
+                            f"has cardinality {inverse_link.cardinality!r}, "
+                            f"expected {expected_cardinality!r}"
                         )
                 if link.source.pairs is not None:
                     for pair in link.source.pairs:
