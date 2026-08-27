@@ -78,7 +78,7 @@ def _values(cond: Any) -> list[tuple[str, Any]]:
         for operator, value in cond.items():
             if operator in {"$is_null", "$not_null", "$exists", "$empty"}:
                 continue
-            if operator == "$in":
+            if operator in {"$in", "$not_in"}:
                 values.extend((operator, item) for item in value)
             else:
                 values.append((operator, value))

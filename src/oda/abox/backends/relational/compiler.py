@@ -1,4 +1,4 @@
-"""Compile query_ontology DSL queries into relational SQLAlchemy SELECTs (SPEC §6).
+"""Compile query_abox DSL queries into relational SQLAlchemy SELECTs (SPEC §6).
 
 The compiler is mapping-only: it needs no database connection. It resolves
 the DSL against the T-Box (SPEC §4/§5), builds the SQL with SQLAlchemy
@@ -41,19 +41,34 @@ _NUMERIC_TYPES = {"int", "float", "decimal"}
 _SQL_KEYWORDS = {
     "AND",
     "AS",
+    "BIGINT",
+    "BOOLEAN",
     "BETWEEN",
     "CASE",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "DATE",
+    "DECIMAL",
+    "DOUBLE",
     "ELSE",
     "END",
     "FALSE",
     "IN",
+    "INTEGER",
+    "INTERVAL",
     "IS",
     "LIKE",
+    "NUMERIC",
     "NOT",
     "NULL",
     "OR",
+    "TEXT",
     "THEN",
+    "TIME",
+    "TIMESTAMP",
     "TRUE",
+    "VARCHAR",
     "WHEN",
 }
 
@@ -330,7 +345,7 @@ class _Builder:
                 if token.upper() in _SQL_KEYWORDS:
                     return token
                 start, end = match.span()
-                if start > 0 and part[start - 1] in {".", '"'}:
+                if start > 0 and part[start - 1] in {".", '"', ":"}:
                     return token
                 if end < len(part) and part[end] == ".":
                     return token
@@ -379,11 +394,16 @@ class _Builder:
                 columns[prop_source] = prop_source
             else:
                 # A raw expression may reference the physical column that has
-                # the same name as the exposed Property, e.g.
-                # ``array_to_string(treatment_group_ids, ',')``. Qualify that
-                # token too, otherwise joined queries become ambiguous when the
-                # target table has the same column name.
+                # a different name from the exposed Property, e.g.
+                # ``to_date(dt, 'YYYYMMDD')`` for ``data_date``. Register its
+                # identifier tokens as candidate physical columns; the
+                # expression rewriter below still leaves SQL functions,
+                # literals, keywords, casts, and already-qualified tokens
+                # untouched.
                 columns.setdefault(prop_name, prop_name)
+                for token in _SQL_IDENT_TOKEN_RE.findall(prop_source):
+                    if token.upper() not in _SQL_KEYWORDS:
+                        columns.setdefault(token, token)
         for part in ot.key_parts:
             if _SIMPLE_IDENT_RE.match(part):
                 columns.setdefault(part, part)
@@ -481,6 +501,8 @@ class _Builder:
                 )
             elif op == "$in":
                 parts.append(col.in_([self._checked(item, ptype, path, op) for item in value]))
+            elif op == "$not_in":
+                parts.append(col.not_in([self._checked(item, ptype, path, op) for item in value]))
             elif op == "$contains":
                 if not isinstance(value, str):
                     raise QueryError(
@@ -1240,7 +1262,7 @@ def build_query(
 
 
 def resolve_path(tbox: TBox, select: str, path: str) -> ResolvedPath:
-    """Resolve a dotted path to SQL for ad-hoc lookups (e.g. property_values).
+    """Resolve a dotted path to SQL for ad-hoc lookups (e.g. profile_property_values).
 
     Returns the base table, joins, column expression, property type, and the
     source form ("column" | "jsonpath" | "expression" | "key").

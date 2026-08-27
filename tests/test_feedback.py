@@ -85,7 +85,7 @@ def test_rest_feedback_endpoint(engine) -> None:
 def test_record_question_and_report(service, engine) -> None:
     with engine.begin() as conn:
         conn.execute(sa.text("DELETE FROM oda.question_feedback WHERE tenant = 'acme'"))
-    attempts = [{"tool": "query_ontology", "arguments": {"select": "Invoice"}, "outcome": True}]
+    attempts = [{"tool": "query_abox", "arguments": {"select": "Invoice"}, "outcome": True}]
     service.record_question("top countries?", succeeded=False, attempts=attempts)
     service.record_question("top countries?", succeeded=False, attempts=attempts)
     service.record_question("top countries?", succeeded=True, attempts=[])
@@ -116,23 +116,23 @@ def test_error_report_aggregates_by_tool_and_code(service, engine) -> None:
     record_question(
         engine, tenant="acme", snapshot_hash="h",
         question="q1", succeeded=False,
-        attempts=[{"tool": "query_ontology", "ok": False, "error_code": "unknown_concept"}],
+        attempts=[{"tool": "query_abox", "ok": False, "error_code": "unknown_concept"}],
     )
     record_question(
         engine, tenant="acme", snapshot_hash="h",
         question="q1", succeeded=False,
-        attempts=[{"tool": "query_ontology", "ok": False, "error_code": "unknown_concept"}],
+        attempts=[{"tool": "query_abox", "ok": False, "error_code": "unknown_concept"}],
     )
     record_question(
         engine, tenant="acme", snapshot_hash="h",
         question="q1", succeeded=False,
-        attempts=[{"tool": "query_ontology", "ok": False, "error_code": "query_too_expensive"}],
+        attempts=[{"tool": "query_abox", "ok": False, "error_code": "query_too_expensive"}],
     )
     rows = error_report(engine, min_failures=2, tenant="acme")
     by_code = {(r["tool"], r["error_code"]): r["failures"] for r in rows}
-    assert by_code[("query_ontology", "unknown_concept")] == 2
-    assert ("query_ontology", "query_too_expensive") not in by_code  # below threshold
+    assert by_code[("query_abox", "unknown_concept")] == 2
+    assert ("query_abox", "query_too_expensive") not in by_code  # below threshold
 
     rows_any = error_report(engine, min_failures=1, tenant="acme")
     by_code_any = {(r["tool"], r["error_code"]): r["failures"] for r in rows_any}
-    assert by_code_any[("query_ontology", "query_too_expensive")] == 1
+    assert by_code_any[("query_abox", "query_too_expensive")] == 1

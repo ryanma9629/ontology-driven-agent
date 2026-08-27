@@ -19,27 +19,27 @@ def test_trace_printer_shows_compact_lifecycle_summaries() -> None:
             "estimated_tokens": 120,
         },
     )
-    trace("tool_started", {"call_id": "call-7", "name": "query_ontology"})
+    trace("tool_started", {"call_id": "call-7", "name": "query_abox"})
     trace(
         "tool_finished",
         {
             "call_id": "call-7",
-            "name": "query_ontology",
+            "name": "query_abox",
             "result": {"ok": True, "data": {"items": [{"id": 1}, {"id": 2}], "truncated": True}},
         },
     )
 
     text = out.getvalue()
     assert "→ LLM: 2 messages (1 system hidden, ~120 tokens)" in text
-    assert "▶ tool query_ontology [call-7]" in text
-    assert "◀ result query_ontology [call-7] → 2 rows (truncated)" in text
+    assert "▶ tool query_abox [call-7]" in text
+    assert "◀ result query_abox [call-7] → 2 rows (truncated)" in text
 
 
 def test_trace_printer_omits_redundant_llm_tool_call_event() -> None:
     out = io.StringIO()
     TracePrinter(stream=out)(
         "llm_tool_calls",
-        {"calls": [{"name": "recall_ontology", "arguments": {"query": "album"}}]},
+        {"calls": [{"name": "find_ontology_entities", "arguments": {"query": "album"}}]},
     )
     assert out.getvalue() == ""
 
@@ -64,7 +64,7 @@ def test_trace_printer_level_two_shows_tool_calls_and_payload_details() -> None:
             "calls": [
                 {
                     "id": "call-1",
-                    "name": "recall_ontology",
+                    "name": "find_ontology_entities",
                     "arguments": {"query": "album sales"},
                 }
             ]
@@ -73,7 +73,7 @@ def test_trace_printer_level_two_shows_tool_calls_and_payload_details() -> None:
 
     text = out.getvalue()
     assert "→ LLM: 2 messages (1 system hidden, ~120 tokens)" in text
-    assert "tool calls: recall_ontology [call-1]" in text
+    assert "tool calls: find_ontology_entities [call-1]" in text
     assert '"messages": [' in text
     assert '"content": "Which album sold most?"' in text
     assert '"arguments": {' in text
@@ -85,7 +85,7 @@ def test_trace_printer_reports_structured_tool_failures() -> None:
         "tool_finished",
         {
             "call_id": "call-8",
-            "name": "recall_ontology",
+            "name": "find_ontology_entities",
             "result": {"ok": False, "error": {"code": "validation_error"}},
         },
     )
@@ -104,7 +104,7 @@ def test_trace_printer_reports_recovered_and_fatal_failures() -> None:
             "tools": [
                 {
                     "call_id": "call-8",
-                    "name": "query_ontology",
+                    "name": "query_abox",
                     "status": "recovered",
                     "error_code": "unknown_concept",
                 }
@@ -118,7 +118,7 @@ def test_trace_printer_reports_recovered_and_fatal_failures() -> None:
             "tools": [
                 {
                     "call_id": "call-9",
-                    "name": "sample",
+                    "name": "inspect_abox",
                     "status": "fatal",
                     "error_code": "validation_error",
                 }
@@ -127,5 +127,5 @@ def test_trace_printer_reports_recovered_and_fatal_failures() -> None:
     )
 
     text = out.getvalue()
-    assert "recovered query_ontology [call-8]" in text
-    assert "fatal sample [call-9]" in text
+    assert "recovered query_abox [call-8]" in text
+    assert "fatal inspect_abox [call-9]" in text

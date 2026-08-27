@@ -62,27 +62,41 @@ class TracePrinter:
             else:
                 data = result.get("data") or {}
                 name = payload.get("name")
-                if name == "recall_ontology":
+                if name == "find_ontology_entities":
                     summary = f"{len(data.get('cards') or [])} cards"
-                elif name == "query_ontology":
+                elif name == "query_abox":
                     summary = f"{len(data.get('items') or [])} rows" + (
                         " (truncated)" if data.get("truncated") else ""
                     )
-                elif name == "plan_query":
+                elif name == "plan_abox_query":
                     workflow = data.get("workflow") or {}
                     summary = (
                         f"{len(workflow.get('steps') or [])} workflow steps"
                         if workflow.get("steps")
                         else f"{len(data.get('candidates') or [])} candidates"
                     )
-                elif name == "relate":
+                elif name == "find_entity_paths":
                     summary = f"{len(data.get('paths') or [])} paths"
-                elif name == "property_values":
-                    summary = f"{len(data.get('values') or [])} values"
-                elif name == "sample":
-                    summary = f"{len(data.get('items') or [])} rows"
-                elif name == "list_concepts":
-                    summary = f"{len(data.get('concepts') or [])} concepts"
+                elif name == "inspect_abox":
+                    if "items" in data:
+                        summary = f"{len(data.get('items') or [])} rows"
+                    elif "values" in data:
+                        summary = f"{len(data.get('values') or [])} values"
+                    elif "properties" in data:
+                        summary = f"{len(data.get('properties') or {})} properties"
+                    elif "stats" in data:
+                        stats = data.get("stats")
+                        summary = (
+                            f"{len(stats)} stats"
+                            if isinstance(stats, dict) and "row_count" not in stats
+                            else "stats"
+                        )
+                    else:
+                        summary = "ok"
+                elif name == "list_ontology_entities":
+                    concepts = len(data.get("concepts") or [])
+                    domains = len(data.get("domains") or [])
+                    summary = f"{concepts} concepts" + (f", {domains} domains" if domains else "")
                 elif name == "evaluate_rule":
                     rule = data.get("rule", "Rule")
                     decisions = data.get("decisions")

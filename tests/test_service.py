@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date, datetime, time
+from decimal import Decimal
+from uuid import UUID
 
 import pytest
 import sqlalchemy as sa
@@ -11,7 +14,7 @@ from fastapi.testclient import TestClient
 from oda.errors import OdaError
 from oda.abox.query.errors import QueryError
 from oda.abox.actions.operations import _action_key_params
-from oda.application.service import OdaService
+from oda.application.service import OdaService, _query_fingerprint
 from oda.tbox.loader import load_tbox, parse_tbox
 
 
@@ -142,7 +145,7 @@ def test_rest_recall_request_accepts_and_forwards_kinds() -> None:
     registry = TenantRegistry()
     registry.register_service("test-key", StubService())
     response = TestClient(create_app(registry)).post(
-        "/tools/recall_ontology", json={"query": "review", "kinds": ["rule"]},
+        "/tools/find_ontology_entities", json={"query": "review", "kinds": ["rule"]},
         headers={"Authorization": "Bearer test-key"},
     )
     assert response.json()["ok"] is True
@@ -227,14 +230,14 @@ def test_discovery_requires_kind_for_colliding_rule_and_object_type(engine) -> N
     }
 
 
-def test_list_concepts_and_domains_include_rules(engine) -> None:
+def test_list_ontology_entities_and_domains_include_rules(engine) -> None:
     service = OdaService(_rule_tbox(), engine)
 
-    assert {concept["kind"] for concept in service.list_concepts()["concepts"]} == {"object_type", "rule"}
-    assert [concept["name"] for concept in service.list_concepts(kind="rule")["concepts"]] == [
+    assert {concept["kind"] for concept in service.list_ontology_entities()["concepts"]} == {"object_type", "rule"}
+    assert [concept["name"] for concept in service.list_ontology_entities(kind="rule")["concepts"]] == [
         "EligibleCustomer", "EmailVerified"
     ]
-    assert service.list_concepts(domain="sales", kind="object_type")["concepts"] == [
+    assert service.list_ontology_entities(domain="sales", kind="object_type")["concepts"] == [
         {"name": "Customer", "kind": "object_type", "domain": "sales", "description": "A customer."}
     ]
     assert service.domains()["domains"] == [
@@ -247,6 +250,29 @@ def test_query_executes(service) -> None:
     assert len(result["items"]) == 3
     assert result["truncated"] is True
     assert result["next_cursor"] is not None
+
+
+def test_query_executes_not_in_filter(service) -> None:
+    total = service.query(
+        {"select": "Invoice", "aggregate": [{"function": "count", "alias": "invoices"}]}
+    )["items"][0]["invoices"]
+    selected = service.query(
+        {
+            "select": "Invoice",
+            "where": {"customer.customer_id": {"$in": [1]}},
+            "aggregate": [{"function": "count", "alias": "invoices"}],
+        }
+    )["items"][0]["invoices"]
+    excluded = service.query(
+        {
+            "select": "Invoice",
+            "where": {"customer.customer_id": {"$not_in": [1]}},
+            "aggregate": [{"function": "count", "alias": "invoices"}],
+        }
+    )["items"][0]["invoices"]
+
+    assert selected > 0
+    assert excluded + selected == total
 
 
 def test_query_unknown_select(service) -> None:
@@ -412,8 +438,8 @@ def test_service_query_emits_sql_and_rows(service) -> None:
     service.set_listener(lambda kind, payload: events.append((kind, payload)))
     service.query({"select": "Invoice", "limit": 2})
     kinds = [k for k, _ in events]
-    assert "query" in kinds
-    event = dict(events)["query"]
+    assert "query_abox" in kinds
+    event = dict(events)["query_abox"]
     assert "SELECT" in event["sql"]
     assert event["rows"] == 2
 
@@ -422,7 +448,7 @@ def test_service_recall_emits_cards(service) -> None:
     events: list[tuple[str, dict]] = []
     service.set_listener(lambda kind, payload: events.append((kind, payload)))
     service.recall("bill")
-    event = dict(events)["recall"]
+    event = dict(events)["find_ontology_entities"]
     assert event["cards"][0]["name"] == "Invoice"
     assert "score" in event["cards"][0]
 
@@ -433,8 +459,8 @@ def test_service_expand_and_action_emit(service) -> None:
     service.expand("Invoice")
     service.invoke_action("Customer", "lookup_invoices", key=1)
     kinds = [k for k, _ in events]
-    assert "expand" in kinds
-    assert "action" in kinds
+    assert "get_ontology_entity" in kinds
+    assert "invoke_action" in kinds
 
 
 def test_service_relate_customer_to_genre(service) -> None:
@@ -456,45 +482,45 @@ def test_service_relate_unknown(service) -> None:
     assert exc.value.code == "unknown_concept"
 
 
-def test_property_values_single_path(service) -> None:
-    result = service.property_values("Customer", "country")
+def test_profile_property_values_single_path(service) -> None:
+    result = service.profile_property_values("Customer", "country")
     values = result["values"]
     assert values[0]["value"] == "USA" and values[0]["count"] == 13
     assert all("count" in v for v in values)
 
 
-def test_property_values_cross_link_path(service) -> None:
-    result = service.property_values("Track", "genre.name")
+def test_profile_property_values_cross_link_path(service) -> None:
+    result = service.profile_property_values("Track", "genre.name")
     values = result["values"]
     assert values[0]["value"] == "Rock"
     assert values[0]["count"] > 1000  # most tracks are Rock
     assert len(values) == 25
 
 
-def test_property_values_all_scalar_properties(service) -> None:
-    result = service.property_values("Genre")
+def test_profile_property_values_all_scalar_properties(service) -> None:
+    result = service.profile_property_values("Genre")
     assert "name" in result["properties"]
     assert len(result["properties"]["name"]) == 25
 
 
-def test_property_values_capped(service) -> None:
-    result = service.property_values("Track", "name")
+def test_profile_property_values_capped(service) -> None:
+    result = service.profile_property_values("Track", "name")
     assert len(result["values"]) <= 50
 
 
-def test_property_values_expression_rejected(service) -> None:
+def test_profile_property_values_expression_rejected(service) -> None:
     from oda.errors import OdaError
 
     with pytest.raises(OdaError) as exc:
-        service.property_values("Track", "is_free")
+        service.profile_property_values("Track", "is_free")
     assert exc.value.code == "validation_error"
 
 
-def test_property_values_unknown(service) -> None:
+def test_profile_property_values_unknown(service) -> None:
     from oda.errors import OdaError
 
     with pytest.raises(OdaError):
-        service.property_values("Nope", "name")
+        service.profile_property_values("Nope", "name")
 
 
 def test_expand_includes_incoming_links_and_row_count(service) -> None:
@@ -674,11 +700,39 @@ def test_query_include_refs_fingerprint_stable_and_distinct(service) -> None:
     )
 
 
-# -- exploration helpers (property_lookup / list_concepts / column_stats) ----
+def test_query_fingerprint_supports_all_typed_dsl_scalars() -> None:
+    query = {
+        "select": "Track",
+        "where": {
+            "unit_price": {"$gte": Decimal("0.99")},
+            "released_on": date(2026, 8, 26),
+            "observed_at": datetime(2026, 8, 26, 12, 30),
+            "cutoff": time(12, 30),
+            "external_id": UUID("00000000-0000-0000-0000-000000000001"),
+        },
+    }
+
+    assert _query_fingerprint(query) == _query_fingerprint(query)
 
 
-def test_property_lookup_finds_concepts_by_property(service) -> None:
-    result = service.property_lookup("total")
+def test_query_include_refs_supports_decimal_rule_filters(service) -> None:
+    result = service.query(
+        {
+            "select": "Track",
+            "where": {"unit_price": {"$gte": Decimal("0.99")}},
+            "limit": 1,
+        },
+        include_refs=True,
+    )
+
+    assert result["items"][0]["ref"]["fingerprint"]
+
+
+# -- exploration helpers (find_properties / list_ontology_entities / profile_property_stats) ----
+
+
+def test_find_properties_finds_concepts_by_property(service) -> None:
+    result = service.find_properties("total")
     assert "concepts" in result
     names = [c["concept"] for c in result["concepts"]]
     assert "Invoice" in names
@@ -687,31 +741,31 @@ def test_property_lookup_finds_concepts_by_property(service) -> None:
     assert entry["description"]
 
 
-def test_property_lookup_unknown_returns_empty(service) -> None:
-    result = service.property_lookup("no_such_field_xyz")
+def test_find_properties_unknown_returns_empty(service) -> None:
+    result = service.find_properties("no_such_field_xyz")
     assert result["concepts"] == []
 
 
-def test_property_lookup_includes_rules_structurally_using_property(engine) -> None:
-    result = OdaService(_rule_tbox(), engine).property_lookup("email")
+def test_find_properties_includes_rules_structurally_using_property(engine) -> None:
+    result = OdaService(_rule_tbox(), engine).find_properties("email")
 
     assert result["used_by_rules"] == ["EligibleCustomer", "EmailVerified"]
 
 
-def test_list_concepts_all_and_by_domain(service) -> None:
-    all_concepts = service.list_concepts()
+def test_list_ontology_entities_all_and_by_domain(service) -> None:
+    all_concepts = service.list_ontology_entities()
     assert len(all_concepts["concepts"]) == 11
     assert any(c["name"] == "HighValueInvoice" and c["kind"] == "rule" for c in all_concepts["concepts"])
-    sales = service.list_concepts(domain="sales", kind="object_type")
+    sales = service.list_ontology_entities(domain="sales", kind="object_type")
     assert {c["name"] for c in sales["concepts"]} == {"Customer", "Invoice", "InvoiceLine"}
     assert all(c["domain"] == "sales" for c in sales["concepts"])
     assert all(c["description"] for c in sales["concepts"])
-    sales_all = service.list_concepts(domain="sales")
+    sales_all = service.list_ontology_entities(domain="sales")
     assert "HighValueInvoice" in {c["name"] for c in sales_all["concepts"]}
 
 
-def test_column_stats_scalar_property(service) -> None:
-    result = service.column_stats("Genre", "name")
+def test_profile_property_stats_scalar_property(service) -> None:
+    result = service.profile_property_stats("Genre", "name")
     assert result["rows"] == 25
     assert result["non_null"] == 25
     assert result["distinct"] == 25
@@ -719,8 +773,8 @@ def test_column_stats_scalar_property(service) -> None:
     assert result["property"] == "name"
 
 
-def test_column_stats_numeric_min_max_avg(service) -> None:
-    result = service.column_stats("Track", "unit_price")
+def test_profile_property_stats_numeric_min_max_avg(service) -> None:
+    result = service.profile_property_stats("Track", "unit_price")
     assert result["rows"] > 0
     assert result["min"] is not None
     assert result["max"] is not None
@@ -728,8 +782,8 @@ def test_column_stats_numeric_min_max_avg(service) -> None:
     assert float(result["min"]) <= float(result["max"])
 
 
-def test_column_stats_all_properties(service) -> None:
-    result = service.column_stats("Genre")
+def test_profile_property_stats_all_properties(service) -> None:
+    result = service.profile_property_stats("Genre")
     assert len(result["columns"]) >= 2  # name + key
     stats = {c["property"]: c for c in result["columns"]}
     assert "name" in stats

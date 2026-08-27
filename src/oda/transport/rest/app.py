@@ -8,12 +8,12 @@ carries the success/failure state.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...application.service import OdaService
 from ...context.recall.index import OntologyKind
@@ -23,7 +23,13 @@ from ...runtime.tenants import TenantRegistry
 from .envelope import err, guard, ok
 
 
-class RecallRequest(BaseModel):
+class ToolRequest(BaseModel):
+    """Strict common envelope for all statically declared public tools."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class RecallRequest(ToolRequest):
     query: str
     top_k: Optional[int] = None  # server default from config
     domain: Optional[str] = None
@@ -32,19 +38,19 @@ class RecallRequest(BaseModel):
     kinds: list[OntologyKind] | None = None
 
 
-class ExpandRequest(BaseModel):
+class ExpandRequest(ToolRequest):
     concept: str
     kind: OntologyKind | None = None
 
 
-class QueryRequest(BaseModel):
+class QueryRequest(ToolRequest):
     query: Query
     cursor: Optional[str] = None
     digest: bool = True
     include_refs: bool = False
 
 
-class InvokeActionRequest(BaseModel):
+class InvokeActionRequest(ToolRequest):
     concept: str
     action: str
     key: Any
@@ -60,44 +66,36 @@ class FeedbackRequest(BaseModel):
     liked: bool
 
 
-class RelateRequest(BaseModel):
+class RelateRequest(ToolRequest):
     concept_a: str
     concept_b: str
     kind_a: OntologyKind | None = None
     kind_b: OntologyKind | None = None
 
 
-class PropertyValuesRequest(BaseModel):
-    concept: str
-    property: Optional[str] = None
-    limit: Optional[int] = None  # server default from config
-
-
-class SampleRequest(BaseModel):
-    concept: str
-    limit: Optional[int] = None  # server default from config
-
-
-class PropertyLookupRequest(BaseModel):
+class PropertyLookupRequest(ToolRequest):
     property: str
 
 
-class ListConceptsRequest(BaseModel):
+class ListConceptsRequest(ToolRequest):
     domain: Optional[str] = None
     kind: OntologyKind | None = None
+    include_domains: bool = False
 
 
-class ColumnStatsRequest(BaseModel):
+class InspectAboxRequest(ToolRequest):
+    mode: Literal["sample", "stats", "values"]
     concept: str
     property: Optional[str] = None
+    limit: Optional[int] = None
 
 
-class PlanQueryRequest(BaseModel):
+class PlanQueryRequest(ToolRequest):
     intent: str
     hints: dict = Field(default_factory=dict)
 
 
-class EvaluateRuleRequest(BaseModel):
+class EvaluateRuleRequest(ToolRequest):
     rule: str
     inputs: dict[str, Any] = Field(default_factory=dict)
     subjects: list[dict[str, Any]] | None = None
@@ -218,34 +216,29 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             media_type="text/plain; version=0.0.4",
         )
 
-    @app.post("/tools/ontology_domains")
+    @app.post("/tools/find_ontology_entities")
     @guard
-    def ontology_domains(request: Request) -> dict:
-        return invoke_tool(request, "ontology_domains", lambda service: service.domains())
-
-    @app.post("/tools/recall_ontology")
-    @guard
-    def recall_ontology(request: Request, req: RecallRequest) -> dict:
+    def find_ontology_entities(request: Request, req: RecallRequest) -> dict:
         return invoke_tool(
             request,
-            "recall_ontology",
+            "find_ontology_entities",
             lambda service: service.recall(
                 req.query, top_k=req.top_k, domain=req.domain,
                 threshold=req.threshold, token_budget=req.token_budget, kinds=req.kinds,
             ),
         )
 
-    @app.post("/tools/expand")
+    @app.post("/tools/get_ontology_entity")
     @guard
-    def expand(request: Request, req: ExpandRequest) -> dict:
-        return invoke_tool(request, "expand", lambda service: service.expand(req.concept, req.kind))
+    def get_ontology_entity(request: Request, req: ExpandRequest) -> dict:
+        return invoke_tool(request, "get_ontology_entity", lambda service: service.expand(req.concept, req.kind))
 
-    @app.post("/tools/query_ontology")
+    @app.post("/tools/query_abox")
     @guard
-    def query_ontology(request: Request, req: QueryRequest) -> dict:
+    def query_abox(request: Request, req: QueryRequest) -> dict:
         return invoke_tool(
             request,
-            "query_ontology",
+            "query_abox",
             lambda service: service.query(
                 req.query.model_dump(by_alias=True, exclude_none=True),
                 cursor=req.cursor,
@@ -271,29 +264,31 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     def recall_feedback(request: Request, req: FeedbackRequest) -> dict:
         return service_for(request).recall_feedback(req.query, req.concept, req.liked)
 
-    @app.post("/tools/relate")
+    @app.post("/tools/find_entity_paths")
     @guard
-    def relate(request: Request, req: RelateRequest) -> dict:
+    def find_entity_paths(request: Request, req: RelateRequest) -> dict:
         return invoke_tool(
-            request, "relate", lambda service: service.relate(
+            request, "find_entity_paths", lambda service: service.relate(
                 req.concept_a, req.concept_b, req.kind_a, req.kind_b
             )
         )
 
-    @app.post("/tools/property_values")
+    @app.post("/tools/inspect_abox")
     @guard
-    def property_values(request: Request, req: PropertyValuesRequest) -> dict:
-        return invoke_tool(request, "property_values", lambda service: service.property_values(req.concept, req.property, req.limit))
+    def inspect_abox(request: Request, req: InspectAboxRequest) -> dict:
+        def run(service):
+            if req.mode == "sample":
+                return service.sample(req.concept, req.limit)
+            if req.mode == "stats":
+                return service.profile_property_stats(req.concept, req.property)
+            return service.profile_property_values(req.concept, req.property, req.limit)
 
-    @app.post("/tools/sample")
-    @guard
-    def sample(request: Request, req: SampleRequest) -> dict:
-        return invoke_tool(request, "sample", lambda service: service.sample(req.concept, req.limit))
+        return invoke_tool(request, "inspect_abox", run)
 
-    @app.post("/tools/plan_query")
+    @app.post("/tools/plan_abox_query")
     @guard
-    def plan_query(request: Request, req: PlanQueryRequest) -> dict:
-        return invoke_tool(request, "plan_query", lambda service: service.plan_query(req.intent, req.hints))
+    def plan_abox_query(request: Request, req: PlanQueryRequest) -> dict:
+        return invoke_tool(request, "plan_abox_query", lambda service: service.plan_abox_query(req.intent, req.hints))
 
     @app.post("/tools/evaluate_rule")
     @guard
@@ -312,19 +307,20 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             ),
         )
 
-    @app.post("/tools/property_lookup")
+    @app.post("/tools/find_properties")
     @guard
-    def property_lookup(request: Request, req: PropertyLookupRequest) -> dict:
-        return invoke_tool(request, "property_lookup", lambda service: service.property_lookup(req.property))
+    def find_properties(request: Request, req: PropertyLookupRequest) -> dict:
+        return invoke_tool(request, "find_properties", lambda service: service.find_properties(req.property))
 
-    @app.post("/tools/list_concepts")
+    @app.post("/tools/list_ontology_entities")
     @guard
-    def list_concepts(request: Request, req: ListConceptsRequest) -> dict:
-        return invoke_tool(request, "list_concepts", lambda service: service.list_concepts(req.domain, req.kind))
+    def list_ontology_entities(request: Request, req: ListConceptsRequest) -> dict:
+        def run(service):
+            result = service.list_ontology_entities(req.domain, req.kind)
+            if req.include_domains:
+                result = {**result, **service.domains()}
+            return result
 
-    @app.post("/tools/column_stats")
-    @guard
-    def column_stats(request: Request, req: ColumnStatsRequest) -> dict:
-        return invoke_tool(request, "column_stats", lambda service: service.column_stats(req.concept, req.property))
+        return invoke_tool(request, "list_ontology_entities", run)
 
     return app

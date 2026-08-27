@@ -59,18 +59,15 @@ def _content_response(text: str) -> dict:
 def test_public_tool_specs_registered() -> None:
     names = {t["function"]["name"] for t in TOOL_SPECS}
     assert names == {
-        "recall_ontology",
-        "expand",
-        "query_ontology",
+        "find_ontology_entities",
+        "get_ontology_entity",
+        "query_abox",
         "invoke_action",
-        "ontology_domains",
-        "relate",
-        "property_values",
-        "sample",
-        "plan_query",
-        "property_lookup",
-        "list_concepts",
-        "column_stats",
+        "find_entity_paths",
+        "inspect_abox",
+        "plan_abox_query",
+        "find_properties",
+        "list_ontology_entities",
         "evaluate_rule",
     }
 
@@ -78,8 +75,8 @@ def test_public_tool_specs_registered() -> None:
 @pytest.mark.parametrize(
     ("tool", "arguments", "expected_call"),
     [
-        ("expand", {"concept": "EligibleCustomer", "kind": "rule"}, ("expand", "EligibleCustomer", "rule")),
-        ("list_concepts", {"domain": "sales", "kind": "rule"}, ("list_concepts", "sales", "rule")),
+        ("get_ontology_entity", {"concept": "EligibleCustomer", "kind": "rule"}, ("get_ontology_entity", "EligibleCustomer", "rule")),
+        ("list_ontology_entities", {"domain": "sales", "kind": "rule"}, ("list_ontology_entities", "sales", "rule")),
     ],
 )
 def test_demo_runner_forwards_rule_kind_for_discovery_tools(tool, arguments, expected_call) -> None:
@@ -87,11 +84,11 @@ def test_demo_runner_forwards_rule_kind_for_discovery_tools(tool, arguments, exp
 
     class Service:
         def expand(self, concept, kind=None):
-            assert expected_call == ("expand", concept, kind)
+            assert expected_call == ("get_ontology_entity", concept, kind)
             return {"concept": {"name": concept, "kind": kind}}
 
-        def list_concepts(self, domain=None, kind=None):
-            assert expected_call == ("list_concepts", domain, kind)
+        def list_ontology_entities(self, domain=None, kind=None):
+            assert expected_call == ("list_ontology_entities", domain, kind)
             return {"concepts": []}
 
     result = _run_tool(Service(), tool, arguments)  # type: ignore[arg-type]
@@ -110,7 +107,7 @@ def test_demo_runner_forwards_collision_kinds_for_relate() -> None:
 
     result = _run_tool(
         Service(),  # type: ignore[arg-type]
-        "relate",
+        "find_entity_paths",
         {
             "concept_a": "EligibleCustomer",
             "concept_b": "Customer",
@@ -163,15 +160,15 @@ def test_prompt_does_not_expose_verify_tool() -> None:
     assert "verify individual workflow step DSLs" not in SYSTEM_PROMPT
 
 
-def test_prompt_explains_plan_query_hint_and_having_boundaries() -> None:
+def test_prompt_explains_plan_abox_query_hint_and_having_boundaries() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
 
-    assert "plan_query hints support only" in SYSTEM_PROMPT
-    assert "Do not pass include_properties to plan_query" in SYSTEM_PROMPT
+    assert "plan_abox_query hints support only" in SYSTEM_PROMPT
+    assert "Do not pass include_properties to plan_abox_query" in SYSTEM_PROMPT
     assert "hints.path must be a list of concept names" in SYSTEM_PROMPT
     assert "not a string like A -> B" in SYSTEM_PROMPT
     assert "cannot_plan.code=ambiguous_path" in SYSTEM_PROMPT
-    assert "do not rely on plan_query to infer business meaning" in SYSTEM_PROMPT
+    assert "do not rely on plan_abox_query to infer business meaning" in SYSTEM_PROMPT
     assert "having keys must be aggregate aliases" in SYSTEM_PROMPT
     assert "raw field filters belong in where" in SYSTEM_PROMPT
 
@@ -180,7 +177,7 @@ def test_prompt_guides_rule_discovery_and_semantic_only_handling() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
 
     assert "Object Types and Rules" in SYSTEM_PROMPT
-    assert "expand a relevant Rule before evaluating it" in SYSTEM_PROMPT
+    assert "call get_ontology_entity on the relevant Rule before evaluating it" in SYSTEM_PROMPT
     assert "semantic-only Rules as business context" in SYSTEM_PROMPT
     assert "never claim semantic-only Rules were deterministically evaluated" in SYSTEM_PROMPT
 
@@ -217,12 +214,12 @@ def test_multi_question_turn_does_not_add_local_subgoal_checklist(service) -> No
     assert [message["role"] for message in seen_messages[0]] == ["system", "user"]
 
 
-def test_plan_query_validation_error_explains_supported_hint_fields(service) -> None:
+def test_plan_abox_query_validation_error_explains_supported_hint_fields(service) -> None:
     from oda.agent.tool_runner import _run_tool
 
     result = _run_tool(
         service,
-        "plan_query",
+        "plan_abox_query",
         {
             "intent": "track duration and sales",
             "hints": {
@@ -234,16 +231,16 @@ def test_plan_query_validation_error_explains_supported_hint_fields(service) -> 
 
     assert result["ok"] is False
     assert result["error"]["code"] == "validation_error"
-    assert "plan_query hints support only" in result["error"]["hint"]
-    assert "expand, column_stats, or sample" in result["error"]["hint"]
+    assert "plan_abox_query hints support only" in result["error"]["hint"]
+    assert "get_ontology_entity or inspect_abox" in result["error"]["hint"]
 
 
-def test_plan_query_validation_error_explains_path_must_be_concept_list(service) -> None:
+def test_plan_abox_query_validation_error_explains_path_must_be_concept_list(service) -> None:
     from oda.agent.tool_runner import _run_tool
 
     result = _run_tool(
         service,
-        "plan_query",
+        "plan_abox_query",
         {
             "intent": "compare customer country music preference",
             "hints": {
@@ -260,7 +257,7 @@ def test_plan_query_validation_error_explains_path_must_be_concept_list(service)
     assert "dotted strings are property paths" in result["error"]["hint"]
 
 
-def test_plan_query_executes_returned_workflow_and_includes_execution() -> None:
+def test_plan_abox_query_executes_returned_workflow_and_includes_execution() -> None:
     from contextlib import nullcontext
 
     from oda.agent.tool_runner import _run_traced_tool
@@ -272,7 +269,7 @@ def test_plan_query_executes_returned_workflow_and_includes_execution() -> None:
         def trace_listener(self, listener):
             return nullcontext()
 
-        def plan_query(self, intent, hints=None):
+        def plan_abox_query(self, intent, hints=None):
             return {
                 "intent": intent,
                 "workflow": {
@@ -290,7 +287,7 @@ def test_plan_query_executes_returned_workflow_and_includes_execution() -> None:
     outcome = _run_traced_tool(
         service,  # type: ignore[arg-type]
         "call-plan",
-        "plan_query",
+        "plan_abox_query",
         {"intent": "find customers"},
         None,
     )
@@ -317,7 +314,7 @@ def test_query_having_validation_error_explains_aggregate_aliases(service) -> No
 
     result = _run_tool(
         service,
-        "query_ontology",
+        "query_abox",
         {
             "query": {
                 "select": "Track",
@@ -340,12 +337,12 @@ def test_query_having_validation_error_explains_aggregate_aliases(service) -> No
     assert "Use where for raw field filters" in result["error"]["hint"]
 
 
-def test_query_ontology_lifts_misplaced_include_refs_from_query_dsl(service) -> None:
+def test_query_abox_lifts_misplaced_include_refs_from_query_dsl(service) -> None:
     from oda.agent.tool_runner import _run_tool
 
     result = _run_tool(
         service,
-        "query_ontology",
+        "query_abox",
         {
             "query": {
                 "select": "Invoice",
@@ -360,10 +357,10 @@ def test_query_ontology_lifts_misplaced_include_refs_from_query_dsl(service) -> 
     assert result["data"]["items"][0]["invoice_count"] >= 0
 
 
-def test_query_ontology_accepts_json_string_query_from_agent() -> None:
-    from oda.agent.tool_runner import _normalize_query_arguments
+def test_query_abox_accepts_json_string_query_from_agent() -> None:
+    from oda.transport.tool_arguments import normalize_query_abox_arguments
 
-    query, include_refs = _normalize_query_arguments(
+    arguments = normalize_query_abox_arguments(
         {
             "query": json.dumps(
                 {
@@ -374,17 +371,17 @@ def test_query_ontology_accepts_json_string_query_from_agent() -> None:
         }
     )
 
-    assert query == {
+    assert arguments["query"] == {
         "select": "Invoice",
         "aggregate": [{"function": "count", "alias": "invoice_count"}],
     }
-    assert include_refs is False
+    assert "include_refs" not in arguments
 
 
-def test_query_ontology_accepts_json_string_wrapped_tool_payload() -> None:
-    from oda.agent.tool_runner import _normalize_query_arguments
+def test_query_abox_accepts_json_string_wrapped_tool_payload() -> None:
+    from oda.transport.tool_arguments import normalize_query_abox_arguments
 
-    query, include_refs = _normalize_query_arguments(
+    arguments = normalize_query_abox_arguments(
         {
             "query": json.dumps(
                 {
@@ -400,17 +397,17 @@ def test_query_ontology_accepts_json_string_wrapped_tool_payload() -> None:
         }
     )
 
-    assert query == {
+    assert arguments["query"] == {
         "select": "Invoice",
         "aggregate": [{"function": "count", "alias": "invoice_count"}],
     }
-    assert include_refs is True
+    assert arguments["include_refs"] is True
 
 
-def test_query_ontology_top_level_include_refs_wins_over_misplaced_value(service) -> None:
-    from oda.agent.tool_runner import _normalize_query_arguments
+def test_query_abox_top_level_include_refs_wins_over_misplaced_value(service) -> None:
+    from oda.transport.tool_arguments import normalize_query_abox_arguments
 
-    query, include_refs = _normalize_query_arguments(
+    arguments = normalize_query_abox_arguments(
         {
             "include_refs": True,
             "query": {
@@ -420,8 +417,8 @@ def test_query_ontology_top_level_include_refs_wins_over_misplaced_value(service
         }
     )
 
-    assert query == {"select": "Invoice"}
-    assert include_refs is True
+    assert arguments["query"] == {"select": "Invoice"}
+    assert arguments["include_refs"] is True
 
 
 def test_agent_recalls_then_answers(service) -> None:
@@ -432,7 +429,7 @@ def test_agent_recalls_then_answers(service) -> None:
         calls.append(body)
         if len(calls) == 1:
             return httpx.Response(
-                200, json=_tool_call_response([{"name": "recall_ontology", "arguments": {"query": "bill"}}])
+                200, json=_tool_call_response([{"name": "find_ontology_entities", "arguments": {"query": "bill"}}])
             )
         # second call must carry the tool result as a tool message
         tool_msgs = [m for m in body["messages"] if m["role"] == "tool"]
@@ -457,7 +454,7 @@ def test_chat_trace_omits_system_prompt_and_decodes_embedded_json(service) -> No
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "expand", "arguments": {"concept": "Invoice"}}]
+                    [{"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}}]
                 ),
             )
         return httpx.Response(200, json=_content_response("invoice"))
@@ -481,30 +478,45 @@ def test_raw_recall_type_error_is_a_structured_validation_error(service) -> None
     from oda.agent.tool_runner import _run_tool
 
     outcome = _run_tool(
-        service, "recall_ontology", {"query": "bill", "top_k": "many"}
+        service, "find_ontology_entities", {"query": "bill", "top_k": "many"}
     )
     assert outcome["ok"] is False
     assert outcome["error"]["code"] == "validation_error"
-    assert "Retry recall_ontology" in outcome["error"]["hint"]
+    assert "Retry find_ontology_entities" in outcome["error"]["hint"]
     assert "top_k" in outcome["error"]["hint"]
     assert "integer" in outcome["error"]["hint"]
+
+
+def test_demo_runner_normalizes_arguments_with_the_canonical_contract() -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    class Service:
+        def recall(self, query, **kwargs):
+            assert query == "bill"
+            assert kwargs["top_k"] == 4
+            return {"cards": []}
+
+    assert _run_tool(Service(), "find_ontology_entities", {"query": "bill", "top_k": "4"}) == {
+        "ok": True,
+        "data": {"cards": []},
+    }
 
 
 @pytest.mark.parametrize(
     ("tool", "arguments", "expected_hint_parts"),
     [
         (
-            "sample",
-            {"concept": "Customer", "limit": "many"},
-            ["Retry sample", "limit", "integer"],
+            "inspect_abox",
+            {"mode": "sample", "concept": "Customer", "limit": "many"},
+            ["Retry inspect_abox", "limit", "integer"],
         ),
         (
-            "property_values",
-            {"concept": "Customer", "property": "country", "limit": "many"},
-            ["Retry property_values", "limit", "integer"],
+            "inspect_abox",
+            {"mode": "values", "concept": "Customer", "property": "country", "limit": "many"},
+            ["Retry inspect_abox", "limit", "integer"],
         ),
         (
-            "query_ontology",
+            "query_abox",
             {
                 "query": {
                     "select": "Invoice",
@@ -516,12 +528,12 @@ def test_raw_recall_type_error_is_a_structured_validation_error(service) -> None
             ["having keys must be aggregate aliases", "Use where"],
         ),
         (
-            "plan_query",
+            "plan_abox_query",
             {
                 "intent": "sales by country",
                 "hints": {"concepts": ["Invoice"], "include_properties": ["total"]},
             },
-            ["plan_query hints support only", "expand, column_stats, or sample"],
+            ["plan_abox_query hints support only", "get_ontology_entity or inspect_abox"],
         ),
     ],
 )
@@ -550,8 +562,8 @@ def test_multiple_tool_calls_in_one_turn(service) -> None:
                 200,
                 json=_tool_call_response(
                     [
-                        {"name": "expand", "arguments": {"concept": "Invoice"}},
-                        {"name": "ontology_domains", "arguments": {}},
+                        {"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}},
+                        {"name": "list_ontology_entities", "arguments": {"include_domains": True}},
                     ],
                     call_id="call_1",
                 ),
@@ -574,7 +586,7 @@ def test_tool_error_is_fed_back_as_data(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_ontology", "arguments": {"query": {"select": "Nope"}}}]
+                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}]
                 ),
             )
         tool_msgs = [m for m in body["messages"] if m["role"] == "tool"]
@@ -594,7 +606,7 @@ def test_max_turns_stops_runaway_loop(service) -> None:
             return httpx.Response(200, json=_content_response("forced stop"))
         return httpx.Response(
             200,
-            json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
+            json=_tool_call_response([{"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}}]),
         )
 
     agent = DemoAgent(service, _chat_client(handler), max_turns=3)
@@ -677,7 +689,7 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_ontology", "arguments": {"query": {"select": "Invoice", "limit": 1}}}]
+                    [{"name": "query_abox", "arguments": {"query": {"select": "Invoice", "limit": 1}}}]
                 ),
             )
         return httpx.Response(200, json=_content_response("one invoice"))
@@ -690,10 +702,10 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
     kinds = [k for k, _ in events]
     assert "llm_tool_calls" in kinds
     llm = dict(events)["llm_tool_calls"]
-    assert llm["calls"][0]["name"] == "query_ontology"
+    assert llm["calls"][0]["name"] == "query_abox"
     finished = next(payload for kind, payload in events if kind == "tool_finished")
     assert finished["call_id"] == "call_1"
-    query_event = next(event["payload"] for event in finished["service_events"] if event["kind"] == "query")
+    query_event = next(event["payload"] for event in finished["service_events"] if event["kind"] == "query_abox")
     assert "SELECT" in query_event["sql"]
 
 
@@ -711,7 +723,7 @@ def test_trace_pairs_tool_lifecycle_before_the_next_llm_request(service) -> None
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "expand", "arguments": {"concept": "Invoice"}}],
+                    [{"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}}],
                     call_id="call-expand",
                 ),
             )
@@ -744,7 +756,7 @@ def test_trace_marks_failed_tool_as_recovered_when_turn_answers(service) -> None
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_ontology", "arguments": {"query": {"select": "Nope"}}}]
+                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}]
                 ),
             )
         return httpx.Response(200, json=_content_response("Recovered with a different approach."))
@@ -763,7 +775,7 @@ def test_trace_marks_failed_tool_as_recovered_when_turn_answers(service) -> None
     assert status["tools"] == [
         {
             "call_id": failed["call_id"],
-            "name": "query_ontology",
+            "name": "query_abox",
             "status": "recovered",
             "error_code": "unknown_concept",
         }
@@ -783,7 +795,7 @@ def test_trace_marks_failed_tool_as_fatal_when_turn_errors(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_ontology", "arguments": {"query": {"select": "Nope"}}}]
+                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}]
                 ),
             )
         return httpx.Response(500, json={"error": "chat backend down"})
@@ -812,7 +824,7 @@ def test_wind_down_forces_answer_when_turns_exhausted(service) -> None:
             return httpx.Response(200, json=_content_response("final answer from gathered data"))
         return httpx.Response(
             200,
-            json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
+            json=_tool_call_response([{"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}}]),
         )
 
     chat = ChatClient("https://example.com/v1", "k", "m", client=httpx.Client(transport=httpx.MockTransport(handler)))
@@ -834,7 +846,7 @@ def test_max_turns_parameter_controls_budget(service) -> None:
             return httpx.Response(200, json=_content_response("wound down"))
         return httpx.Response(
             200,
-            json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
+            json=_tool_call_response([{"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}}]),
         )
 
     chat = ChatClient("https://example.com/v1", "k", "m", client=httpx.Client(transport=httpx.MockTransport(handler)))
@@ -844,7 +856,7 @@ def test_max_turns_parameter_controls_budget(service) -> None:
 
 
 def test_query_tool_schema_mentions_date_ranges() -> None:
-    spec = next(t for t in TOOL_SPECS if t["function"]["name"] == "query_ontology")
+    spec = next(t for t in TOOL_SPECS if t["function"]["name"] == "query_abox")
     description = spec["function"]["description"]
     assert "$gte" in description
     assert "invoice_date" in description
@@ -974,14 +986,14 @@ def test_conversation_reports_outcome_and_attempts(service) -> None:
             return httpx.Response(200, json=_content_response("wound down"))
         return httpx.Response(
             200,
-            json=_tool_call_response([{"name": "expand", "arguments": {"concept": "Invoice"}}]),
+            json=_tool_call_response([{"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}}]),
         )
 
     conversation = Conversation(service, _chat_client(handler), max_turns=2)
     answer = conversation.ask("question")
     assert answer == "wound down"
     assert conversation.last_outcome == "wound_down"
-    assert any(a["tool"] == "expand" for a in conversation.last_attempts)
+    assert any(a["tool"] == "get_ontology_entity" for a in conversation.last_attempts)
 
 
 def test_conversation_does_not_self_check_answer(service) -> None:
@@ -999,7 +1011,7 @@ def test_conversation_does_not_self_check_answer(service) -> None:
                 json=_tool_call_response(
                     [
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {
                                 "query": {
                                     "select": "Invoice",
@@ -1057,7 +1069,7 @@ def test_conversation_clarifies_and_continues(service) -> None:
                 json=_tool_call_response(
                     [
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {
                                 "query": {
                                     "select": "Invoice",
@@ -1132,7 +1144,7 @@ def test_conversation_builds_grounding(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "recall_ontology", "arguments": {"query": "album"}}]
+                    [{"name": "find_ontology_entities", "arguments": {"query": "album"}}]
                 ),
             )
         if calls == 2:
@@ -1141,7 +1153,7 @@ def test_conversation_builds_grounding(service) -> None:
                 json=_tool_call_response(
                     [
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {
                                 "query": {
                                     "select": "Album",
@@ -1204,13 +1216,13 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
                 json=_tool_call_response(
                     [
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {
                                 "query": {"select": "Album", "limit": 1, "project": ["title"]}
                             },
                         },
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {
                                 "query": {"select": "Artist", "limit": 1, "project": ["name"]}
                             },
@@ -1255,7 +1267,7 @@ def test_parallel_tool_results_in_call_order(service) -> None:
                                         "id": "call_a",
                                         "type": "function",
                                         "function": {
-                                            "name": "recall_ontology",
+                                            "name": "find_ontology_entities",
                                             "arguments": json.dumps({"query": "album"}),
                                         },
                                     },
@@ -1263,7 +1275,7 @@ def test_parallel_tool_results_in_call_order(service) -> None:
                                         "id": "call_b",
                                         "type": "function",
                                         "function": {
-                                            "name": "query_ontology",
+                                            "name": "query_abox",
                                             "arguments": json.dumps(
                                                 {"query": {"select": "Album", "limit": 1, "project": ["title"]}}
                                             ),
@@ -1308,7 +1320,7 @@ def test_agent_retries_after_tool_failure(service) -> None:
                 json=_tool_call_response(
                     [
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {"query": {"select": "Nope", "limit": 1}},
                         }
                     ]
@@ -1320,7 +1332,7 @@ def test_agent_retries_after_tool_failure(service) -> None:
                 json=_tool_call_response(
                     [
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {"query": {"select": "Invoice", "limit": 1}},
                         }
                     ]

@@ -44,7 +44,7 @@ class QueryPlanner:
             concepts = [card["name"] for card in self._recall(intent, top_k=3)["cards"]]
         for concept in concepts:
             if concept not in self._tbox.object_types:
-                return {"cannot_plan": {"reason": f"unknown concept {concept!r}", "suggestion": "call recall_ontology to find valid concept names"}}
+                return {"cannot_plan": {"reason": f"unknown concept {concept!r}", "suggestion": "call find_ontology_entities to find valid concept names"}}
         if not concepts:
             return {"cannot_plan": {"reason": "no concepts could be resolved from the intent", "suggestion": "provide hints.concepts or rephrase the intent"}}
         select = concepts[0]
@@ -52,7 +52,7 @@ class QueryPlanner:
         if parsed.path:
             for concept in parsed.path:
                 if concept not in self._tbox.object_types:
-                    return {"cannot_plan": {"reason": f"unknown concept {concept!r} in path", "suggestion": "call relate to find a valid path"}}
+                    return {"cannot_plan": {"reason": f"unknown concept {concept!r} in path", "suggestion": "call find_entity_paths to find a valid path"}}
             path = list(parsed.path)
         elif len(concepts) >= 2:
             related = self._relate(concepts[0], concepts[-1])
@@ -65,12 +65,12 @@ class QueryPlanner:
                 "cannot_plan": {
                     "code": "insufficient_hints",
                     "reason": (
-                        "plan_query no longer infers analytical query shape from "
+                        "plan_abox_query no longer infers analytical query shape from "
                         "natural-language keywords alone"
                     ),
                     "suggestion": (
                         "provide explicit hints such as group_by, aggregate, "
-                        "filter, order_by, top_n, or workflow"
+                        "where, order_by, top_n, or workflow"
                     ),
                 }
             }
@@ -97,7 +97,7 @@ class QueryPlanner:
             path_ref for path_ref in property_paths_to_check
             if not self._resolves(select, path_ref)
         ]
-        for path_ref, cond in parsed.filter.items():
+        for path_ref, cond in parsed.where.items():
             if not self._filter_resolves(select, path_ref, cond):
                 invalid.append(path_ref)
         for path_ref in parsed.where_compare:
@@ -127,8 +127,10 @@ class QueryPlanner:
         base: dict[str, Any] = {"select": select, "limit": min(parsed.limit, 100)}
         if parsed.group_by:
             base["group_by"] = list(parsed.group_by)
-        if parsed.filter:
-            base["where"] = dict(parsed.filter)
+        if parsed.where:
+            base["where"] = dict(parsed.where)
+        if parsed.having:
+            base["having"] = dict(parsed.having)
         if parsed.compare is not None:
             base["compare"] = parsed.compare.model_dump(by_alias=True, exclude_none=True)
         if parsed.where_compare:
@@ -164,7 +166,7 @@ class QueryPlanner:
             else "+".join(aggregate.effective_alias for aggregate in aggregates)
         )
         rationale = f"concepts={concepts}; path={path}; measure={measure}"
-        self._emit("plan_query", intent=intent, candidates=len(candidates))
+        self._emit("plan_abox_query", intent=intent, candidates=len(candidates))
         for candidate in candidates:
             candidate["confidence"] = confidence
             candidate["rationale"] = rationale
@@ -251,7 +253,8 @@ class QueryPlanner:
         return bool(
             parsed.group_by
             or parsed.aggregate
-            or parsed.filter
+            or parsed.where
+            or parsed.having
             or parsed.compare
             or parsed.where_compare
             or parsed.top_n
@@ -278,7 +281,7 @@ class QueryPlanner:
                         "concept": select,
                         "candidates": candidates,
                         "suggestion": (
-                            "choose one candidate path and call plan_query again "
+                            "choose one candidate path and call plan_abox_query again "
                             "with the full dotted path"
                         ),
                     }
@@ -288,8 +291,8 @@ class QueryPlanner:
                 "code": "unknown_path",
                 "reason": f"unresolvable property path(s): {invalid}",
                 "suggestion": (
-                    "use expand, property_lookup, or relate to find valid "
-                    "concept/property paths"
+                    "use get_ontology_entity, find_properties, or find_entity_paths to find "
+                    "valid concept/property paths"
                 ),
             }
         }

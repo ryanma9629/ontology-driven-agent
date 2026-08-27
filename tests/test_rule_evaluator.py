@@ -28,7 +28,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "tbox_rules.yaml"
 
 
 class RowQueryRunner:
-    """A deterministic in-memory boundary double for query_ontology."""
+    """A deterministic in-memory boundary double for query_abox."""
 
     def __init__(
         self,

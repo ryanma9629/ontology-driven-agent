@@ -57,6 +57,83 @@ def test_query_workflow_supports_in_binding_from_multiple_rows() -> None:
     }
 
 
+def test_query_workflow_supports_not_in_binding_from_multiple_rows() -> None:
+    class Runner:
+        def __init__(self) -> None:
+            self.queries: list[dict] = []
+
+        def __call__(self, dsl, cursor=None, *, include_refs=True):
+            self.queries.append(dsl)
+            if len(self.queries) == 1:
+                return {
+                    "items": [
+                        {"customer_id": "c1"},
+                        {"customer_id": "c2"},
+                    ],
+                    "truncated": False,
+                }
+            return {"items": [{"country": "USA", "count": 2}], "truncated": False}
+
+    runner = Runner()
+    result = QueryWorkflowExecutor(runner).execute(
+        [
+            {"id": "customers", "dsl": {"select": "Customer"}},
+            {
+                "id": "other_invoices",
+                "dsl": {"select": "Invoice"},
+                "depends_on": ["customers"],
+                "bindings": [
+                    {
+                        "from_step": "customers",
+                        "from_path": "customer_id",
+                        "to_filter": "customer.customer_id",
+                        "mode": "not_in",
+                    }
+                ],
+            },
+        ]
+    )
+
+    assert result["ok"] is True
+    assert runner.queries[1]["where"] == {
+        "customer.customer_id": {"$not_in": ["c1", "c2"]}
+    }
+
+
+def test_query_workflow_not_in_empty_source_keeps_target_query_unfiltered() -> None:
+    class Runner:
+        def __init__(self) -> None:
+            self.queries: list[dict] = []
+
+        def __call__(self, dsl, cursor=None, *, include_refs=True):
+            self.queries.append(dsl)
+            return {"items": [], "truncated": False}
+
+    runner = Runner()
+    result = QueryWorkflowExecutor(runner).execute(
+        [
+            {"id": "customers", "dsl": {"select": "Customer"}},
+            {
+                "id": "other_invoices",
+                "dsl": {"select": "Invoice"},
+                "depends_on": ["customers"],
+                "bindings": [
+                    {
+                        "from_step": "customers",
+                        "from_path": "customer_id",
+                        "to_filter": "customer.customer_id",
+                        "mode": "not_in",
+                    }
+                ],
+            },
+        ]
+    )
+
+    assert result["ok"] is True
+    assert len(runner.queries) == 2
+    assert "where" not in runner.queries[1]
+
+
 def test_query_workflow_skips_in_binding_when_source_step_returns_no_rows() -> None:
     class Runner:
         def __init__(self) -> None:

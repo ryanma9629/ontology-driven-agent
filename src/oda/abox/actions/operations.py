@@ -190,7 +190,7 @@ class ActionOperations:
             )
 
         self._emit(
-            "action",
+            "invoke_action",
             concept=concept,
             action=action_name,
             key=key,

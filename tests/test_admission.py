@@ -23,6 +23,9 @@ class _TransportService:
     def domains(self) -> dict:
         return {"domains": []}
 
+    def list_ontology_entities(self, domain=None, kind=None) -> dict:
+        return {"concepts": []}
+
     def expand(self, concept: str, kind=None) -> dict:
         return {"concept": {"name": concept}}
 
@@ -36,18 +39,18 @@ def test_request_rate_limit_reports_retry_and_metric() -> None:
         RateLimitConfig(requests_per_minute=60, burst=2), time_fn=lambda: now[0]
     )
 
-    with controller.admit("expand"):
+    with controller.admit("get_ontology_entity"):
         pass
-    with controller.admit("expand"):
+    with controller.admit("get_ontology_entity"):
         pass
     with pytest.raises(OdaError) as exc:
-        controller.admit("expand")
+        controller.admit("get_ontology_entity")
 
     assert exc.value.code == "rate_limited"
     assert exc.value.details == {"reason": "requests_per_minute", "retry_after_seconds": 1}
 
     now[0] += 1.0
-    with controller.admit("expand"):
+    with controller.admit("get_ontology_entity"):
         pass
 
 
@@ -61,17 +64,17 @@ def test_query_concurrency_is_released_after_tool_finishes() -> None:
         )
     )
 
-    first = controller.admit("query_ontology")
+    first = controller.admit("query_abox")
     first.__enter__()
     try:
         with pytest.raises(OdaError) as exc:
-            controller.admit("query_ontology")
+            controller.admit("query_abox")
         assert exc.value.details["reason"] == "concurrent_queries"
         assert exc.value.details["retry_after_seconds"] == 1
     finally:
         first.__exit__(None, None, None)
 
-    with controller.admit("query_ontology"):
+    with controller.admit("query_abox"):
         pass
 
 
@@ -81,8 +84,16 @@ def test_rest_tool_calls_share_the_per_tenant_rate_limit() -> None:
     client = TestClient(create_app(registry))
     headers = {"Authorization": "Bearer key"}
 
-    assert client.post("/tools/ontology_domains", json={}, headers=headers).json()["ok"] is True
-    blocked = client.post("/tools/ontology_domains", json={}, headers=headers).json()
+    assert client.post(
+        "/tools/list_ontology_entities",
+        json={"include_domains": True},
+        headers=headers,
+    ).json()["ok"] is True
+    blocked = client.post(
+        "/tools/list_ontology_entities",
+        json={"include_domains": True},
+        headers=headers,
+    ).json()
     assert blocked["error"]["code"] == "rate_limited"
     assert blocked["error"]["details"]["retry_after_seconds"] == 1
 
@@ -92,8 +103,8 @@ def test_mcp_tool_calls_share_the_same_admission_contract() -> None:
     import json
 
     mcp = create_mcp(_TransportService())
-    first = asyncio.run(mcp.call_tool("expand", {"concept": "Invoice"}))
-    second = asyncio.run(mcp.call_tool("expand", {"concept": "Invoice"}))
+    first = asyncio.run(mcp.call_tool("get_ontology_entity", {"concept": "Invoice"}))
+    second = asyncio.run(mcp.call_tool("get_ontology_entity", {"concept": "Invoice"}))
 
     def body(result):
         return result[1] if isinstance(result, tuple) else json.loads(result[0].text)

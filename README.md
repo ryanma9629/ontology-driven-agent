@@ -3,8 +3,8 @@
 Oda is an ontology service layer for agents. It lets an agent discover the
 business concepts in a T-Box, retrieve grounded A-Box evidence from PostgreSQL,
 plan analytical queries, invoke permissioned actions, and evaluate deterministic Rules
-through a stable tool contract. Rules are limited to the current Query DSL and
-bounded orchestration; Oda is not a general-purpose rule engine.
+[experimental] through a stable tool contract. Rules are limited to the current
+Query DSL and bounded orchestration; Oda is not a general-purpose rule engine.
 
 The main product form is an MCP / REST backend. The Web and CLI demo agent are
 reference front-ends for testing the service locally.
@@ -51,14 +51,14 @@ uv run oda demo --cli \
 
 Use `-vv` for CLI trace summaries plus formatted JSON event details.
 
-To batch-run objective demo questions and collect tool-failure traces:
+To batch-run the `objective` Chinook question region and collect a tool-failure report:
 
 ```bash
 bash examples/chinook/eval-demo.sh \
   --suite objective \
   --tbox examples/chinook/tbox.yaml \
   --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook" \
-  --jsonl runs/chinook-demo-trace.jsonl
+  --json examples/chinook/eval-report.json
 ```
 
 Detailed Chinook setup: [examples/chinook/README.md](examples/chinook/README.md).
@@ -83,7 +83,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks T-Box/A-Box/pgvector
-readiness, lists the 13 tools, and runs one `recall_ontology` call.
+readiness, lists the 10 tools, and runs one `find_ontology_entities` call.
 
 ## Run the service
 
@@ -117,13 +117,13 @@ uv run oda mcp \
 
 ## What agents get
 
-Oda exposes 13 ontology tools:
+Oda exposes 10 ontology tools:
 
 | Area | Tools |
 |---|---|
-| Discover | `recall_ontology`, `ontology_domains`, `list_concepts`, `property_lookup` |
-| Understand | `expand`, `relate`, `sample`, `column_stats`, `property_values` |
-| Analyze | `plan_query`, `query_ontology`, `evaluate_rule` |
+| Discover | `find_ontology_entities`, `list_ontology_entities`, `find_properties` |
+| Understand | `get_ontology_entity`, `find_entity_paths`, `inspect_abox` |
+| Analyze | `plan_abox_query`, `query_abox`, `evaluate_rule` [experimental] |
 | Act | `invoke_action` |
 
 The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).
@@ -133,7 +133,7 @@ The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).
 - [docs/TOOLS.md](docs/TOOLS.md) — agent-facing tool contract.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — config file, environment variables, embeddings, chat, tenants, and runtime limits.
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — REST/MCP serving, readiness, metrics, snapshots, drift checks, approvals, T-Box linting, and recall evaluation.
-- [docs/AUTHORING_TBOX.md](docs/AUTHORING_TBOX.md) — how to design a T-Box as a business ontology rather than a database mirror, including deterministic Rule authoring boundaries.
+- [docs/AUTHORING_TBOX.md](docs/AUTHORING_TBOX.md) — how to design a T-Box as a business ontology rather than a database mirror, including deterministic Rule authoring boundaries [experimental].
 - [examples/chinook/README.md](examples/chinook/README.md) — reproducible demo setup.
 
 ## Development

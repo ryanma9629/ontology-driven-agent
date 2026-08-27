@@ -108,7 +108,7 @@ def test_demo_help_exposes_cli_and_web_modes(capsys) -> None:
 
 def test_demo_trace_subcommand_is_rejected() -> None:
     with pytest.raises(SystemExit) as exc:
-        main(["demo", "trace", "examples/chinook/demo_questions_objective.yaml"])
+        main(["demo", "trace", "examples/chinook/demo_questions.yaml"])
 
     assert exc.value.code == 2
 
@@ -209,9 +209,9 @@ def test_mcp_smoke_test_checks_service_and_lists_tools(monkeypatch, capsys) -> N
     assert code == 0
     output = capsys.readouterr().out
     assert "MCP client config" in output
-    assert "13 tools" in output
+    assert "10 tools" in output
     assert "evaluate_rule" in output
-    assert "recall_ontology smoke: ok" in output
+    assert "find_ontology_entities smoke: ok" in output
     assert "Customer, Invoice" in output
     assert "Claude Desktop, Cursor, pi" in output
 

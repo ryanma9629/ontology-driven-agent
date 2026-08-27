@@ -13,7 +13,7 @@ from ..runtime.config import RateLimitConfig
 from ..runtime.metrics import get_metrics
 
 
-_QUERY_TOOLS = {"query_ontology"}
+_QUERY_TOOLS = {"query_abox"}
 _ACTION_TOOLS = {"invoke_action"}
 
 

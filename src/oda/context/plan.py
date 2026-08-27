@@ -1,4 +1,4 @@
-"""Grounded query planning (SPEC §7: the ``plan_query`` tool).
+"""Grounded query planning (SPEC §7: the ``plan_abox_query`` tool).
 
 ``PlanHints`` is the structured anchor the model supplies alongside a
 natural-language intent; the semantic layer grounds it against the T-Box
@@ -28,7 +28,7 @@ class WorkflowBinding(BaseModel):
     from_step: str = Field(min_length=1)
     from_path: str = Field(min_length=1)
     to_filter: str = Field(min_length=1)
-    mode: Literal["scalar", "in"] = "scalar"
+    mode: Literal["scalar", "in", "not_in"] = "scalar"
 
 
 class WorkflowStep(BaseModel):
@@ -44,7 +44,8 @@ class WorkflowStep(BaseModel):
     path: list[str] = Field(default_factory=list)
     group_by: list[GroupByItem] = Field(default_factory=list)
     aggregate: list[AggregateSpec] = Field(default_factory=list)
-    filter: dict[str, Any] = Field(default_factory=dict)
+    where: dict[str, Any] = Field(default_factory=dict)
+    having: dict[str, Any] = Field(default_factory=dict)
     compare: Optional[CompareSpec] = None
     where_compare: dict[str, Any] = Field(default_factory=dict)
     top_n: Optional[TopNSpec] = None
@@ -59,7 +60,8 @@ class PlanHints(BaseModel):
     path: list[str] = Field(default_factory=list)  # optional concept chain (overrides relate)
     group_by: list[GroupByItem] = Field(default_factory=list)  # property paths or structured group keys
     aggregate: list[AggregateSpec] = Field(default_factory=list)
-    filter: dict[str, Any] = Field(default_factory=dict)
+    where: dict[str, Any] = Field(default_factory=dict)
+    having: dict[str, Any] = Field(default_factory=dict)  # aggregate aliases only
     compare: Optional[CompareSpec] = None
     where_compare: dict[str, Any] = Field(default_factory=dict)
     top_n: Optional[TopNSpec] = None

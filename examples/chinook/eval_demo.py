@@ -1,7 +1,7 @@
 """Non-public Chinook demo trace helper.
 
 This script is intentionally scoped to the Chinook example. It batch-runs the
-reference demo agent, records objective tool-call failures, and writes one JSON
+reference demo agent, records tool-call failures, and writes one JSON
 object per question. It does not judge final answer correctness.
 """
 
@@ -12,8 +12,9 @@ import json
 import os
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Sequence
 
 import yaml
 
@@ -25,13 +26,14 @@ from oda.agent import ChatClient, DemoAgent  # noqa: E402
 from oda.application.service import OdaService  # noqa: E402
 from oda.context.recall.factory import embedder_from_env  # noqa: E402
 from oda.runtime.config import AgentConfig, load_config  # noqa: E402
+from oda.transport.rest.contracts import TOOL_CONTRACTS  # noqa: E402
 
 
-QUESTION_SUITES = {
-    "objective": "examples/chinook/demo_questions_objective.yaml",
-    "analysis": "examples/chinook/demo_questions_analysis.yaml",
-    "boundary": "examples/chinook/demo_questions_boundary.yaml",
-}
+DEFAULT_QUESTIONS_PATH = "examples/chinook/demo_questions.yaml"
+DEFAULT_REPORT_PATH = Path(__file__).resolve().with_name("eval-report.json")
+QUESTION_REGIONS = ("objective", "analysis", "boundary")
+
+PUBLIC_TOOL_NAMES = tuple(contract.name for contract in TOOL_CONTRACTS)
 
 
 @dataclass(frozen=True)
@@ -40,16 +42,26 @@ class TraceQuestion:
     question: str
 
 
-def load_trace_questions(path: str | Path) -> list[TraceQuestion]:
+def load_trace_questions(path: str | Path, *, region: str | None = None) -> list[TraceQuestion]:
     """Load demo trace questions from a YAML file.
 
-    Expected shape:
-    ``{questions: [{id?: str, question: str}, ...]}``. Missing ids are assigned
-    as q1, q2, ... in file order.
+    A custom file uses ``{questions: [{id?: str, question: str}, ...]}``.
+    The bundled file groups the same question-list shape under
+    ``{regions: {<name>: {questions: [...]}}}``; pass ``region`` to select one.
+    Missing ids are assigned as q1, q2, ... in file order.
     """
     source = Path(path)
     raw = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
-    items = raw.get("questions") if isinstance(raw, dict) else raw
+    if region is not None:
+        regions = raw.get("regions") if isinstance(raw, dict) else None
+        if not isinstance(regions, dict):
+            raise ValueError("grouped demo trace YAML must contain a regions mapping")
+        selected = regions.get(region)
+        if not isinstance(selected, dict):
+            raise ValueError(f"unknown demo question region: {region!r}")
+        items = selected.get("questions")
+    else:
+        items = raw.get("questions") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
         raise ValueError("demo trace YAML must contain a questions list")
     questions: list[TraceQuestion] = []
@@ -68,10 +80,9 @@ def load_trace_questions(path: str | Path) -> list[TraceQuestion]:
 
 
 def default_questions_path(suite: str = "objective") -> str:
-    try:
-        return QUESTION_SUITES[suite]
-    except KeyError as exc:
-        raise ValueError(f"unknown question suite: {suite}") from exc
+    if suite not in QUESTION_REGIONS:
+        raise ValueError(f"unknown demo question region: {suite!r}")
+    return DEFAULT_QUESTIONS_PATH
 
 
 def _coerce_questions(questions: Sequence[TraceQuestion | dict[str, Any]]) -> list[TraceQuestion]:
@@ -86,8 +97,13 @@ def _coerce_questions(questions: Sequence[TraceQuestion | dict[str, Any]]) -> li
 
 def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
     started: dict[str, dict] = {}
-    statuses: dict[str, dict] = {}
     failures: list[dict] = []
+
+    completed = [
+        (index, payload.get("name"), (payload.get("result") or {}).get("ok"))
+        for index, (kind, payload) in enumerate(events)
+        if kind == "tool_finished"
+    ]
 
     for kind, payload in events:
         if kind == "tool_started":
@@ -95,11 +111,8 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
                 "tool": payload.get("name"),
                 "arguments": payload.get("arguments") or {},
             }
-        elif kind == "trace_status":
-            for tool in payload.get("tools") or []:
-                statuses[tool.get("call_id")] = tool
 
-    for kind, payload in events:
+    for index, (kind, payload) in enumerate(events):
         if kind != "tool_finished":
             continue
         result = payload.get("result") or {}
@@ -107,17 +120,20 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
             continue
         call_id = payload.get("call_id")
         error = result.get("error") or {}
-        status = statuses.get(call_id, {}).get("status") or payload.get("failure_status") or "pending"
         start = started.get(call_id, {})
+        tool = payload.get("name") or start.get("tool")
         failures.append(
             {
                 "call_id": call_id,
-                "tool": payload.get("name") or start.get("tool"),
+                "tool": tool,
                 "arguments": start.get("arguments") or {},
                 "error_code": error.get("code"),
                 "message": error.get("message"),
                 "hint": error.get("hint"),
-                "status": status,
+                "repaired": any(
+                    completed_index > index and completed_tool == tool and ok is True
+                    for completed_index, completed_tool, ok in completed
+                ),
             }
         )
     return failures
@@ -138,8 +154,7 @@ def _record(
         "answer": answer,
         "tool_calls": sum(1 for kind, _ in events if kind == "tool_started"),
         "failed_tool_calls": len(failures),
-        "recovered_tool_calls": sum(1 for failure in failures if failure.get("status") == "recovered"),
-        "fatal_tool_calls": sum(1 for failure in failures if failure.get("status") == "fatal"),
+        "repaired_tool_calls": sum(1 for failure in failures if failure.get("repaired")),
         "failures": failures,
         "attempts": attempts,
     }
@@ -177,37 +192,79 @@ def run_demo_trace(
                 f"  ✓ {question.id}: outcome={record['outcome']} "
                 f"tool_calls={record['tool_calls']} failed={record['failed_tool_calls']}"
             )
+            for failure in record["failures"]:
+                progress(
+                    f"    ! {failure.get('tool')} {failure.get('error_code')} "
+                    f"(repaired={'yes' if failure.get('repaired') else 'no'})"
+                )
     return records
 
 
-def write_jsonl(path: str | Path, records: Iterable[dict]) -> None:
-    """Write one JSON object per line."""
+def write_json_report(path: str | Path, report: dict) -> None:
+    """Write the complete Chinook evaluation report as readable JSON."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    target.write_text(
+        json.dumps(report, ensure_ascii=False, default=str, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def summarize_records(records: Sequence[dict]) -> dict:
     """Return aggregate counts for terminal display."""
     modes: dict[tuple[str, str], int] = {}
+    tool_counts: dict[str, dict[str, int | str]] = {
+        name: {"tool": name, "calls": 0, "failures": 0, "repairs": 0}
+        for name in PUBLIC_TOOL_NAMES
+    }
     for record in records:
+        for attempt in record.get("attempts") or []:
+            name = str(attempt.get("tool"))
+            if name not in tool_counts:
+                tool_counts[name] = {"tool": name, "calls": 0, "failures": 0, "repairs": 0}
+            tool_counts[name]["calls"] = int(tool_counts[name]["calls"]) + 1
         for failure in record.get("failures") or []:
-            key = (str(failure.get("tool")), str(failure.get("error_code")))
+            tool = str(failure.get("tool"))
+            if tool not in tool_counts:
+                tool_counts[tool] = {"tool": tool, "calls": 0, "failures": 0, "repairs": 0}
+            tool_counts[tool]["failures"] = int(tool_counts[tool]["failures"]) + 1
+            if failure.get("repaired"):
+                tool_counts[tool]["repairs"] = int(tool_counts[tool]["repairs"]) + 1
+            key = (tool, str(failure.get("error_code")))
             modes[key] = modes.get(key, 0) + 1
+    tools = [tool_counts[name] for name in PUBLIC_TOOL_NAMES]
+    tools.extend(tool_counts[name] for name in sorted(set(tool_counts) - set(PUBLIC_TOOL_NAMES)))
     return {
         "questions": len(records),
-        "tool_calls": sum(int(record.get("tool_calls") or 0) for record in records),
-        "failed_tool_calls": sum(int(record.get("failed_tool_calls") or 0) for record in records),
-        "recovered_tool_calls": sum(int(record.get("recovered_tool_calls") or 0) for record in records),
-        "fatal_tool_calls": sum(int(record.get("fatal_tool_calls") or 0) for record in records),
+        "tool_calls": sum(int(item["calls"]) for item in tools),
+        "failed_tool_calls": sum(int(item["failures"]) for item in tools),
+        "repaired_tool_calls": sum(int(item["repairs"]) for item in tools),
+        "tools": tools,
         "top_failure_modes": [
             {"tool": tool, "error_code": error_code, "count": count}
             for (tool, error_code), count in sorted(
                 modes.items(), key=lambda item: (-item[1], item[0][0], item[0][1])
             )
         ],
+    }
+
+
+def build_report(
+    records: Sequence[dict],
+    *,
+    suite: str,
+    questions_path: str,
+    tbox: str,
+) -> dict:
+    """Build the self-contained, non-sensitive evaluation report."""
+    return {
+        "format_version": 1,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "suite": suite,
+        "questions_path": questions_path,
+        "tbox": tbox,
+        "summary": summarize_records(records),
+        "records": list(records),
     }
 
 
@@ -241,25 +298,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="examples/chinook/eval-demo.sh",
         description=(
-            "Run Chinook demo questions and write tool-failure trace JSONL. "
+            "Run Chinook demo questions and write a JSON tool-failure report. "
             "This example helper records tool failures only; it does not judge answer correctness."
         ),
     )
     parser.add_argument(
         "--suite",
-        choices=sorted(QUESTION_SUITES),
+        choices=QUESTION_REGIONS,
         default="objective",
-        help="built-in Chinook question suite (default: objective)",
+        help="named region in the bundled Chinook questions file (default: objective)",
     )
     parser.add_argument(
         "--questions",
         default=None,
-        help="custom YAML question file; overrides --suite",
+        help="custom flat questions YAML; overrides the bundled --suite region",
     )
     parser.add_argument(
-        "--jsonl",
-        default="runs/chinook-demo-trace.jsonl",
-        help="output JSONL path (default: runs/chinook-demo-trace.jsonl)",
+        "--json",
+        default=str(DEFAULT_REPORT_PATH),
+        help="output JSON report path (default: eval-report.json next to this script)",
     )
     parser.add_argument("--config", default=None, help="path to oda.config.yaml (env ODA_CONFIG)")
     parser.add_argument("--tbox", default=None, help="path to Chinook T-Box YAML (default: examples/chinook/tbox.yaml)")
@@ -310,12 +367,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             statement_timeout_ms=config.engine.statement_timeout_ms,
         )
         questions_path = args.questions or default_questions_path(args.suite)
-        questions = load_trace_questions(questions_path)
+        questions = load_trace_questions(
+            questions_path,
+            region=None if args.questions else args.suite,
+        )
         print("Chinook demo trace run")
         print(f"suite: {args.suite}" + (" (custom questions override)" if args.questions else ""))
         print(f"questions: {questions_path} ({len(questions)} items)")
         print(f"tbox: {tbox}")
-        print(f"jsonl: {args.jsonl}")
+        print(f"json: {args.json}")
         print(f"chat model: {chat_model}")
         print("")
         records = run_demo_trace(
@@ -326,19 +386,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             agent_config=config.agent,
             progress=print,
         )
-        write_jsonl(args.jsonl, records)
+        report = build_report(
+            records,
+            suite=args.suite,
+            questions_path=questions_path,
+            tbox=tbox,
+        )
+        write_json_report(args.json, report)
     except ValueError as exc:
         print(f"✗ {exc}", file=sys.stderr)
         return 1
 
     summary = summarize_records(records)
-    print(f"✓ wrote {summary['questions']} trace record(s) to {args.jsonl}")
+    print(f"✓ wrote {summary['questions']} evaluation record(s) to {args.json}")
     print(
         f"tool calls: {summary['tool_calls']}  "
         f"failed: {summary['failed_tool_calls']}  "
-        f"recovered: {summary['recovered_tool_calls']}  "
-        f"fatal: {summary['fatal_tool_calls']}"
+        f"repaired: {summary['repaired_tool_calls']}"
     )
+    print("tools:")
+    for item in summary["tools"]:
+        print(
+            f"  - {item['tool']}: calls={item['calls']} "
+            f"failed={item['failures']} repaired={item['repairs']}"
+        )
     if summary["top_failure_modes"]:
         print("top failures:")
         for item in summary["top_failure_modes"][:10]:

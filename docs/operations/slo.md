@@ -19,13 +19,13 @@ intentionally rejected requests: `validation_error`, `permission_denied`, and
 budget. Empty data results do not count as service failures.
 
 `rule_evaluation_incomplete` is a safe, explicit refusal to claim a result after
-an execution bound is reached. Track it with the Rule evaluation metrics and
-investigate the configured bound or query shape; do not classify it as an empty
-match result.
+an experimental Rule execution bound is reached. Track it with the Rule
+evaluation metrics [experimental] and investigate the configured bound or query
+shape; do not classify it as an empty match result.
 
 ### Latency
 
-Target: mean `query_ontology` duration below two seconds and mean non-query
+Target: mean `query_abox` duration below two seconds and mean non-query
 tool duration below 500ms over the dashboard window.
 
 ODA exports summary count/sum pairs rather than histogram buckets in this MVP.

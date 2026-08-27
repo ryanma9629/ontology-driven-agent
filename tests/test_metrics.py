@@ -36,30 +36,30 @@ def _post(client, url, payload):
 
 def test_metrics_registry_renders_prometheus_format() -> None:
     m = Metrics()
-    m.inc("oda_tool_calls_total", tool="expand", ok="true")
-    m.inc("oda_tool_calls_total", tool="expand", ok="true")
-    m.observe("oda_tool_latency_seconds", 0.25, tool="expand")
+    m.inc("oda_tool_calls_total", tool="get_ontology_entity", ok="true")
+    m.inc("oda_tool_calls_total", tool="get_ontology_entity", ok="true")
+    m.observe("oda_tool_latency_seconds", 0.25, tool="get_ontology_entity")
     rendered = m.render()
-    assert 'oda_tool_calls_total{ok="true",tool="expand"} 2' in rendered
-    assert 'oda_tool_latency_seconds_sum{tool="expand"} 0.25' in rendered
-    assert 'oda_tool_latency_seconds_count{tool="expand"} 1' in rendered
+    assert 'oda_tool_calls_total{ok="true",tool="get_ontology_entity"} 2' in rendered
+    assert 'oda_tool_latency_seconds_sum{tool="get_ontology_entity"} 0.25' in rendered
+    assert 'oda_tool_latency_seconds_count{tool="get_ontology_entity"} 1' in rendered
 
 
 def test_tool_calls_and_errors_recorded(client) -> None:
-    _post(client, "/tools/recall_ontology", {"query": "bill"})
-    _post(client, "/tools/query_ontology", {"query": {"select": "Nope"}})
+    _post(client, "/tools/find_ontology_entities", {"query": "bill"})
+    _post(client, "/tools/query_abox", {"query": {"select": "Nope"}})
     rendered = client.get("/metrics").text
-    assert 'oda_tool_calls_total{ok="true",tool="recall_ontology"} 1' in rendered
-    assert 'oda_tool_calls_total{ok="false",tool="query_ontology"} 1' in rendered
-    assert 'oda_errors_total{code="unknown_concept",tool="query_ontology"} 1' in rendered
-    assert 'oda_recall_cards_total{tool="recall_ontology"} 1' in rendered
-    assert 'oda_recall_exact_total{tool="recall_ontology"} 1' in rendered
-    assert 'oda_tool_latency_seconds_count{tool="recall_ontology"} 1' in rendered
+    assert 'oda_tool_calls_total{ok="true",tool="find_ontology_entities"} 1' in rendered
+    assert 'oda_tool_calls_total{ok="false",tool="query_abox"} 1' in rendered
+    assert 'oda_errors_total{code="unknown_concept",tool="query_abox"} 1' in rendered
+    assert 'oda_recall_cards_total{tool="find_ontology_entities"} 1' in rendered
+    assert 'oda_recall_exact_total{tool="find_ontology_entities"} 1' in rendered
+    assert 'oda_tool_latency_seconds_count{tool="find_ontology_entities"} 1' in rendered
 
 
 def test_query_rows_metric(client) -> None:
-    _post(client, "/tools/query_ontology", {"query": {"select": "Employee"}})
-    assert 'oda_query_rows_total{tool="query_ontology"} 8' in client.get("/metrics").text
+    _post(client, "/tools/query_abox", {"query": {"select": "Employee"}})
+    assert 'oda_query_rows_total{tool="query_abox"} 8' in client.get("/metrics").text
 
 
 def test_ready_emits_one_metric_per_check(client) -> None:
@@ -88,7 +88,7 @@ def test_runtime_truncation_is_counted_by_reason(engine) -> None:
 
     body = _post(
         client,
-        "/tools/query_ontology",
+        "/tools/query_abox",
         {"query": {"select": "Invoice", "project": ["billing_address"], "limit": 5}},
     ).json()
 
@@ -114,7 +114,7 @@ def test_deferred_traverse_metric_does_not_export_a_tbox_link_name(engine) -> No
 
     _post(
         client,
-        "/tools/query_ontology",
+        "/tools/query_abox",
         {
             "query": {
                 "select": "Invoice",
@@ -131,14 +131,14 @@ def test_deferred_traverse_metric_does_not_export_a_tbox_link_name(engine) -> No
 
 def test_request_logging_is_structured_json(client, caplog) -> None:
     with caplog.at_level(logging.INFO, logger="oda.http"):
-        response = _post(client, "/tools/expand", {"concept": "Track"})
+        response = _post(client, "/tools/get_ontology_entity", {"concept": "Track"})
     records = [r for r in caplog.records if r.name == "oda.http"]
     assert records
     import json
 
     payload = json.loads(records[-1].getMessage())
     assert payload["method"] == "POST"
-    assert payload["path"] == "/tools/expand"
+    assert payload["path"] == "/tools/get_ontology_entity"
     assert payload["status"] == 200
     assert "latency_ms" in payload
     request_id = response.headers.get("X-Request-ID")
@@ -147,13 +147,13 @@ def test_request_logging_is_structured_json(client, caplog) -> None:
 
 
 def test_http_metrics_use_normalized_route_and_no_request_id_label(client) -> None:
-    response = _post(client, "/tools/expand", {"concept": "Track"})
+    response = _post(client, "/tools/get_ontology_entity", {"concept": "Track"})
     request_id = response.headers.get("X-Request-ID")
     assert request_id is not None
 
     rendered = client.get("/metrics").text
-    assert 'oda_http_requests_total{method="POST",route="/tools/expand",status="200"} 1' in rendered
-    assert 'oda_http_request_latency_seconds_count{method="POST",route="/tools/expand"} 1' in rendered
+    assert 'oda_http_requests_total{method="POST",route="/tools/get_ontology_entity",status="200"} 1' in rendered
+    assert 'oda_http_request_latency_seconds_count{method="POST",route="/tools/get_ontology_entity"} 1' in rendered
     assert "request_id" not in rendered
     assert request_id not in rendered
 
@@ -191,7 +191,7 @@ def test_metrics_reject_sensitive_label_names() -> None:
 def test_query_budget_rejection_metric_has_only_budget_label(client) -> None:
     body = _post(
         client,
-        "/tools/query_ontology",
+        "/tools/query_abox",
         {"query": {"select": "Invoice", "offset": 10001}},
     ).json()
 
@@ -199,7 +199,7 @@ def test_query_budget_rejection_metric_has_only_budget_label(client) -> None:
     assert body["error"]["details"] == {"budget": "max_offset"}
     rendered = client.get("/metrics").text
     assert 'oda_query_budget_rejections_total{budget="max_offset"} 1' in rendered
-    assert 'oda_errors_total{code="query_too_expensive",tool="query_ontology"} 1' in rendered
+    assert 'oda_errors_total{code="query_too_expensive",tool="query_abox"} 1' in rendered
 
 
 def test_rule_evaluation_metrics_use_only_low_cardinality_labels() -> None:

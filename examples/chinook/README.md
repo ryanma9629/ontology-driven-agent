@@ -5,9 +5,7 @@ database:
 
 - `tbox.yaml` — the ontology T-Box mapped to Chinook's PostgreSQL schema.
 - `recall_golden.yaml` — golden queries for `oda eval-recall`.
-- `demo_questions_objective.yaml` — queryable objective questions for tool-failure trace collection.
-- `demo_questions_analysis.yaml` — judgment-oriented analysis questions.
-- `demo_questions_boundary.yaml` — questions outside Chinook's data boundary.
+- `demo_questions.yaml` — objective, analysis, and boundary question regions for evaluation.
 - `eval-demo.sh` / `eval_demo.py` — Chinook-only demo trace runner.
 - `mcp-client.example.json` — optional configuration for mounting Oda into an external MCP client.
 - `bootstrap.sh` — reproducible local setup for the Chinook PostgreSQL database.
@@ -95,28 +93,31 @@ uv run oda validate examples/chinook/tbox.yaml --strict
 uv run oda tbox-lint examples/chinook/tbox.yaml
 ```
 
-## Collect demo tool-failure traces
+## Collect demo tool-failure reports
 
 Use the Chinook example script to batch-run objective demo questions and write
-one JSON record per question. This is for tracking tool-call failures, retry
-recovery, and fatal failures during agent execution. It does not judge whether
-the final natural-language answer is correct.
+a complete JSON report. This is for tracking tool-call failures and actual
+tool repairs during agent execution. It does not judge whether the final
+natural-language answer is correct.
 
 ```bash
 bash examples/chinook/eval-demo.sh \
   --suite objective \
   --tbox examples/chinook/tbox.yaml \
   --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook" \
-  --jsonl runs/chinook-demo-trace.jsonl
+  --json examples/chinook/eval-report.json
 ```
 
-Available suites are `objective` (default), `analysis`, and `boundary`. Use
-`--questions <path>` only when you want to run a custom YAML file instead of a
-built-in suite.
+Available regions are `objective` (default), `analysis`, and `boundary`; select
+one with `--suite <region>`. Use `--questions <path>` only when you want to run
+a custom flat questions YAML instead of a bundled region.
 
-Each JSONL row includes the question id, final answer text, total tool calls,
-failed tool calls, recovered/fatal counts, and structured failure details
-including tool name, arguments, error code, message, hint, and retry status.
+The report includes a record for every question (including its answer, tool
+attempts, and structured failures), plus a summary for every public ODA tool —
+including tools called zero times. The summary records calls, failures, and
+repairs. A repair means that, after a failed call, a later call to the same
+tool succeeded within the same question; an answer produced after a failure is
+not counted as a repair by itself.
 
 ## Mount Oda from an external MCP client
 
@@ -145,7 +146,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks the T-Box/A-Box/pgvector
-readiness, lists the 12 MCP tools, and runs one `recall_ontology` call.
+readiness, lists the 10 MCP tools, and runs one `find_ontology_entities` call.
 
 Copy the generated JSON into Claude Desktop, Cursor, pi, or another
 MCP-capable client's configuration file. You can also start from

@@ -15,9 +15,9 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
 
     names = [contract.name for contract in TOOL_CONTRACTS]
     assert names == [
-        "recall_ontology", "expand", "query_ontology", "invoke_action",
-        "ontology_domains", "relate", "property_values", "sample",
-        "plan_query", "property_lookup", "list_concepts", "column_stats",
+        "find_ontology_entities", "get_ontology_entity", "query_abox", "invoke_action",
+        "find_entity_paths", "inspect_abox",
+        "plan_abox_query", "find_properties", "list_ontology_entities",
         "evaluate_rule",
     ]
     for contract in TOOL_CONTRACTS:
@@ -29,13 +29,22 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
 def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     from oda.transport.rest.contracts import TOOL_CONTRACTS, contract_input_schema
 
-    recall = next(contract for contract in TOOL_CONTRACTS if contract.name == "recall_ontology")
+    recall = next(contract for contract in TOOL_CONTRACTS if contract.name == "find_ontology_entities")
     schema = contract_input_schema(recall)
     assert schema["required"] == ["query"]
     assert schema["properties"]["top_k"]["anyOf"][0]["type"] == "integer"
     assert schema["properties"]["kinds"]["anyOf"][0]["items"]["enum"] == [
         "object_type", "rule"
     ]
+
+    inspect = next(contract for contract in TOOL_CONTRACTS if contract.name == "inspect_abox")
+    inspect_schema = contract_input_schema(inspect)
+    assert inspect_schema["required"] == ["mode", "concept"]
+    assert inspect_schema["properties"]["mode"]["enum"] == ["sample", "stats", "values"]
+
+    browse = next(contract for contract in TOOL_CONTRACTS if contract.name == "list_ontology_entities")
+    browse_schema = contract_input_schema(browse)
+    assert browse_schema["properties"]["include_domains"]["default"] is False
 
 
 def test_evaluate_rule_contract_uses_the_canonical_request_and_error_surface() -> None:
@@ -71,14 +80,14 @@ def test_rule_aware_discovery_contract_metadata_describes_ontology_kinds() -> No
         for item in demo_tool_specs()
     }
 
-    for name in ("expand", "list_concepts"):
+    for name in ("get_ontology_entity", "list_ontology_entities"):
         assert "Rule" in contracts[name].summary
         assert "object type" in contracts[name].summary.lower()
         assert "Rule" in descriptions[name]
 
-    assert "ambiguous_concept" in contracts["expand"].error_codes
-    assert "ambiguous_concept" in contracts["relate"].error_codes
-    assert "object types or Rules" in contracts["relate"].summary
+    assert "ambiguous_concept" in contracts["get_ontology_entity"].error_codes
+    assert "ambiguous_concept" in contracts["find_entity_paths"].error_codes
+    assert "object types or Rules" in contracts["find_entity_paths"].summary
 
 
 def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
@@ -108,8 +117,8 @@ def test_query_contract_contains_agent_facing_dsl_examples() -> None:
     payload = json.loads(render_tool_contracts_json())
     tools = {item["name"]: item for item in payload["tools"]}
 
-    query_examples = tools["query_ontology"]["examples"]
-    plan_examples = tools["plan_query"]["examples"]
+    query_examples = tools["query_abox"]["examples"]
+    plan_examples = tools["plan_abox_query"]["examples"]
     assert len(query_examples) >= 4
     assert len(plan_examples) >= 1
 
@@ -133,14 +142,19 @@ def test_demo_tool_descriptions_include_dsl_examples_for_the_model() -> None:
         item["function"]["name"]: item["function"]["description"]
         for item in demo_tool_specs()
     }
-    query_description = descriptions["query_ontology"]
-    plan_description = descriptions["plan_query"]
+    query_description = descriptions["query_abox"]
+    plan_description = descriptions["plan_abox_query"]
 
     for snippet in ("date_bucket", "$exists", "$empty", "having", "median"):
         assert snippet in query_description
     assert "top_n" in plan_description
     assert "candidate dotted paths" in plan_description
     assert "inferred from intent" not in plan_description
+    assert '"input"' not in query_description
+    assert '"notes"' not in query_description
+    assert "Call arguments:" in query_description
+    assert "project only supports direct properties" in query_description
+    assert "traverse" in query_description
 
 
 def test_demo_tool_specs_are_derived_from_every_demo_contract() -> None:

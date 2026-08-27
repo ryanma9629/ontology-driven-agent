@@ -1,4 +1,4 @@
-"""T-Box path search over Object Types and Rules for the ``relate`` tool."""
+"""T-Box path search over Object Types and Rules for the ``find_entity_paths`` tool."""
 
 from __future__ import annotations
 

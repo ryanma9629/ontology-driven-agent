@@ -119,7 +119,7 @@ query:
 Static excesses return `query_too_expensive`. Runtime trimming returns
 `truncated: true` with `truncation_reasons`.
 
-## Rule evaluation budgets
+## Rule evaluation budgets [experimental]
 
 Executable Rules use the same configured service process, but have independent
 hard bounds. Configure them under `rules` or with the matching `ODA_RULES_*`

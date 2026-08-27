@@ -10,12 +10,11 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Backend-neutral Query DSL (`oda.abox.query`) plus the relational backend
   compiler/executor (`oda.abox.backends.relational`) with pagination — §6, §9
 - Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
-- REST + MCP transports with 12 agent-facing tools and the §8 envelope — §7, §8
-- T-Box retrieval: `relate` (path search), `property_values` (value domains),
-  `sample` (instance peek), `property_lookup` (field ownership),
-  `list_concepts` (domain browsing), `column_stats` (data-shape statistics),
-  `plan_query` (grounded query authoring),
-  `query_ontology.digest` (result summary) — §7
+- REST + MCP transports with 10 agent-facing tools and the §8 envelope — §7, §8
+- T-Box/A-Box retrieval: `find_entity_paths` (path search), `find_properties` (field ownership),
+  `list_ontology_entities` (domain and ontology browsing), `inspect_abox` (samples, value domains, and data-shape statistics),
+  `plan_abox_query` (grounded query authoring),
+  `query_abox.digest` (result summary) — §7
 - Query DSL: aggregation (`group_by`/`aggregate`/`having`), `top_n` per group,
   `distinct`, `median`, cross-row metric comparison (`compare`/`where_compare`),
   1:N/M:N N+1 traverse — §6
@@ -29,7 +28,7 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Recall feedback endpoint (`POST /feedback/recall`) for semantic-quality signals — §13
 - Reference pull-based demo agent (`oda demo`, OpenAI-compatible chat) with
   Web UI by default and `--cli` for line REPL sessions — §3, F1-B
-- Answer-level attribution (`query_ontology.include_refs`: per-row `row_key` +
+- Answer-level attribution (`query_abox.include_refs`: per-row `row_key` +
   query `fingerprint` + `schema_ver`, query-level for aggregations) — §7
 - Interactive quality in the demo agent: `[clarify]` turns (the agent asks a
   concise question instead of guessing when intent is ambiguous; the user's
@@ -68,7 +67,7 @@ Deviations from this document, as implemented:
   as a follow-up (N+1) query and returned as a list under the link name.
 - **Filtering by the instance key is always allowed** even when the key is not a declared property.
 - **Exact-match vocabulary is `name` + `aliases` only** — property/link/action names participate semantically, never as exact hits (prevents a query word that coincides with a link name from hijacking the top slot).
-- **`ontology_domains` is always on** in v1 (the opt-in flag is not yet implemented).
+- **Domain browsing is folded into `list_ontology_entities(include_domains=true)`**.
 - **MCP auth** — stdio trusts the local process; streamable-HTTP MCP inherits the REST API key when mounted, otherwise runs per-tenant.
 - **Snapshot GC is age-based** — service-side session-pinning is out of scope per ADR-0009.
 - **Relational backend first** — A-Box query execution currently ships only the
@@ -81,7 +80,7 @@ ontology-driven-agent is a **general-purpose, ontology-driven agent** product. I
 
 It is **not** a natural-language-to-SQL / text-to-SQL product. The ontology is the agent's *world model*, not a thin BI semantic layer. ontology-driven-agent is agent-agnostic: it hosts no agent of its own and integrates with any agent that can call tools.
 
-**In scope (v1)**: object types, properties, links, actions; projection-style virtual mapping onto an existing PostgreSQL schema; hybrid (exact + semantic) recall over the T-Box; deterministic structured queries over the A-Box; permissioned actions.
+**In scope (v1)**: object types, properties, links, actions, and experimental Rules; projection-style virtual mapping onto an existing PostgreSQL schema; hybrid (exact + semantic) recall over the T-Box; deterministic structured queries over the A-Box; permissioned actions.
 
 **Out of scope (v1)**: see [§14](#14-out-of-scope-v1).
 
@@ -92,13 +91,13 @@ The authoritative definitions live in [`CONTEXT.md`](../CONTEXT.md). The terms t
 | Term | Meaning (abridged) |
 |---|---|
 | **Ontology** | A domain description split into schema (T-Box) and instances (A-Box). |
-| **T-Box** | The schema layer: Object Types, Properties, Links, Actions, declared in YAML and versioned in git. |
+| **T-Box** | The schema layer: Object Types, Properties, Links, Actions, and Rules, declared in YAML and versioned in git. |
 | **A-Box** | The instance layer: rows in an existing PostgreSQL database, exposed through the T-Box. |
-| **Typed object model** | The metamodel — four primitives: Object Type, Property, Link, Action. |
+| **Typed object model** | The metamodel — five primitives: Object Type, Property, Link, Action, Rule. |
 | **Virtual mapping** | Projection-style binding of a T-Box onto an existing schema; no data is migrated. |
 | **Recall** | Discovering relevant T-Box concepts by exact match + semantic similarity. T-Box only. |
 | **Structured query** | Deterministic fetch of A-Box instances via a typed query, rewritten to SQL. |
-| **Concept card** | The unit returned by recall: one Object Type's compact summary. |
+| **Concept card** | The unit returned by recall: one Object Type or Rule's compact summary. |
 | **Schema drift** | A T-Box mapping no longer matches the physical schema. |
 | **T-Box snapshot** | An immutable, content-hash-pinned version of a T-Box. |
 
@@ -112,7 +111,7 @@ ontology-driven-agent does not host its own agent. It is an agent-agnostic servi
 | Mapping / query rewrite | SQLAlchemy Core (programmatic SQL; owns no schema) |
 | Schema validation | Pydantic (T-Box, DSL, tool arguments) |
 | T-Box embeddings | pgvector, in the same PostgreSQL instance |
-| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 13 tool contracts |
+| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 10 tool contracts |
 | Embedding model | Pluggable OpenAI-compatible or deterministic hash embedder; vector dimension is probed automatically and stored in pgvector |
 
 **Deployment**: SaaS multi-tenant (`tenant_id → (oda.yaml path, PostgreSQL connection, API key)`) **and** a self-hostable image for customers who will not expose their production database to an external service. Self-hosted installs connect over local stdio or in-network HTTP.
@@ -246,7 +245,7 @@ Each pair must reference declared Properties with the same scalar type. This is 
 
 ## 6. Query DSL
 
-`query_ontology` takes a JSON query over the typed object model; the service validates it against the T-Box and rewrites it to SQL.
+`query_abox` takes a JSON query over the typed object model; the service validates it against the T-Box and rewrites it to SQL.
 
 ```json
 {
@@ -314,27 +313,25 @@ filters groups after).
 
 ## 7. Tool contract
 
-Twelve tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
-`expand` also returns `incoming_links` (reverse edges) and `row_count`.
+Ten tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+`get_ontology_entity` also returns `incoming_links` (reverse edges) and `row_count`.
 
 | Tool | Purpose | Returns |
 |---|---|---|
-| `recall_ontology` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[]}` |
-| `expand` | Full definition of a concept | full Object Type definition |
-| `query_ontology` | Deterministic A-Box fetch (optional `digest` summary) | `{items, truncated, next_cursor?, digest?}` |
+| `find_ontology_entities` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[]}` |
+| `get_ontology_entity` | Full definition of a concept | full Object Type definition |
+| `query_abox` | Deterministic A-Box fetch (optional `digest` summary) | `{items, truncated, next_cursor?, digest?}` |
 | `invoke_action` | Permissioned execution | result or approval request |
-| `ontology_domains` | Opt-in domain index | `{domains: [{name, description}]}` |
-| `relate` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary}]}` |
-| `property_lookup` | Find object types that declare a named property | `{matches: [...]}` |
-| `list_concepts` | List object types, optionally constrained to one domain | `{concepts: [...]}` |
-| `column_stats` | Compute row/null/distinct/range statistics for a property | `{stats: ...}` |
-| `property_values` | Distinct values of a property (with counts), or all scalar properties when omitted | `{values: [{value, count}]}` or `{properties: {…}}` |
-| `sample` | A few real instances (default projection) for a low-token peek at data shape | `{items: [...]}` |
-| `plan_query` | Compile explicit analytical hints into validated candidate DSLs or return path-disambiguation candidates | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
+| `find_entity_paths` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary}]}` |
+| `find_properties` | Find object types that declare a named property | `{matches: [...]}` |
+| `list_ontology_entities` | List domains, object types, or Rules [experimental] | `{domains?: [...], concepts: [...]}` |
+| `inspect_abox` | A-Box inspection with `mode=sample|stats|values` | `{items: [...]}`, property statistics, or `{values: [...]}` / `{properties: ...}` |
+| `plan_abox_query` | Compile explicit analytical hints into validated candidate DSLs or return path-disambiguation candidates | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
+| `evaluate_rule` [experimental] | Deterministically evaluate an executable T-Box Rule | matches or scoped decision states, with optional evidence and explanation |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 
-`ontology_domains` is currently always available. There is **no automatic T-Box injection** at session start; recall is the sole discovery primitive. Rationale: [`0007-recall-is-the-only-discovery-primitive.md`](./adr/0007-recall-is-the-only-discovery-primitive.md).
+There is **no automatic T-Box injection** at session start; recall is the sole discovery primitive. Rationale: [`0007-recall-is-the-only-discovery-primitive.md`](./adr/0007-recall-is-the-only-discovery-primitive.md).
 
 ## 8. Error contract
 

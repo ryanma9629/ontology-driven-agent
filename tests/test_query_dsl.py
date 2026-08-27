@@ -1,4 +1,4 @@
-"""Tests for the query_ontology JSON DSL schema (SPEC §6)."""
+"""Tests for the query_abox JSON DSL schema (SPEC §6)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from oda.abox.backends.relational.compiler import build_query
 from oda.abox.query.dsl import Query
 from oda.abox.query.errors import QueryError
 from oda.abox.query.validation import validate_query_semantics
+from oda.errors import repair_hint
 from oda.tbox.loader import parse_tbox
 
 
@@ -69,6 +70,7 @@ def test_all_operators_accepted() -> None:
                 "$gte": 5,
                 "$lte": 6,
                 "$in": [1, 2],
+                "$not_in": [7, 8],
                 "$contains": "x",
                 "$is_null": True,
                 "$not_null": False,
@@ -132,6 +134,31 @@ def test_traverse_link_name_snake_case() -> None:
 def test_project_names_snake_case() -> None:
     with pytest.raises(ValidationError):
         Query(select="Order", project=["Amount"])
+
+
+def test_query_abox_dotted_project_repair_hint_uses_traverse() -> None:
+    hint = repair_hint(
+        "query_abox",
+        "validation_error",
+        "project: Value error, project entry 'customer.full_name' must be snake_case",
+    )
+
+    assert hint is not None
+    assert "direct properties" in hint
+    assert "traverse" in hint
+    assert '"link":"customer"' in hint
+
+
+def test_query_abox_multi_hop_project_repair_hint_does_not_suggest_invalid_traverse() -> None:
+    hint = repair_hint(
+        "query_abox",
+        "validation_error",
+        "project: Value error, project entry 'track.album.title' must be snake_case",
+    )
+
+    assert hint is not None
+    assert "one-level traverse" in hint
+    assert '"project":["album.title"]' not in hint
 
 
 def test_select_type_pascal_case() -> None:

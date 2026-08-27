@@ -6,36 +6,39 @@ envelope is the tool result so agents can read errors as data.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from mcp.server.fastmcp import FastMCP
 
 from ..application.service import OdaService
 from ..context.recall.index import OntologyKind
 from .rest.envelope import guard
+from .tool_arguments import normalize_tool_arguments
 
 INSTRUCTIONS = (
     "Oda: an ontology-driven agent service. The T-Box describes the "
     "domain's object types, properties, links, and actions.\n\n"
-    "Use recall_ontology to discover which concepts are relevant to the "
+    "Use find_ontology_entities to discover which concepts are relevant to the "
     "current task (exact match plus semantic similarity over the T-Box). "
-    "Use expand to get a concept's full definition. Use query_ontology to "
+    "Use get_ontology_entity to get a concept's full definition. Use query_abox to "
     "fetch instance data with a structured query, and invoke_action to run "
-    "a permissioned operation. Use ontology_domains for the opt-in domain "
-    "index."
+    "a permissioned operation. Use list_ontology_entities(include_domains=True) "
+    "for the domain index. Use inspect_abox to inspect samples, property stats, "
+    "or distinct values."
 )
 
 
 def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -> FastMCP:
     mcp = FastMCP("oda", instructions=INSTRUCTIONS, host=host, port=port)
 
-    def invoke_tool(tool: str, callback):
+    def invoke_tool(tool: str, arguments: dict, callback):
+        arguments = normalize_tool_arguments(tool, arguments)
         with service.admit_tool(tool):
-            return callback()
+            return callback(arguments)
 
     @mcp.tool()
     @guard
-    def recall_ontology(
+    def find_ontology_entities(
         query: str,
         top_k: Optional[int] = None,
         domain: Optional[str] = None,
@@ -45,22 +48,24 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
     ) -> dict:
         """Discover relevant T-Box concepts (exact + semantic, hybrid)."""
         return invoke_tool(
-            "recall_ontology",
-            lambda: service.recall(
-                query, top_k=top_k, domain=domain,
-                threshold=threshold, token_budget=token_budget, kinds=kinds,
-            ),
+            "find_ontology_entities",
+            {"query": query, "top_k": top_k, "domain": domain,
+             "threshold": threshold, "token_budget": token_budget, "kinds": kinds},
+            lambda arguments: service.recall(**arguments),
         )
 
     @mcp.tool()
     @guard
-    def expand(concept: str, kind: Optional[OntologyKind] = None) -> dict:
-        """Return the full definition of an object type or Rule."""
-        return invoke_tool("expand", lambda: service.expand(concept, kind))
+    def get_ontology_entity(concept: str, kind: Optional[OntologyKind] = None) -> dict:
+        """Return the full definition of an object type or Rule [experimental]."""
+        return invoke_tool(
+            "get_ontology_entity", {"concept": concept, "kind": kind},
+            lambda arguments: service.expand(arguments["concept"], arguments.get("kind")),
+        )
 
     @mcp.tool()
     @guard
-    def query_ontology(
+    def query_abox(
         query: dict,
         cursor: Optional[str] = None,
         digest: bool = True,
@@ -76,8 +81,13 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         top_n with partition_by group keys and order_by aggregate aliases for
         top-N-per-group."""
         return invoke_tool(
-            "query_ontology",
-            lambda: service.query(query, cursor=cursor, digest=digest, include_refs=include_refs),
+            "query_abox",
+            {"query": query, "cursor": cursor, "digest": digest, "include_refs": include_refs},
+            lambda arguments: service.query(
+                arguments["query"], cursor=arguments.get("cursor"),
+                digest=arguments.get("digest", True),
+                include_refs=arguments.get("include_refs", False),
+            ),
         )
 
     @mcp.tool()
@@ -96,60 +106,74 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         without executing or approving."""
         return invoke_tool(
             "invoke_action",
-            lambda: service.invoke_action(
-                concept,
-                action,
-                key,
-                args,
-                idempotency_key=idempotency_key,
-                approval_id=approval_id,
-                dry_run=dry_run,
+            {"concept": concept, "action": action, "key": key, "args": args,
+             "idempotency_key": idempotency_key, "approval_id": approval_id,
+             "dry_run": dry_run},
+            lambda arguments: service.invoke_action(
+                arguments["concept"], arguments["action"], arguments["key"],
+                arguments.get("args"), arguments.get("idempotency_key"),
+                arguments.get("approval_id"), dry_run=arguments.get("dry_run", False),
             ),
         )
 
     @mcp.tool()
     @guard
-    def ontology_domains() -> dict:
-        """Return the opt-in domain index (domain names and descriptions)."""
-        return invoke_tool("ontology_domains", service.domains)
-
-    @mcp.tool()
-    @guard
-    def relate(
+    def find_entity_paths(
         concept_a: str,
         concept_b: str,
         kind_a: Optional[OntologyKind] = None,
         kind_b: Optional[OntologyKind] = None,
     ) -> dict:
-        """Find paths between object types or Rules (with instance counts)."""
+        """Find paths between object types or Rules [experimental] (with instance counts)."""
         return invoke_tool(
-            "relate",
-            lambda: service.relate(concept_a, concept_b, kind_a, kind_b),
+            "find_entity_paths",
+            {"concept_a": concept_a, "concept_b": concept_b, "kind_a": kind_a, "kind_b": kind_b},
+            lambda arguments: service.relate(
+                arguments["concept_a"], arguments["concept_b"],
+                arguments.get("kind_a"), arguments.get("kind_b"),
+            ),
         )
 
     @mcp.tool()
     @guard
-    def property_values(concept: str, property: Optional[str] = None, limit: int = 50) -> dict:
-        """Distinct values of a property (or all scalar properties) with counts."""
-        return invoke_tool("property_values", lambda: service.property_values(concept, property, limit))
+    def inspect_abox(
+        mode: Literal["sample", "stats", "values"],
+        concept: str,
+        property: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict:
+        """Inspect A-Box data shape: sample rows, property stats, or distinct values."""
+        def run(arguments: dict) -> dict:
+            if arguments["mode"] == "sample":
+                return service.sample(arguments["concept"], arguments.get("limit"))
+            if arguments["mode"] == "stats":
+                return service.profile_property_stats(
+                    arguments["concept"], arguments.get("property")
+                )
+            return service.profile_property_values(
+                arguments["concept"], arguments.get("property"), arguments.get("limit")
+            )
+
+        return invoke_tool(
+            "inspect_abox", {"mode": mode, "concept": concept, "property": property, "limit": limit}, run
+        )
 
     @mcp.tool()
     @guard
-    def sample(concept: str, limit: int = 5) -> dict:
-        """Return a few real instances of a concept (data shape and example values)."""
-        return invoke_tool("sample", lambda: service.sample(concept, limit))
-
-    @mcp.tool()
-    @guard
-    def plan_query(intent: str, hints: Optional[dict] = None) -> dict:
+    def plan_abox_query(intent: str, hints: Optional[dict] = None) -> dict:
         """Compile an intent (+ optional anchors) into validated candidate DSLs.
-        Hints support concepts, path, group_by, aggregate, filter, top_n,
-        order_by, limit, and workflow; hints.path must be a list of concept
-        names, while dotted strings are property paths. Use expand,
-        column_stats, or sample for field details. Example top_n hint:
+        Hints support concepts, path, group_by, aggregate, where, having, top_n,
+        order_by, limit, and workflow; having uses aggregate aliases, and hints.path must be a list of concept
+        names, while dotted strings are property paths. Use get_ontology_entity
+        or inspect_abox for field details. Example top_n hint:
         {"partition_by": ["track.genre.name"], "order_by": [{"property": "sold",
         "direction": "desc"}], "per_group": 5}."""
-        return invoke_tool("plan_query", lambda: service.plan_query(intent, hints))
+        return invoke_tool(
+            "plan_abox_query", {"intent": intent, "hints": hints},
+            lambda arguments: service.plan_abox_query(
+                arguments["intent"], arguments.get("hints")
+            ),
+        )
 
     @mcp.tool()
     @guard
@@ -162,42 +186,53 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         include_evidence: bool = True,
         explain: bool = False,
     ) -> dict:
-        """Evaluate one executable Rule after expanding its definition.
+        """Evaluate one executable Rule [experimental] after expanding its definition.
 
         Semantic-only Rules are business context and cannot be deterministically
         evaluated.
         """
         return invoke_tool(
             "evaluate_rule",
-            lambda: service.evaluate_rule(
-                rule=rule,
-                inputs=inputs or {},
-                subjects=subjects,
-                limit=limit,
-                cursor=cursor,
-                include_evidence=include_evidence,
-                explain=explain,
+            {"rule": rule, "inputs": inputs, "subjects": subjects, "limit": limit,
+             "cursor": cursor, "include_evidence": include_evidence, "explain": explain},
+            lambda arguments: service.evaluate_rule(
+                rule=arguments["rule"], inputs=arguments.get("inputs", {}),
+                subjects=arguments.get("subjects"), limit=arguments.get("limit"),
+                cursor=arguments.get("cursor"),
+                include_evidence=arguments.get("include_evidence", True),
+                explain=arguments.get("explain", False),
             ),
         )
 
     @mcp.tool()
     @guard
-    def property_lookup(property: str) -> dict:
+    def find_properties(property: str) -> dict:
         """Reverse T-Box index: which object types declare this property."""
-        return invoke_tool("property_lookup", lambda: service.property_lookup(property))
+        return invoke_tool(
+            "find_properties", {"property": property},
+            lambda arguments: service.find_properties(arguments["property"]),
+        )
 
     @mcp.tool()
     @guard
-    def list_concepts(
-        domain: Optional[str] = None, kind: Optional[OntologyKind] = None
+    def list_ontology_entities(
+        domain: Optional[str] = None,
+        kind: Optional[OntologyKind] = None,
+        include_domains: bool = False,
     ) -> dict:
-        """List object types or Rules, optionally within one domain."""
-        return invoke_tool("list_concepts", lambda: service.list_concepts(domain, kind))
+        """List domains, object types, or Rules [experimental]."""
+        def run(arguments: dict) -> dict:
+            result = service.list_ontology_entities(
+                arguments.get("domain"), arguments.get("kind")
+            )
+            if arguments.get("include_domains"):
+                result = {**result, **service.domains()}
+            return result
 
-    @mcp.tool()
-    @guard
-    def column_stats(concept: str, property: Optional[str] = None) -> dict:
-        """Data-shape statistics (rows/non-null/distinct/min/max/avg)."""
-        return invoke_tool("column_stats", lambda: service.column_stats(concept, property))
+        return invoke_tool(
+            "list_ontology_entities",
+            {"domain": domain, "kind": kind, "include_domains": include_domains},
+            run,
+        )
 
     return mcp

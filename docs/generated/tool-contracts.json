@@ -2,10 +2,11 @@
   "version": 1,
   "tools": [
     {
-      "name": "recall_ontology",
+      "name": "find_ontology_entities",
       "summary": "Discover relevant T-Box concepts using hybrid exact and semantic recall.",
       "when_to_use": "Start when the task mentions unfamiliar business terms or you need to find the relevant object types.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "query": {
             "title": "Query",
@@ -85,7 +86,7 @@
         "title": "RecallRequest",
         "type": "object"
       },
-      "output_description": "Ranked concept cards with enough context to decide what to expand next.",
+      "output_description": "Ranked concept cards with enough context to decide which entity to fetch next.",
       "error_codes": [
         "validation_error",
         "query_too_expensive",
@@ -94,17 +95,18 @@
       "examples": [],
       "transports": {
         "rest": {
-          "path": "/tools/recall_ontology"
+          "path": "/tools/find_ontology_entities"
         },
         "mcp": true,
         "demo": true
       }
     },
     {
-      "name": "expand",
-      "summary": "Return the complete definition of one object type or Rule.",
-      "when_to_use": "Use after recall to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata.",
+      "name": "get_ontology_entity",
+      "summary": "Return the complete definition of one object type or Rule [experimental].",
+      "when_to_use": "Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata [experimental].",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "concept": {
             "title": "Concept",
@@ -133,7 +135,7 @@
         "title": "ExpandRequest",
         "type": "object"
       },
-      "output_description": "The requested object type or Rule T-Box definition, including applicable metadata.",
+      "output_description": "The requested object type or Rule [experimental] T-Box definition, including applicable metadata.",
       "error_codes": [
         "validation_error",
         "unknown_concept",
@@ -143,16 +145,16 @@
       "examples": [],
       "transports": {
         "rest": {
-          "path": "/tools/expand"
+          "path": "/tools/get_ontology_entity"
         },
         "mcp": true,
         "demo": true
       }
     },
     {
-      "name": "query_ontology",
+      "name": "query_abox",
       "summary": "Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, date buckets in aggregate group_by, and compare for cross-row metric changes.",
-      "when_to_use": "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends. For metric movement, use compare + where_compare instead of fetching capped rows and comparing manually.",
+      "when_to_use": "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. project only supports direct properties of the selected object type; return linked properties with one-level traverse (for example traverse: [{link: customer, project: [full_name]}]). In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends. For metric movement, use compare + where_compare instead of fetching capped rows and comparing manually.",
       "input_schema": {
         "$defs": {
           "AggregateSpec": {
@@ -550,6 +552,7 @@
             "type": "object"
           }
         },
+        "additionalProperties": false,
         "properties": {
           "query": {
             "$ref": "#/$defs/Query"
@@ -782,7 +785,7 @@
       ],
       "transports": {
         "rest": {
-          "path": "/tools/query_ontology"
+          "path": "/tools/query_abox"
         },
         "mcp": true,
         "demo": true
@@ -791,8 +794,9 @@
     {
       "name": "invoke_action",
       "summary": "Run a permissioned action on an ontology instance.",
-      "when_to_use": "Use for an explicitly defined read or write action after expanding the target concept; dry-run before consequential writes.",
+      "when_to_use": "Use for an explicitly defined read or write action after calling get_ontology_entity on the target concept; dry-run before consequential writes.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "concept": {
             "title": "Concept",
@@ -867,32 +871,11 @@
       }
     },
     {
-      "name": "ontology_domains",
-      "summary": "List the opt-in ontology domain index.",
-      "when_to_use": "Use to orient a task across multiple domains before recalling concepts within one of them.",
-      "input_schema": {
-        "type": "object",
-        "properties": {},
-        "required": []
-      },
-      "output_description": "Domain names and descriptions available to the current tenant.",
-      "error_codes": [
-        "db_error"
-      ],
-      "examples": [],
-      "transports": {
-        "rest": {
-          "path": "/tools/ontology_domains"
-        },
-        "mcp": true,
-        "demo": true
-      }
-    },
-    {
-      "name": "relate",
-      "summary": "Find ontology paths between two object types or Rules.",
+      "name": "find_entity_paths",
+      "summary": "Find ontology paths between two object types or Rules [experimental].",
       "when_to_use": "Use when a task spans two ontology concepts and you need the valid typed semantic path.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "concept_a": {
             "title": "Concept A",
@@ -952,18 +935,28 @@
       "examples": [],
       "transports": {
         "rest": {
-          "path": "/tools/relate"
+          "path": "/tools/find_entity_paths"
         },
         "mcp": true,
         "demo": true
       }
     },
     {
-      "name": "property_values",
-      "summary": "Inspect distinct scalar values and their counts.",
-      "when_to_use": "Use before filtering or grouping by categorical values; never assume an enum's actual data values.",
+      "name": "inspect_abox",
+      "summary": "Inspect A-Box data shape for one object type using sample rows, property statistics, or distinct values.",
+      "when_to_use": "Use mode=sample to inspect example rows, mode=stats before filtering/grouping numeric or date fields, and mode=values before using categorical values; never guess enum values.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
+          "mode": {
+            "enum": [
+              "sample",
+              "stats",
+              "values"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
           "concept": {
             "title": "Concept",
             "type": "string"
@@ -994,12 +987,13 @@
           }
         },
         "required": [
+          "mode",
           "concept"
         ],
-        "title": "PropertyValuesRequest",
+        "title": "InspectAboxRequest",
         "type": "object"
       },
-      "output_description": "Requested property values with counts, or values for available scalar properties.",
+      "output_description": "Sample instance rows, property statistics, or distinct values depending on the requested mode.",
       "error_codes": [
         "validation_error",
         "unknown_concept",
@@ -1009,62 +1003,18 @@
       "examples": [],
       "transports": {
         "rest": {
-          "path": "/tools/property_values"
+          "path": "/tools/inspect_abox"
         },
         "mcp": true,
         "demo": true
       }
     },
     {
-      "name": "sample",
-      "summary": "Return a small set of real instances for one object type.",
-      "when_to_use": "Use to inspect actual data shape and example values before formulating a precise query.",
-      "input_schema": {
-        "properties": {
-          "concept": {
-            "title": "Concept",
-            "type": "string"
-          },
-          "limit": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Limit"
-          }
-        },
-        "required": [
-          "concept"
-        ],
-        "title": "SampleRequest",
-        "type": "object"
-      },
-      "output_description": "Representative instance rows for the requested concept.",
-      "error_codes": [
-        "validation_error",
-        "unknown_concept",
-        "query_too_expensive",
-        "db_error"
-      ],
-      "examples": [],
-      "transports": {
-        "rest": {
-          "path": "/tools/sample"
-        },
-        "mcp": true,
-        "demo": true
-      }
-    },
-    {
-      "name": "plan_query",
+      "name": "plan_abox_query",
       "summary": "Compile an analytical intent into validated candidate query DSLs.",
-      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, compare, where_compare, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.",
+      "when_to_use": "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, where, having, compare, where_compare, top_n, order_by, limit, or workflow. having keys must be aggregate aliases. If a short field name is not directly resolvable, plan_abox_query returns candidate dotted paths for the agent to choose and retry. Use get_ontology_entity or inspect_abox for field details.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "intent": {
             "title": "Intent",
@@ -1123,7 +1073,7 @@
               }
             }
           },
-          "notes": "Use plan_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution."
+          "notes": "Use plan_abox_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution."
         },
         {
           "title": "Ask the planner for dependent compare workflow",
@@ -1179,22 +1129,23 @@
               ]
             }
           },
-          "notes": "Use workflow binding mode=in when one step returns a set of keys used by the next step."
+          "notes": "Use workflow binding mode=in to keep a returned key set, or mode=not_in to exclude it in the next step."
         }
       ],
       "transports": {
         "rest": {
-          "path": "/tools/plan_query"
+          "path": "/tools/plan_abox_query"
         },
         "mcp": true,
         "demo": true
       }
     },
     {
-      "name": "property_lookup",
+      "name": "find_properties",
       "summary": "Find object types that declare a named property.",
       "when_to_use": "Use when you know a business field but not the concept that owns it.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "property": {
             "title": "Property",
@@ -1215,17 +1166,18 @@
       "examples": [],
       "transports": {
         "rest": {
-          "path": "/tools/property_lookup"
+          "path": "/tools/find_properties"
         },
         "mcp": true,
         "demo": true
       }
     },
     {
-      "name": "list_concepts",
-      "summary": "List object types or Rules, optionally constrained to one domain.",
-      "when_to_use": "Use to browse a known domain by ontology kind when semantic recall is not the right starting point.",
+      "name": "list_ontology_entities",
+      "summary": "List ontology domains, object types, or Rules [experimental].",
+      "when_to_use": "Use include_domains=true to orient across domains, or domain/kind to browse known ontology content when semantic recall is not the right starting point.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "domain": {
             "anyOf": [
@@ -1254,12 +1206,17 @@
             ],
             "default": null,
             "title": "Kind"
+          },
+          "include_domains": {
+            "default": false,
+            "title": "Include Domains",
+            "type": "boolean"
           }
         },
         "title": "ListConceptsRequest",
         "type": "object"
       },
-      "output_description": "Object type or Rule names and concise descriptions.",
+      "output_description": "Optional domain names plus object type or Rule [experimental] names and concise descriptions.",
       "error_codes": [
         "validation_error",
         "db_error"
@@ -1267,52 +1224,7 @@
       "examples": [],
       "transports": {
         "rest": {
-          "path": "/tools/list_concepts"
-        },
-        "mcp": true,
-        "demo": true
-      }
-    },
-    {
-      "name": "column_stats",
-      "summary": "Compute data-shape statistics for a concept property.",
-      "when_to_use": "Use before filtering, grouping, or interpreting a numeric/date field to check coverage and range.",
-      "input_schema": {
-        "properties": {
-          "concept": {
-            "title": "Concept",
-            "type": "string"
-          },
-          "property": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Property"
-          }
-        },
-        "required": [
-          "concept"
-        ],
-        "title": "ColumnStatsRequest",
-        "type": "object"
-      },
-      "output_description": "Row, null, distinct, and applicable range or aggregate statistics.",
-      "error_codes": [
-        "validation_error",
-        "unknown_concept",
-        "query_too_expensive",
-        "db_error"
-      ],
-      "examples": [],
-      "transports": {
-        "rest": {
-          "path": "/tools/column_stats"
+          "path": "/tools/list_ontology_entities"
         },
         "mcp": true,
         "demo": true
@@ -1320,9 +1232,10 @@
     },
     {
       "name": "evaluate_rule",
-      "summary": "Deterministically evaluate one executable T-Box Rule against the current A-Box.",
-      "when_to_use": "After expanding a Rule, use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.",
+      "summary": "Deterministically evaluate one executable T-Box Rule [experimental] against the current A-Box.",
+      "when_to_use": "After expanding a Rule [experimental], use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "rule": {
             "title": "Rule",
@@ -1390,7 +1303,7 @@
         "title": "EvaluateRuleRequest",
         "type": "object"
       },
-      "output_description": "Rule matches or scoped decision states, with optional evidence and an execution explanation.",
+      "output_description": "Rule [experimental] matches or scoped decision states, with optional evidence and an execution explanation.",
       "error_codes": [
         "validation_error",
         "unknown_rule",

@@ -66,25 +66,25 @@ def test_ready_checks_tbox_database_and_pgvector(client) -> None:
 
 
 def test_recall_ok_envelope(client) -> None:
-    body = _post(client, "/tools/recall_ontology", {"query": "bill"}).json()
+    body = _post(client, "/tools/find_ontology_entities", {"query": "bill"}).json()
     assert body["ok"] is True
     assert body["data"]["cards"][0]["name"] == "Invoice"
 
 
 def test_expand_ok_envelope(client) -> None:
-    body = _post(client, "/tools/expand", {"concept": "Track"}).json()
+    body = _post(client, "/tools/get_ontology_entity", {"concept": "Track"}).json()
     assert body["ok"] is True
     assert body["data"]["concept"]["name"] == "Track"
 
 
 def test_domains_ok_envelope(client) -> None:
-    body = _post(client, "/tools/ontology_domains", {}).json()
+    body = _post(client, "/tools/list_ontology_entities", {"include_domains": True}).json()
     assert body["ok"] is True
     assert len(body["data"]["domains"]) == 3
 
 
 def test_query_ok_envelope(client) -> None:
-    body = _post(client, "/tools/query_ontology", {"query": {"select": "Employee"}}).json()
+    body = _post(client, "/tools/query_abox", {"query": {"select": "Employee"}}).json()
     assert body["ok"] is True
     assert len(body["data"]["items"]) == 8
 
@@ -167,7 +167,7 @@ def test_evaluate_rule_errors_use_the_standard_envelope(code) -> None:
 
 
 def test_query_error_envelope(client) -> None:
-    body = _post(client, "/tools/query_ontology", {"query": {"select": "Nope"}}).json()
+    body = _post(client, "/tools/query_abox", {"query": {"select": "Nope"}}).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "unknown_concept"
 
@@ -182,11 +182,23 @@ def test_invoke_write_blocked_envelope(client) -> None:
 
 
 def test_invalid_request_body_envelope(client) -> None:
-    body = _post(client, "/tools/recall_ontology", {"query": 123}).json()
+    body = _post(client, "/tools/find_ontology_entities", {"query": 123}).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "validation_error"
-    assert "Retry recall_ontology" in body["error"]["hint"]
+    assert "Retry find_ontology_entities" in body["error"]["hint"]
     assert "query" in body["error"]["hint"]
+
+
+def test_unknown_top_level_tool_argument_is_a_validation_error(client) -> None:
+    body = _post(
+        client,
+        "/tools/find_ontology_entities",
+        {"query": "invoice", "invented_option": True},
+    ).json()
+
+    assert body["ok"] is False
+    assert body["error"]["code"] == "validation_error"
+    assert "invented_option" in body["error"]["message"]
 
 
 def test_schema_drift_mapped_from_missing_table(tmp_path, engine) -> None:
@@ -202,7 +214,7 @@ def test_schema_drift_mapped_from_missing_table(tmp_path, engine) -> None:
         encoding="utf-8",
     )
     client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))
-    body = _post(client, "/tools/query_ontology", {"query": {"select": "Ghost"}}).json()
+    body = _post(client, "/tools/query_abox", {"query": {"select": "Ghost"}}).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "schema_drift"
 
@@ -234,7 +246,7 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
             timeout_engine, service=OdaService(load_tbox(str(yaml_file)), timeout_engine)
         )
         body = _post(
-            client, "/tools/query_ontology", {"query": {"select": "Sleepy", "limit": 1}}
+            client, "/tools/query_abox", {"query": {"select": "Sleepy", "limit": 1}}
         ).json()
         assert body["ok"] is False
         assert body["error"]["code"] == "timeout"
@@ -257,7 +269,7 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
         encoding="utf-8",
     )
     client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))
-    response = _post(client, "/tools/query_ontology", {"query": {"select": "Boom"}})
+    response = _post(client, "/tools/query_abox", {"query": {"select": "Boom"}})
     body = response.json()
     assert body["ok"] is False
     assert body["error"]["code"] == "db_error"
@@ -265,18 +277,18 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
 
 
 def test_relate_endpoint(client) -> None:
-    body = _post(client, "/tools/relate", {"concept_a": "Customer", "concept_b": "Genre"}).json()
+    body = _post(client, "/tools/find_entity_paths", {"concept_a": "Customer", "concept_b": "Genre"}).json()
     assert body["ok"] is True
     assert body["data"]["paths"][0]["concepts"] == ["Customer", "Invoice", "InvoiceLine", "Track", "Genre"]
 
 
-def test_property_values_endpoint(client) -> None:
-    body = _post(client, "/tools/property_values", {"concept": "Customer", "property": "country"}).json()
+def test_inspect_abox_values_endpoint(client) -> None:
+    body = _post(client, "/tools/inspect_abox", {"mode": "values", "concept": "Customer", "property": "country"}).json()
     assert body["ok"] is True
     assert body["data"]["values"][0]["value"] == "USA"
 
 
-def test_sample_endpoint(client) -> None:
-    body = _post(client, "/tools/sample", {"concept": "Customer", "limit": 2}).json()
+def test_inspect_abox_sample_endpoint(client) -> None:
+    body = _post(client, "/tools/inspect_abox", {"mode": "sample", "concept": "Customer", "limit": 2}).json()
     assert body["ok"] is True
     assert len(body["data"]["items"]) == 2

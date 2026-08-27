@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 import sqlalchemy as sa
+from pydantic_core import to_jsonable_python
 
 from ..abox.actions.operations import ActionOperations, _action_key_params
 from ..abox.backends.relational.compiler import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
@@ -280,8 +281,8 @@ class OdaService:
         from ..runtime.tracing import get_tracer
 
         metrics = get_metrics()
-        metrics.inc("oda_recall_cards_total", value=len(result.cards), tool="recall_ontology")
-        metrics.inc("oda_recall_exact_total", value=result.exact_matches, tool="recall_ontology")
+        metrics.inc("oda_recall_cards_total", value=len(result.cards), tool="find_ontology_entities")
+        metrics.inc("oda_recall_exact_total", value=result.exact_matches, tool="find_ontology_entities")
         with get_tracer().start_as_current_span("service:recall") as span:
             span.set_attribute("cards", len(result.cards))
             span.set_attribute("exact_matches", result.exact_matches)
@@ -303,18 +304,18 @@ class OdaService:
                 for card in result.cards
             ]
             self._emit(
-                "recall", query=query, cards=cards, exact=result.exact_matches
+                "find_ontology_entities", query=query, cards=cards, exact=result.exact_matches
             )
             return {"cards": cards, "exact_matches": result.exact_matches}
 
-    # -- plan_query (grounded query authoring) -------------------------
+    # -- plan_abox_query (grounded query authoring) -------------------------
 
-    def plan_query(self, intent: str, hints: Optional[dict] = None) -> dict:
+    def plan_abox_query(self, intent: str, hints: Optional[dict] = None) -> dict:
         """Compile explicit analytical hints into 1-3
-        validated candidate DSLs (SPEC §7: ``plan_query``).
+        validated candidate DSLs (SPEC §7: ``plan_abox_query``).
 
         The model supplies the semantic intent and structured anchors
-        (concepts / path / group_by / aggregate / filter / top_n /
+        (concepts / path / group_by / aggregate / where / top_n /
         order_by); this layer resolves concept names, validates property
         paths against the T-Box, and returns candidates that are guaranteed
         to parse (and usually execute). Short unresolved property names
@@ -330,18 +331,18 @@ class OdaService:
 
     # -- exploration helpers ---------------------------------------------
 
-    def property_lookup(self, property: str) -> dict:
-        return self._exploration.property_lookup(property)
+    def find_properties(self, property: str) -> dict:
+        return self._exploration.find_properties(property)
 
-    def list_concepts(
+    def list_ontology_entities(
         self, domain: Optional[str] = None, kind: OntologyKind | None = None
     ) -> dict:
-        concepts = self._exploration.list_concepts(domain, kind)["concepts"]
+        concepts = self._exploration.list_ontology_entities(domain, kind)["concepts"]
         if kind in (None, "rule"):
             concepts.extend(self._introspection.list_rules(domain))
         return {"concepts": concepts}
 
-    def column_stats(
+    def profile_property_stats(
         self, concept: str, property: Optional[str] = None
     ) -> dict:
         """Shape statistics for a concept's properties: row count, non-null,
@@ -350,15 +351,15 @@ class OdaService:
         With ``property`` given it returns the single column's stats; without,
         stats for every direct property plus the instance key.
         """
-        return self._exploration.column_stats(concept, property)
+        return self._exploration.profile_property_stats(concept, property)
 
-    # -- property_values & expand --------------------------------------
+    # -- profile_property_values & expand --------------------------------------
 
-    def property_values(self, concept: str, property: Optional[str] = None, limit: Optional[int] = None) -> dict:
+    def profile_property_values(self, concept: str, property: Optional[str] = None, limit: Optional[int] = None) -> dict:
         """Distinct values of a property (with counts), or of all scalar
-        properties when *property* is omitted (SPEC §7: ``property_values``).
+        properties when *property* is omitted (SPEC §7: ``profile_property_values``).
         """
-        return self._exploration.property_values(concept, property, limit)
+        return self._exploration.profile_property_values(concept, property, limit)
 
     # -- relate (T-Box path search) ------------------------------------
 
@@ -397,7 +398,7 @@ class OdaService:
                     "summary": summary,
                 }
             )
-        self._emit("relate", a=concept_a, b=concept_b, paths=len(result_paths))
+        self._emit("find_entity_paths", a=concept_a, b=concept_b, paths=len(result_paths))
         return {"paths": result_paths}
 
     def _count_concept(self, name: str) -> Optional[int]:
@@ -444,7 +445,7 @@ class OdaService:
         from ..runtime.tracing import get_tracer
 
         get_metrics().inc(
-            "oda_query_rows_total", value=len(result.items), tool="query_ontology"
+            "oda_query_rows_total", value=len(result.items), tool="query_abox"
         )
         for reason in result.truncation_reasons:
             get_metrics().inc(
@@ -460,7 +461,7 @@ class OdaService:
                 )
             )
         self._emit(
-            "query",
+            "query_abox",
             dsl=query,
             sql=str(compiled.statement.compile(dialect=postgresql.dialect())),
             sql_literal=sql_literal,
@@ -601,6 +602,6 @@ def _query_fingerprint(query: dict) -> str:
     query carries the same fingerprint with or without refs.
     """
     canonical = json.dumps(
-        query, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        to_jsonable_python(query), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]

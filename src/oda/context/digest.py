@@ -1,9 +1,9 @@
-"""Result digest shaping (SPEC §7: the ``digest`` on ``query_ontology``).
+"""Result digest shaping (SPEC §7: the ``digest`` on ``query_abox``).
 
 Summarizes a query result so an agent can "see" its shape, a preview, and
 the value distribution of low-cardinality columns — without re-reading raw
 rows. The distribution reflects the returned page only (see the grilling
-decision); full-distribution statistics belong to ``property_values``.
+decision); full-distribution statistics belong to ``inspect_abox(mode="values")``.
 """
 
 from __future__ import annotations

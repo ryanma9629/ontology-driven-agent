@@ -189,11 +189,16 @@ Each action needs:
 Use `dry_run` through `invoke_action` for previews. Write actions are
 approval-gated unless policy allows them.
 
-## Rules (T-Box v3)
+## Rules (T-Box v3) [experimental]
 
 A Rule is a business criterion for a subject Object Type. Rules require
 `version: 3`; v1 and v2 files remain readable but cannot declare top-level
 `rules`.
+
+Rule support is experimental. Treat it as a bounded authoring and evaluation
+surface for selected deterministic criteria, not as a complete business-rule
+engine or a guarantee that every real-world rule can be executed by the current
+DSL.
 
 The `statement` is the authoritative, human-readable criterion. The `outcome`
 is the stable name and description for a positive match. An `implementation`

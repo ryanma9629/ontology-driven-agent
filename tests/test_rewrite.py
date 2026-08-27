@@ -568,6 +568,68 @@ def test_expression_property_qualifies_column_with_same_property_name_in_join() 
     assert "array_to_string(treatment_group_ids, ',')" not in text
 
 
+def test_expression_property_qualifies_physical_column_with_different_property_name_in_join() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "BalanceSnapshot": {
+                    "description": "A dated balance snapshot.",
+                    "source": "balance_snapshots",
+                    "key": {"parts": ["snapshot_id"]},
+                    "title": "snapshot_id",
+                    "properties": {
+                        "snapshot_id": {"type": "string", "description": "Identity."},
+                        "customer_id": {"type": "string", "description": "Customer identity."},
+                        "data_date": {
+                            "type": "date",
+                            "source": "to_date(dt, 'YYYYMMDD')",
+                            "description": "Snapshot date.",
+                        },
+                        "account_id": {
+                            "type": "string",
+                            "source": "hold_acct_id::text",
+                            "description": "Cast account identity.",
+                        },
+                    },
+                    "links": {
+                        "customer": {
+                            "target": "Customer",
+                            "cardinality": "N:1",
+                            "description": "Snapshot owner.",
+                            "source": {"via": "customer_id"},
+                        }
+                    },
+                },
+                "Customer": {
+                    "description": "A customer profile.",
+                    "source": "customers",
+                    "key": {"parts": ["customer_id"]},
+                    "title": "customer_id",
+                    "properties": {
+                        "customer_id": {"type": "string", "description": "Identity."},
+                        "dt": {"type": "string", "description": "Profile date source."},
+                        "region": {"type": "string", "description": "Region."},
+                    },
+                },
+            },
+        }
+    )
+
+    compiled = build_query(
+        tbox,
+        Query(
+            select="BalanceSnapshot",
+            where={"data_date": "2026-06-30", "customer.region": "north"},
+        ),
+    )
+
+    text = sql(compiled)
+    assert "to_date(balance_snapshots.dt, 'YYYYMMDD')" in text
+    assert "to_date(dt, 'YYYYMMDD')" not in text
+    assert "balance_snapshots.hold_acct_id::text" in text
+
+
 def test_project_subset(tbox) -> None:
     cq = build_query(tbox, Query(select="Order", project=["amount"]))
     assert "orders.total" in sql(cq)

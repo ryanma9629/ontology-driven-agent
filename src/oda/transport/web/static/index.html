@@ -37,7 +37,11 @@
     <form id="ask-form">
       <input id="question" type="text" autocomplete="off"
              placeholder="Ask about the ontology (e.g. how many tracks are there?)" />
-      <button id="send" type="submit">send</button>
+      <div id="demo-question-picker" class="demo-question-picker hidden" aria-label="demo questions">
+        <select id="demo-question-region" aria-label="demo question region"></select>
+        <select id="demo-question" aria-label="demo question"></select>
+      </div>
+      <button id="send" type="submit">ask</button>
     </form>
     <div id="status">Ready</div>
   </footer>
@@ -48,7 +52,7 @@
         <div class="ontology-header">
           <div>
             <h2 id="ontology-title">Ontology</h2>
-            <div class="ontology-subtitle">Read-only T-Box Rules and A-Box structure</div>
+            <div class="ontology-subtitle">Read-only T-Box Rules [experimental] and A-Box structure</div>
           </div>
           <div class="ontology-actions">
             <button id="refresh-ontology">refresh</button>
@@ -59,7 +63,7 @@
           <button class="ontology-tab active" data-ontology-tab="overview">overview</button>
           <button class="ontology-tab" data-ontology-tab="tbox">T-Box</button>
           <button class="ontology-tab" data-ontology-tab="abox">A-Box</button>
-          <button class="ontology-tab" data-ontology-tab="rules">Rules</button>
+          <button class="ontology-tab" data-ontology-tab="rules">Rules [experimental]</button>
         </div>
         <div id="ontology-status" class="ontology-status">Click ontology to load schema.</div>
         <div id="ontology-overview" class="ontology-view active"></div>
@@ -73,13 +77,6 @@
   <div id="settings-modal" class="modal hidden">
     <div class="modal-body">
       <h2>Settings</h2>
-      <label>T-Box
-        <input id="cfg-tbox" type="text" placeholder="examples/chinook/tbox.yaml" />
-      </label>
-      <label>A-Box (DSN)
-        <input id="cfg-abox" type="text" placeholder="postgresql+psycopg://..." />
-      </label>
-
       <fieldset>
         <legend>Chat</legend>
         <label>model <input id="cfg-chat-model" type="text" /></label>

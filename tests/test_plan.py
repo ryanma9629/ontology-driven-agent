@@ -1,11 +1,13 @@
-"""Tests for plan_query: grounded intent -> validated candidate DSLs."""
+"""Tests for plan_abox_query: grounded intent -> validated candidate DSLs."""
 
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from oda.errors import OdaError
 from oda.application.service import OdaService
+from oda.context.plan import PlanHints
 from oda.tbox.loader import load_tbox
 
 
@@ -14,8 +16,8 @@ def service(engine):
     return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
 
 
-def test_plan_query_grounds_explicit_hints(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_grounds_explicit_hints(service) -> None:
+    result = service.plan_abox_query(
         "top countries by spend",
         {
             "concepts": ["Invoice"],
@@ -35,19 +37,47 @@ def test_plan_query_grounds_explicit_hints(service) -> None:
     assert items
 
 
-def test_plan_query_requires_structured_query_hints_for_two_concepts(service) -> None:
-    result = service.plan_query("customer genre", {"concepts": ["Customer", "Genre"]})
+def test_plan_abox_query_requires_structured_query_hints_for_two_concepts(service) -> None:
+    result = service.plan_abox_query("customer genre", {"concepts": ["Customer", "Genre"]})
     assert result["cannot_plan"]["code"] == "insufficient_hints"
     assert "group_by" in result["cannot_plan"]["suggestion"]
 
 
-def test_plan_query_defaults_to_count(service) -> None:
-    result = service.plan_query("x", {"concepts": ["Invoice"], "group_by": ["billing_country"]})
+def test_plan_abox_query_defaults_to_count(service) -> None:
+    result = service.plan_abox_query("x", {"concepts": ["Invoice"], "group_by": ["billing_country"]})
     assert result["candidates"][0]["dsl"]["aggregate"][0]["function"] == "count"
 
 
-def test_plan_query_does_not_infer_sales_templates_from_keywords(service) -> None:
-    result = service.plan_query(
+def test_plan_hints_accept_having() -> None:
+    hints = {
+        "concepts": ["Customer"],
+        "group_by": ["country"],
+        "aggregate": [{"function": "count", "alias": "customer_count"}],
+        "having": {"customer_count": {"$eq": 1}},
+        "order_by": [{"property": "country", "direction": "asc"}],
+    }
+
+    assert PlanHints.model_validate(hints).having == {"customer_count": {"$eq": 1}}
+
+
+def test_plan_abox_query_compiles_having_hint_into_query_dsl(service) -> None:
+    hints = {
+        "concepts": ["Customer"],
+        "group_by": ["country"],
+        "aggregate": [{"function": "count", "alias": "customer_count"}],
+        "having": {"customer_count": {"$eq": 1}},
+        "order_by": [{"property": "country", "direction": "asc"}],
+    }
+
+    result = service.plan_abox_query("countries with exactly one customer", hints)
+
+    dsl = result["candidates"][0]["dsl"]
+    assert dsl["having"] == {"customer_count": {"$eq": 1}}
+    assert len(service.query(dsl)["items"]) == 15
+
+
+def test_plan_abox_query_does_not_infer_sales_templates_from_keywords(service) -> None:
+    result = service.plan_abox_query(
         "Which music genre sold the most units?",
         {"concepts": ["InvoiceLine"]},
     )
@@ -55,8 +85,8 @@ def test_plan_query_does_not_infer_sales_templates_from_keywords(service) -> Non
     assert result["cannot_plan"]["code"] == "insufficient_hints"
 
 
-def test_plan_query_compiles_explicit_multi_hop_aggregate(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_compiles_explicit_multi_hop_aggregate(service) -> None:
+    result = service.plan_abox_query(
         "Which music genre sold the most units?",
         {
             "concepts": ["InvoiceLine"],
@@ -75,8 +105,8 @@ def test_plan_query_compiles_explicit_multi_hop_aggregate(service) -> None:
     assert service.query(dsl)["items"]
 
 
-def test_plan_query_does_not_infer_count_by_dimension_from_keywords(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_does_not_infer_count_by_dimension_from_keywords(service) -> None:
+    result = service.plan_abox_query(
         "How many customers are in each country?",
         {"concepts": ["Customer"]},
     )
@@ -84,8 +114,8 @@ def test_plan_query_does_not_infer_count_by_dimension_from_keywords(service) -> 
     assert result["cannot_plan"]["code"] == "insufficient_hints"
 
 
-def test_plan_query_does_not_infer_empty_relationship_from_keywords(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_does_not_infer_empty_relationship_from_keywords(service) -> None:
+    result = service.plan_abox_query(
         "Which tracks were never purchased?",
         {"concepts": ["Track"]},
     )
@@ -93,10 +123,10 @@ def test_plan_query_does_not_infer_empty_relationship_from_keywords(service) -> 
     assert result["cannot_plan"]["code"] == "insufficient_hints"
 
 
-def test_plan_query_compiles_explicit_empty_relationship_filter(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_compiles_explicit_empty_relationship_filter(service) -> None:
+    result = service.plan_abox_query(
         "Which tracks have no invoice lines?",
-        {"concepts": ["Track"], "filter": {"invoice_lines": {"$empty": True}}, "limit": 20},
+        {"concepts": ["Track"], "where": {"invoice_lines": {"$empty": True}}, "limit": 20},
     )
 
     dsl = result["candidates"][0]["dsl"]
@@ -105,8 +135,28 @@ def test_plan_query_compiles_explicit_empty_relationship_filter(service) -> None
     service.query(dsl)
 
 
-def test_plan_query_accepts_date_bucket_group_by_hint(service) -> None:
-    result = service.plan_query(
+def test_plan_hints_reject_legacy_filter_field() -> None:
+    with pytest.raises(ValidationError, match="filter"):
+        PlanHints.model_validate(
+            {"concepts": ["Track"], "filter": {"invoice_lines": {"$empty": True}}}
+        )
+
+    with pytest.raises(ValidationError, match="filter"):
+        PlanHints.model_validate(
+            {
+                "workflow": [
+                    {
+                        "id": "tracks",
+                        "concepts": ["Track"],
+                        "filter": {"invoice_lines": {"$empty": True}},
+                    }
+                ]
+            }
+        )
+
+
+def test_plan_abox_query_accepts_date_bucket_group_by_hint(service) -> None:
+    result = service.plan_abox_query(
         "yearly sales",
         {
             "concepts": ["Invoice"],
@@ -131,8 +181,8 @@ def test_plan_query_accepts_date_bucket_group_by_hint(service) -> None:
     assert service.query(dsl)["items"]
 
 
-def test_plan_query_accepts_explicit_compare_hint(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_accepts_explicit_compare_hint(service) -> None:
+    result = service.plan_abox_query(
         "customer spend change between two invoice dates",
         {
             "concepts": ["Invoice"],
@@ -163,13 +213,13 @@ def test_plan_query_accepts_explicit_compare_hint(service) -> None:
     service.query(dsl)
 
 
-def test_plan_query_recalls_concepts_from_intent(service) -> None:
-    result = service.plan_query("customer invoice spend")
+def test_plan_abox_query_recalls_concepts_from_intent(service) -> None:
+    result = service.plan_abox_query("customer invoice spend")
     assert result["cannot_plan"]["code"] == "insufficient_hints"
 
 
-def test_plan_query_returns_candidates_for_short_unresolved_property(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_returns_candidates_for_short_unresolved_property(service) -> None:
+    result = service.plan_abox_query(
         "sales by country",
         {
             "concepts": ["InvoiceLine"],
@@ -188,19 +238,19 @@ def test_plan_query_returns_candidates_for_short_unresolved_property(service) ->
     assert all(candidate["path"] != "country" for candidate in problem["candidates"])
 
 
-def test_plan_query_unknown_concept(service) -> None:
-    result = service.plan_query("x", {"concepts": ["Nope"]})
+def test_plan_abox_query_unknown_concept(service) -> None:
+    result = service.plan_abox_query("x", {"concepts": ["Nope"]})
     assert "cannot_plan" in result
     assert "Nope" in result["cannot_plan"]["reason"]
 
 
-def test_plan_query_invalid_property(service) -> None:
-    result = service.plan_query("x", {"concepts": ["Invoice"], "group_by": ["no_such_field"]})
+def test_plan_abox_query_invalid_property(service) -> None:
+    result = service.plan_abox_query("x", {"concepts": ["Invoice"], "group_by": ["no_such_field"]})
     assert "cannot_plan" in result
 
 
-def test_plan_query_all_candidates_are_valid_dsl(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_all_candidates_are_valid_dsl(service) -> None:
+    result = service.plan_abox_query(
         "customer genre spend",
         {"concepts": ["InvoiceLine"], "group_by": ["track.genre.name"]},
     )
@@ -210,20 +260,20 @@ def test_plan_query_all_candidates_are_valid_dsl(service) -> None:
         Query.model_validate(c["dsl"])  # must not raise
 
 
-def test_service_delegates_plan_query_to_query_planner(service, monkeypatch) -> None:
+def test_service_delegates_plan_abox_query_to_query_planner(service, monkeypatch) -> None:
     class Planner:
         def plan(self, intent, hints=None):
             return {"candidates": [{"intent": intent, "hints": hints}]}
 
     monkeypatch.setattr(service, "_planner", Planner(), raising=False)
 
-    assert service.plan_query("count customers", {"concepts": ["Customer"]}) == {
+    assert service.plan_abox_query("count customers", {"concepts": ["Customer"]}) == {
         "candidates": [{"intent": "count customers", "hints": {"concepts": ["Customer"]}}]
     }
 
 
-def test_plan_query_compiles_dependent_multi_hop_aggregate_workflow(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_compiles_dependent_multi_hop_aggregate_workflow(service) -> None:
+    result = service.plan_abox_query(
         "best-selling item, then buyer geography",
         {
             "workflow": [
@@ -260,8 +310,8 @@ def test_plan_query_compiles_dependent_multi_hop_aggregate_workflow(service) -> 
     assert service.query(workflow[0]["dsl"])["items"]
 
 
-def test_plan_query_workflow_accepts_in_binding_from_compare_output(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_workflow_accepts_in_binding_from_compare_output(service) -> None:
+    result = service.plan_abox_query(
         "customers with spend decrease, then inspect their invoices",
         {
             "workflow": [
@@ -303,8 +353,39 @@ def test_plan_query_workflow_accepts_in_binding_from_compare_output(service) -> 
     assert workflow[1]["bindings"][0]["mode"] == "in"
 
 
-def test_plan_query_rejects_unknown_workflow_dependency(service) -> None:
-    result = service.plan_query(
+def test_plan_abox_query_workflow_accepts_not_in_binding(service) -> None:
+    result = service.plan_abox_query(
+        "customers outside the selected group",
+        {
+            "workflow": [
+                {
+                    "id": "selected",
+                    "concepts": ["Customer"],
+                    "group_by": ["customer_id"],
+                },
+                {
+                    "id": "other_invoices",
+                    "concepts": ["Invoice"],
+                    "depends_on": ["selected"],
+                    "bindings": [
+                        {
+                            "from_step": "selected",
+                            "from_path": "customer_id",
+                            "to_filter": "customer.customer_id",
+                            "mode": "not_in",
+                        }
+                    ],
+                    "aggregate": [{"function": "count", "alias": "invoice_count"}],
+                },
+            ]
+        },
+    )
+
+    assert result["workflow"]["steps"][1]["bindings"][0]["mode"] == "not_in"
+
+
+def test_plan_abox_query_rejects_unknown_workflow_dependency(service) -> None:
+    result = service.plan_abox_query(
         "x",
         {"workflow": [{"id": "second", "concepts": ["Invoice"], "depends_on": ["missing"]}]},
     )
@@ -312,12 +393,12 @@ def test_plan_query_rejects_unknown_workflow_dependency(service) -> None:
     assert "missing" in result["cannot_plan"]["reason"]
 
 
-def test_plan_query_rejects_non_object_workflow_binding(service) -> None:
+def test_plan_abox_query_rejects_non_object_workflow_binding(service) -> None:
     from oda.agent.tool_runner import _run_tool
 
     result = _run_tool(
         service,
-        "plan_query",
+        "plan_abox_query",
         {
             "intent": "dependent analysis",
             "hints": {

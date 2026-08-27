@@ -1,4 +1,4 @@
-"""The query_ontology JSON DSL (SPEC §6).
+"""The query_abox JSON DSL (SPEC §6).
 
 Shape::
 
@@ -14,7 +14,7 @@ Shape::
 
 ``where`` values are one of: a scalar (equality), a non-empty list (IN),
 or an operator map with keys ``$eq``/``$ne``/``$gt``/``$lt``/``$gte``/
-``$lte``/``$in``/``$contains``/``$is_null``/``$not_null``. Link paths can
+``$lte``/``$in``/``$not_in``/``$contains``/``$is_null``/``$not_null``. Link paths can
 use relationship operators ``$exists``/``$empty``.
 """
 
@@ -41,6 +41,7 @@ _OPS = {
     "$gte",
     "$lte",
     "$in",
+    "$not_in",
     "$contains",
     "$is_null",
     "$not_null",
@@ -73,12 +74,14 @@ def _validate_filter_value(path: str, cond: Any) -> None:
             if op in _BOOL_OPS:
                 if not isinstance(value, bool):
                     raise ValueError(f"filter {path!r}: operator {op} expects a boolean value")
-            elif op == "$in":
+            elif op in {"$in", "$not_in"}:
                 if not isinstance(value, list) or not value:
-                    raise ValueError(f"filter {path!r}: $in expects a non-empty list of scalars")
+                    raise ValueError(
+                        f"filter {path!r}: {op} expects a non-empty list of scalars"
+                    )
                 for item in value:
                     if not isinstance(item, _SCALAR_TYPES):
-                        raise ValueError(f"filter {path!r}: $in items must be scalars")
+                        raise ValueError(f"filter {path!r}: {op} items must be scalars")
             elif not isinstance(value, _SCALAR_TYPES):
                 raise ValueError(f"filter {path!r}: operator {op} expects a scalar value")
         return

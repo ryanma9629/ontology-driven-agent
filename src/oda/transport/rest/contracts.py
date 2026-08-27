@@ -15,18 +15,16 @@ from typing import Any, Optional, Sequence, Type
 from pydantic import BaseModel
 
 from .app import (
-    ColumnStatsRequest,
     ExpandRequest,
     EvaluateRuleRequest,
+    InspectAboxRequest,
     InvokeActionRequest,
     ListConceptsRequest,
     PlanQueryRequest,
     PropertyLookupRequest,
-    PropertyValuesRequest,
     QueryRequest,
     RecallRequest,
     RelateRequest,
-    SampleRequest,
 )
 
 
@@ -202,7 +200,7 @@ _PLAN_QUERY_EXAMPLES: tuple[dict[str, Any], ...] = (
                 },
             },
         },
-        "notes": "Use plan_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution.",
+        "notes": "Use plan_abox_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution.",
     },
     {
         "title": "Ask the planner for dependent compare workflow",
@@ -242,32 +240,32 @@ _PLAN_QUERY_EXAMPLES: tuple[dict[str, Any], ...] = (
                 ]
             },
         },
-        "notes": "Use workflow binding mode=in when one step returns a set of keys used by the next step.",
+        "notes": "Use workflow binding mode=in to keep a returned key set, or mode=not_in to exclude it in the next step.",
     },
 )
 
 
 TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
-        "recall_ontology",
+        "find_ontology_entities",
         "Discover relevant T-Box concepts using hybrid exact and semantic recall.",
         "Start when the task mentions unfamiliar business terms or you need to find the relevant object types.",
         RecallRequest,
-        "Ranked concept cards with enough context to decide what to expand next.",
+        "Ranked concept cards with enough context to decide which entity to fetch next.",
         "validation_error", "query_too_expensive", "db_error",
     ),
     _tool(
-        "expand",
-        "Return the complete definition of one object type or Rule.",
-        "Use after recall to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata.",
+        "get_ontology_entity",
+        "Return the complete definition of one object type or Rule [experimental].",
+        "Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata [experimental].",
         ExpandRequest,
-        "The requested object type or Rule T-Box definition, including applicable metadata.",
+        "The requested object type or Rule [experimental] T-Box definition, including applicable metadata.",
         "validation_error", "unknown_concept", "ambiguous_concept", "db_error",
     ),
     _tool(
-        "query_ontology",
+        "query_abox",
         "Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, date buckets in aggregate group_by, and compare for cross-row metric changes.",
-        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends. For metric movement, use compare + where_compare instead of fetching capped rows and comparing manually.",
+        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. project only supports direct properties of the selected object type; return linked properties with one-level traverse (for example traverse: [{link: customer, project: [full_name]}]). In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends. For metric movement, use compare + where_compare instead of fetching capped rows and comparing manually.",
         QueryRequest,
         "Rows, pagination information, optional digest, and optional attribution references.",
         "validation_error", "unknown_concept", "query_too_expensive", "schema_drift", "db_error",
@@ -276,54 +274,38 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "invoke_action",
         "Run a permissioned action on an ontology instance.",
-        "Use for an explicitly defined read or write action after expanding the target concept; dry-run before consequential writes.",
+        "Use for an explicitly defined read or write action after calling get_ontology_entity on the target concept; dry-run before consequential writes.",
         InvokeActionRequest,
         "Action result, or an approval / idempotency outcome for protected operations.",
         "validation_error", "unknown_concept", "action_needs_approval", "not_found", "permission_denied", "db_error",
     ),
     _tool(
-        "ontology_domains",
-        "List the opt-in ontology domain index.",
-        "Use to orient a task across multiple domains before recalling concepts within one of them.",
-        None,
-        "Domain names and descriptions available to the current tenant.",
-        "db_error",
-    ),
-    _tool(
-        "relate",
-        "Find ontology paths between two object types or Rules.",
+        "find_entity_paths",
+        "Find ontology paths between two object types or Rules [experimental].",
         "Use when a task spans two ontology concepts and you need the valid typed semantic path.",
         RelateRequest,
         "Relationship paths and their metadata between the requested concepts.",
         "validation_error", "unknown_concept", "ambiguous_concept", "db_error",
     ),
     _tool(
-        "property_values",
-        "Inspect distinct scalar values and their counts.",
-        "Use before filtering or grouping by categorical values; never assume an enum's actual data values.",
-        PropertyValuesRequest,
-        "Requested property values with counts, or values for available scalar properties.",
+        "inspect_abox",
+        "Inspect A-Box data shape for one object type using sample rows, property statistics, or distinct values.",
+        "Use mode=sample to inspect example rows, mode=stats before filtering/grouping numeric or date fields, and mode=values before using categorical values; never guess enum values.",
+        InspectAboxRequest,
+        "Sample instance rows, property statistics, or distinct values depending on the requested mode.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",
     ),
     _tool(
-        "sample",
-        "Return a small set of real instances for one object type.",
-        "Use to inspect actual data shape and example values before formulating a precise query.",
-        SampleRequest,
-        "Representative instance rows for the requested concept.",
-        "validation_error", "unknown_concept", "query_too_expensive", "db_error",
-    ),
-    _tool(
-        "plan_query",
+        "plan_abox_query",
         "Compile an analytical intent into validated candidate query DSLs.",
-        "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, filter, compare, where_compare, top_n, order_by, limit, or workflow. If a short field name is not directly resolvable, plan_query returns candidate dotted paths for the agent to choose and retry. Use expand, column_stats, or sample for field details.",
+        "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, where, having, compare, where_compare, top_n, order_by, limit, or workflow. having keys must be aggregate aliases. If a short field name is not directly resolvable, plan_abox_query returns candidate dotted paths for the agent to choose and retry. Use get_ontology_entity or inspect_abox for field details.",
         PlanQueryRequest,
         "Candidate DSL queries, workflow steps, or structured cannot_plan details with candidate paths for unresolved ambiguity.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",
         examples=_PLAN_QUERY_EXAMPLES,
     ),
     _tool(
-        "property_lookup",
+        "find_properties",
         "Find object types that declare a named property.",
         "Use when you know a business field but not the concept that owns it.",
         PropertyLookupRequest,
@@ -331,27 +313,19 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         "validation_error", "db_error",
     ),
     _tool(
-        "list_concepts",
-        "List object types or Rules, optionally constrained to one domain.",
-        "Use to browse a known domain by ontology kind when semantic recall is not the right starting point.",
+        "list_ontology_entities",
+        "List ontology domains, object types, or Rules [experimental].",
+        "Use include_domains=true to orient across domains, or domain/kind to browse known ontology content when semantic recall is not the right starting point.",
         ListConceptsRequest,
-        "Object type or Rule names and concise descriptions.",
+        "Optional domain names plus object type or Rule [experimental] names and concise descriptions.",
         "validation_error", "db_error",
     ),
     _tool(
-        "column_stats",
-        "Compute data-shape statistics for a concept property.",
-        "Use before filtering, grouping, or interpreting a numeric/date field to check coverage and range.",
-        ColumnStatsRequest,
-        "Row, null, distinct, and applicable range or aggregate statistics.",
-        "validation_error", "unknown_concept", "query_too_expensive", "db_error",
-    ),
-    _tool(
         "evaluate_rule",
-        "Deterministically evaluate one executable T-Box Rule against the current A-Box.",
-        "After expanding a Rule, use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.",
+        "Deterministically evaluate one executable T-Box Rule [experimental] against the current A-Box.",
+        "After expanding a Rule [experimental], use only when it has an implementation. Semantic-only Rules provide business context but cannot be deterministically evaluated.",
         EvaluateRuleRequest,
-        "Rule matches or scoped decision states, with optional evidence and an execution explanation.",
+        "Rule [experimental] matches or scoped decision states, with optional evidence and an execution explanation.",
         "validation_error",
         "unknown_rule",
         "rule_not_executable",
@@ -443,13 +417,32 @@ def _json_for_docs(value: Any) -> str:
 
 
 def _compact_example_text(examples: tuple[dict[str, Any], ...]) -> str:
+    """Render only callable argument objects for a function description.
+
+    Contract examples contain documentation metadata (``title`` and ``notes``)
+    around their actual ``input``. That wrapper must not look like function
+    arguments to a tool-calling model.
+    """
     if not examples:
         return ""
     parts = []
     for example in examples:
         title = example.get("title", "Example")
-        payload = {k: v for k, v in example.items() if k != "title"}
-        parts.append(f"{title}: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}")
+        sections: list[str] = []
+        if "input" in example:
+            sections.append(
+                "Call arguments: "
+                + json.dumps(example["input"], ensure_ascii=False, separators=(",", ":"))
+            )
+        for alternative in example.get("alternatives") or []:
+            payload = alternative.get("input", alternative)
+            sections.append(
+                "Alternative call arguments: "
+                + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            )
+        if example.get("notes"):
+            sections.append(f"Guidance: {example['notes']}")
+        parts.append(f"{title}. " + " ".join(sections))
     return " Examples: " + " ".join(parts)
 
 

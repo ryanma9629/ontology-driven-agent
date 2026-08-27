@@ -103,10 +103,10 @@ class ExplorationOperations:
         normalized_limit = max(1, min(_normalize_limit(limit, "limit"), 20))
         compiled = build_query(self._tbox, Query(select=concept, limit=normalized_limit))
         result = self._executor.execute(compiled)
-        self._emit("sample", concept=concept, rows=len(result.items), items=result.items)
+        self._emit("inspect_abox", mode="sample", concept=concept, rows=len(result.items), items=result.items)
         return {"items": result.items}
 
-    def property_lookup(self, property: str) -> dict:
+    def find_properties(self, property: str) -> dict:
         concepts = []
         for name, object_type in self._tbox.object_types.items():
             prop = object_type.properties.get(property)
@@ -131,7 +131,7 @@ class ExplorationOperations:
                 used_by_rules.append(name)
         return {"concepts": concepts, "used_by_rules": used_by_rules}
 
-    def list_concepts(self, domain: Optional[str] = None, kind: Optional[str] = None) -> dict:
+    def list_ontology_entities(self, domain: Optional[str] = None, kind: Optional[str] = None) -> dict:
         if kind not in (None, "object_type", "rule"):
             raise OdaError("validation_error", "kind must be object_type or rule")
         if kind == "rule":
@@ -150,7 +150,7 @@ class ExplorationOperations:
             )
         return {"concepts": concepts}
 
-    def column_stats(self, concept: str, property: Optional[str] = None) -> dict:
+    def profile_property_stats(self, concept: str, property: Optional[str] = None) -> dict:
         object_type = self._tbox.object_types.get(concept)
         if object_type is None:
             raise OdaError("unknown_concept", f"unknown object type {concept!r}")
@@ -226,11 +226,11 @@ class ExplorationOperations:
             return {"concept": concept, "property": property, **columns[0]}
         return {"concept": concept, "rows": rows, "columns": columns}
 
-    def property_values(
+    def profile_property_values(
         self, concept: str, property: Optional[str] = None, limit: Optional[int] = None
     ) -> dict:
         if limit is None:
-            limit = self._config.service.property_values_limit
+            limit = self._config.service.profile_property_values_limit
         limit = max(1, min(_normalize_limit(limit, "limit"), 100))
         object_type = self._tbox.object_types.get(concept)
         if object_type is None:
@@ -238,7 +238,8 @@ class ExplorationOperations:
         if property is not None:
             values = self._values_for_path(concept, property, limit)
             self._emit(
-                "property_values",
+                "inspect_abox",
+                mode="values",
                 concept=concept,
                 property=property,
                 values_count=len(values),
@@ -253,7 +254,7 @@ class ExplorationOperations:
             if not (_SIMPLE_IDENT_RE.match(source) or _JSONPATH_RE.match(source)):
                 continue
             result[property_name] = self._values_for_path(concept, property_name, limit)
-        self._emit("property_values", concept=concept, property=None, values_count=len(result))
+        self._emit("inspect_abox", mode="values", concept=concept, property=None, values_count=len(result))
         return {"properties": result}
 
     def _values_for_path(self, concept: str, path: str, limit: int) -> list[dict]:
@@ -278,7 +279,7 @@ class ExplorationOperations:
         object_type = self._tbox.object_types.get(concept)
         if object_type is None:
             raise OdaError("unknown_concept", f"unknown object type {concept!r}")
-        self._emit("expand", concept=concept)
+        self._emit("get_ontology_entity", concept=concept)
         return {
             "concept": {
                 **object_type.model_dump(),

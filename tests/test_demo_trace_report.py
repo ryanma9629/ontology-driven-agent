@@ -81,26 +81,61 @@ def test_chinook_demo_question_suites_are_loadable() -> None:
     helper = _eval_helper()
 
     expected = {
-        "objective": ("examples/chinook/demo_questions_objective.yaml", 30),
-        "analysis": ("examples/chinook/demo_questions_analysis.yaml", 30),
-        "boundary": ("examples/chinook/demo_questions_boundary.yaml", 40),
+        "objective": 30,
+        "analysis": 30,
+        "boundary": 40,
     }
 
-    assert helper.QUESTION_SUITES == {name: path for name, (path, _) in expected.items()}
-    for suite, (path, count) in expected.items():
-        questions = helper.load_trace_questions(path)
-        assert len(questions) == count, suite
+    assert helper.QUESTION_REGIONS == tuple(expected)
+    assert helper.DEFAULT_QUESTIONS_PATH == "examples/chinook/demo_questions.yaml"
+    for region, count in expected.items():
+        questions = helper.load_trace_questions(helper.DEFAULT_QUESTIONS_PATH, region=region)
+        assert len(questions) == count, region
         assert all(question.id for question in questions)
         assert all(question.question for question in questions)
 
-    objective = helper.load_trace_questions(helper.default_questions_path("objective"))
+    objective = helper.load_trace_questions(
+        helper.default_questions_path("objective"), region="objective"
+    )
     assert objective[0].id == "sales_top_countries"
     assert objective[-1].id == "single_customer_countries"
-    assert helper.default_questions_path("analysis") == "examples/chinook/demo_questions_analysis.yaml"
-    assert helper.default_questions_path("boundary") == "examples/chinook/demo_questions_boundary.yaml"
+    assert helper.default_questions_path("analysis") == helper.DEFAULT_QUESTIONS_PATH
+    assert helper.default_questions_path("boundary") == helper.DEFAULT_QUESTIONS_PATH
 
 
-def test_demo_trace_report_records_tool_failures_and_recovery(service) -> None:
+def test_failure_records_mark_a_failure_repaired_only_by_later_successful_same_tool() -> None:
+    helper = _eval_helper()
+
+    failures = helper._failure_records(
+        [
+            ("tool_started", {"call_id": "bad", "name": "query_abox", "arguments": {"query": {}}}),
+            (
+                "tool_finished",
+                {
+                    "call_id": "bad",
+                    "name": "query_abox",
+                    "result": {"ok": False, "error": {"code": "validation_error", "message": "bad query"}},
+                },
+            ),
+            ("tool_started", {"call_id": "fixed", "name": "query_abox", "arguments": {"query": {}}}),
+            ("tool_finished", {"call_id": "fixed", "name": "query_abox", "result": {"ok": True, "data": {}}}),
+        ]
+    )
+
+    assert failures == [
+        {
+            "call_id": "bad",
+            "tool": "query_abox",
+            "arguments": {"query": {}},
+            "error_code": "validation_error",
+            "message": "bad query",
+            "hint": None,
+            "repaired": True,
+        }
+    ]
+
+
+def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> None:
     helper = _eval_helper()
     calls = 0
 
@@ -113,7 +148,7 @@ def test_demo_trace_report_records_tool_failures_and_recovery(service) -> None:
                 json=_tool_call_response(
                     [
                         {
-                            "name": "query_ontology",
+                            "name": "query_abox",
                             "arguments": {"query": {"select": "Nope"}},
                         }
                     ],
@@ -121,6 +156,19 @@ def test_demo_trace_report_records_tool_failures_and_recovery(service) -> None:
                 ),
             )
         if calls == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_abox",
+                            "arguments": {"query": {"select": "Album", "limit": 1}},
+                        }
+                    ],
+                    call_id="call_fixed",
+                ),
+            )
+        if calls == 3:
             return httpx.Response(200, json=_content_response("Recovered answer."))
         return httpx.Response(200, json=_content_response("Plain answer."))
 
@@ -145,23 +193,22 @@ def test_demo_trace_report_records_tool_failures_and_recovery(service) -> None:
     assert first["id"] == "bad_then_recovered"
     assert first["outcome"] == "answer"
     assert first["answer"] == "Recovered answer."
-    assert first["tool_calls"] == 1
+    assert first["tool_calls"] == 2
     assert first["failed_tool_calls"] == 1
-    assert first["recovered_tool_calls"] == 1
-    assert first["fatal_tool_calls"] == 0
+    assert first["repaired_tool_calls"] == 1
     assert first["failures"] == [
         {
             "call_id": "call_bad",
-            "tool": "query_ontology",
+            "tool": "query_abox",
             "arguments": {"query": {"select": "Nope"}},
             "error_code": "unknown_concept",
             "message": "unknown object type 'Nope'",
             "hint": (
-                "Use recall_ontology, list_concepts, or property_lookup to find "
-                "the exact T-Box concept/property name, then retry query_ontology "
+                "Use find_ontology_entities, list_ontology_entities, or find_properties to find "
+                "the exact T-Box concept/property name, then retry query_abox "
                 "with that name."
             ),
-            "status": "recovered",
+            "repaired": True,
         }
     ]
 
@@ -169,6 +216,67 @@ def test_demo_trace_report_records_tool_failures_and_recovery(service) -> None:
     assert second["tool_calls"] == 0
     assert second["failed_tool_calls"] == 0
     assert second["failures"] == []
+
+
+def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(service) -> None:
+    helper = _eval_helper()
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}],
+                    call_id="call_bad",
+                ),
+            )
+        if calls == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"query": {"select": "Album", "limit": 1}}}],
+                    call_id="call_fixed",
+                ),
+            )
+        return httpx.Response(200, json=_content_response("Done."))
+
+    chat = ChatClient(
+        "https://example.com/v1",
+        "sk-test",
+        "qwen-test",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    records = helper.run_demo_trace([{"id": "q1", "question": "repair"}], service, chat)
+    summary = helper.summarize_records(records)
+
+    assert [item["tool"] for item in summary["tools"]] == [
+        "find_ontology_entities",
+        "get_ontology_entity",
+        "query_abox",
+        "invoke_action",
+        "find_entity_paths",
+        "inspect_abox",
+        "plan_abox_query",
+        "find_properties",
+        "list_ontology_entities",
+        "evaluate_rule",
+    ]
+    assert next(item for item in summary["tools"] if item["tool"] == "query_abox") == {
+        "tool": "query_abox",
+        "calls": 2,
+        "failures": 1,
+        "repairs": 1,
+    }
+    assert next(item for item in summary["tools"] if item["tool"] == "evaluate_rule") == {
+        "tool": "evaluate_rule",
+        "calls": 0,
+        "failures": 0,
+        "repairs": 0,
+    }
 
 
 def test_demo_trace_reports_per_question_progress(service) -> None:
@@ -203,19 +311,26 @@ def test_demo_trace_reports_per_question_progress(service) -> None:
     ]
 
 
-def test_write_jsonl_writes_one_record_per_line(tmp_path: Path) -> None:
+def test_write_json_report_contains_records_and_summary(tmp_path: Path) -> None:
     helper = _eval_helper()
-    path = tmp_path / "trace.jsonl"
-    helper.write_jsonl(
+    path = tmp_path / "report.json"
+    records = [{"id": "q1", "question": "one", "attempts": [], "failures": []}]
+
+    helper.write_json_report(
         path,
-        [
-            {"id": "q1", "question": "one", "failed_tool_calls": 0},
-            {"id": "q2", "question": "two", "failed_tool_calls": 1},
-        ],
+        helper.build_report(
+            records,
+            suite="objective",
+            questions_path="examples/chinook/demo_questions.yaml",
+            tbox="examples/chinook/tbox.yaml",
+        ),
     )
 
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    assert [row["id"] for row in rows] == ["q1", "q2"]
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["suite"] == "objective"
+    assert report["questions_path"] == "examples/chinook/demo_questions.yaml"
+    assert report["records"] == records
+    assert len(report["summary"]["tools"]) == 10
 
 
 def test_chinook_eval_shell_script_exposes_help() -> None:
@@ -232,4 +347,13 @@ def test_chinook_eval_shell_script_exposes_help() -> None:
     assert "objective" in result.stdout
     assert "analysis" in result.stdout
     assert "boundary" in result.stdout
-    assert "--jsonl" in result.stdout
+    assert "--json" in result.stdout
+    assert "--jsonl" not in result.stdout
+
+
+def test_chinook_eval_defaults_to_example_local_json_report() -> None:
+    helper = _eval_helper()
+
+    args = helper.build_parser().parse_args([])
+
+    assert Path(args.json) == Path(helper.__file__).resolve().with_name("eval-report.json")

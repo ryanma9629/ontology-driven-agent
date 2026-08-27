@@ -22,6 +22,25 @@ def _content_response(text: str) -> dict:
     return {"choices": [{"message": {"content": text, "tool_calls": None}}]}
 
 
+def test_load_demo_question_regions_reads_tbox_sibling_yaml(tmp_path) -> None:
+    from oda.transport.web.app import load_demo_question_regions
+
+    tbox = tmp_path / "tbox.yaml"
+    tbox.write_text("version: 3\ndomains: {}\nobject_types: {}\n", encoding="utf-8")
+    (tmp_path / "demo_questions.yaml").write_text(
+        "regions:\n"
+        "  quick:\n"
+        "    questions:\n"
+        "      - id: hello\n"
+        "        question: Hello?\n",
+        encoding="utf-8",
+    )
+
+    assert load_demo_question_regions(tbox) == [
+        {"name": "quick", "questions": [{"id": "hello", "question": "Hello?"}]}
+    ]
+
+
 def _defaults() -> dict:
     return {
         "tbox": "examples/chinook/tbox.yaml",
@@ -189,6 +208,37 @@ def test_ontology_modal_static_shell_exists() -> None:
     assert ".ontology-modal-body" in styles
 
 
+def test_demo_question_picker_static_shell_exists() -> None:
+    page = Path("src/oda/transport/web/static/index.html").read_text(encoding="utf-8")
+    source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")
+    styles = Path("src/oda/transport/web/static/style.css").read_text(encoding="utf-8")
+
+    assert 'id="demo-question-picker"' in page
+    assert 'id="demo-question-region"' in page
+    assert 'id="demo-question"' in page
+    assert 'id="send"' in page
+    assert 'id="ask-demo-question"' not in page
+    assert 'fetch("/demo-questions")' in source
+    assert "function loadDemoQuestions" in source
+    assert "function submitQuestion" in source
+    assert "const question = questionEl.value.trim() || selectedDemoQuestion();" in source
+    assert ".demo-question-picker" in styles
+
+
+def test_web_settings_only_expose_model_configuration() -> None:
+    page = Path("src/oda/transport/web/static/index.html").read_text(encoding="utf-8")
+    source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")
+    styles = Path("src/oda/transport/web/static/style.css").read_text(encoding="utf-8")
+
+    assert 'id="cfg-tbox"' not in page
+    assert 'id="cfg-abox"' not in page
+    assert 'id="cfg-chat-model"' in page
+    assert 'id="cfg-emb-model"' in page
+    assert "tbox: $(\"#cfg-tbox\")" not in source
+    assert "abox: $(\"#cfg-abox\")" not in source
+    assert "height: 36px" in styles
+
+
 def test_llm_tool_calls_trace_has_no_leading_icon() -> None:
     source = (Path("src/oda/transport/web/static/app.js")).read_text(encoding="utf-8")
 
@@ -207,6 +257,31 @@ def test_ask_rejects_missing_fields(engine) -> None:
     client = TestClient(_fixed_app(engine))
     assert client.post("/ask", json={}).status_code == 400
     assert client.post("/ask", json={"session_id": "s1"}).status_code == 400
+
+
+def test_demo_questions_endpoint_reads_grouped_questions_next_to_tbox(engine) -> None:
+    client = TestClient(_fixed_app(engine))
+
+    body = client.get("/demo-questions").json()
+
+    assert [region["name"] for region in body["regions"]] == [
+        "objective", "analysis", "boundary",
+    ]
+    objective = body["regions"][0]["questions"]
+    assert len(objective) == 30
+    assert objective[0] == {
+        "id": "sales_top_countries",
+        "question": "Which country has the highest total sales, and what are the top five countries by sales?",
+    }
+
+
+def test_demo_questions_endpoint_is_empty_when_tbox_has_no_sibling_questions_file(engine, tmp_path) -> None:
+    defaults = {**_defaults(), "tbox": str(tmp_path / "tbox.yaml")}
+    client = TestClient(_web_app(engine, lambda request: httpx.Response(
+        200, json=_content_response("hello")
+    ), defaults))
+
+    assert client.get("/demo-questions").json() == {"regions": []}
 
 
 def test_ask_rejects_busy_session(engine) -> None:
@@ -336,7 +411,7 @@ def test_session_streams_trace_then_answer(engine) -> None:
                                     "id": "c1",
                                     "type": "function",
                                     "function": {
-                                        "name": "expand",
+                                        "name": "get_ontology_entity",
                                         "arguments": json.dumps({"concept": "Invoice"}),
                                     },
                                 }
@@ -388,7 +463,7 @@ def test_tool_trace_stays_with_the_session_that_started_it(engine) -> None:
             json={
                 "choices": [{"message": {"content": None, "tool_calls": [{
                     "id": "s1-expand", "type": "function",
-                    "function": {"name": "expand", "arguments": json.dumps({"concept": "Invoice"})},
+                    "function": {"name": "get_ontology_entity", "arguments": json.dumps({"concept": "Invoice"})},
                 }]}}]
             },
         )

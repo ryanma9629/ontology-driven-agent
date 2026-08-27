@@ -30,12 +30,12 @@ def spans(engine):
     )
     client = TestClient(create_app(registry))
     recall_response = client.post(
-        "/tools/recall_ontology",
+        "/tools/find_ontology_entities",
         json={"query": "bill"},
         headers={"Authorization": f"Bearer {API_KEY}"},
     )
     query_response = client.post(
-        "/tools/query_ontology",
+        "/tools/query_abox",
         json={"query": {"select": "Nope"}},
         headers={"Authorization": f"Bearer {API_KEY}"},
     )
@@ -55,22 +55,22 @@ def _names(capture) -> list[str]:
 
 def test_tool_spans_recorded(spans) -> None:
     names = _names(spans)
-    assert "tool:recall_ontology" in names
-    assert "tool:query_ontology" in names
+    assert "tool:find_ontology_entities" in names
+    assert "tool:query_abox" in names
 
 
 def test_tool_span_carries_outcome_attributes(spans) -> None:
-    recall = next(s for s in spans["spans"] if s.name == "tool:recall_ontology")
-    assert recall.attributes.get("tool") == "recall_ontology"
+    recall = next(s for s in spans["spans"] if s.name == "tool:find_ontology_entities")
+    assert recall.attributes.get("tool") == "find_ontology_entities"
     assert recall.attributes.get("ok") == "true"
 
-    failed = next(s for s in spans["spans"] if s.name == "tool:query_ontology")
+    failed = next(s for s in spans["spans"] if s.name == "tool:query_abox")
     assert failed.attributes.get("ok") == "false"
     assert failed.attributes.get("code") == "unknown_concept"
 
 
 def test_service_span_is_child_of_tool_span(spans) -> None:
-    recall = next(s for s in spans["spans"] if s.name == "tool:recall_ontology")
+    recall = next(s for s in spans["spans"] if s.name == "tool:find_ontology_entities")
     service_spans = [
         s for s in spans["spans"] if s.name == "service:recall" and s.parent is not None
     ]
@@ -82,9 +82,9 @@ def test_http_request_span_recorded(spans) -> None:
     http_span = next(
         s
         for s in spans["spans"]
-        if s.name == "http_request" and s.attributes.get("path") == "/tools/recall_ontology"
+        if s.name == "http_request" and s.attributes.get("path") == "/tools/find_ontology_entities"
     )
-    tool_span = next(s for s in spans["spans"] if s.name == "tool:recall_ontology")
+    tool_span = next(s for s in spans["spans"] if s.name == "tool:find_ontology_entities")
     assert spans["request_ids"]["recall"] is not None
     assert http_span.attributes.get("oda.request_id") == spans["request_ids"]["recall"]
     assert tool_span.attributes.get("oda.request_id") == spans["request_ids"]["recall"]

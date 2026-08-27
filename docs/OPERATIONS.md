@@ -12,8 +12,8 @@ uv run oda serve \
   --api-key dev
 ```
 
-REST exposes the same 13 ontology tools at `POST /tools/<tool-name>`, including
-`evaluate_rule` for executable T-Box Rules.
+REST exposes the same 10 ontology tools at `POST /tools/<tool-name>`, including
+`evaluate_rule` for executable T-Box Rules [experimental].
 
 Useful endpoints:
 
@@ -55,7 +55,7 @@ uv run oda mcp smoke-test --tbox <tbox.yaml> --abox <postgres-dsn>
 ```
 
 The smoke test prints the client JSON, checks service readiness, lists the MCP
-tools, and runs one `recall_ontology` call.
+tools, and runs one `find_ontology_entities` call.
 
 ## Readiness
 
@@ -66,16 +66,16 @@ tools, and runs one `recall_ontology` call.
 - pgvector extension availability.
 
 It returns HTTP 503 until all configured tenants are ready. The response also
-contains a `rules` summary: total Rules, semantic-only Rules, declared
+contains a `rules` summary [experimental]: total Rules, semantic-only Rules, declared
 executable Rules, backend-available Rules, backend-unavailable Rules, and a
 status. A backend-unavailable executable Rule makes readiness `degraded` and
 therefore not ready, even when the T-Box, database, and pgvector checks pass.
 This readiness check compiles declarations only; it does not query business
 data.
 
-## Operate Rule evaluation
+## Operate Rule evaluation [experimental]
 
-Use `evaluate_rule` only after expanding a Rule and confirming that it has an
+Use `evaluate_rule` only after calling `get_ontology_entity` for a Rule and confirming that it has an
 implementation. Semantic-only Rules return `rule_not_executable`. Validate Rule
 inputs before retrying errors: the public error surface also includes
 `unknown_rule`, `rule_input_missing`, `rule_input_invalid`,

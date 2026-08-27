@@ -13,6 +13,7 @@ from ..application.service import OdaService
 from ..application.workflows import QueryWorkflowExecutor
 from ..errors import OdaError, repair_hint
 from ..runtime.config import DEFAULT_CONFIG
+from ..transport.tool_arguments import normalize_tool_arguments
 from .chat import ChatClient
 from .prompts import TOOL_SPECS, WIND_DOWN_PROMPT
 
@@ -22,17 +23,17 @@ logger = logging.getLogger(__name__)
 def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
     """Execute one tool; failures are returned as data, never raised."""
     try:
-        if name == "recall_ontology":
+        arguments = normalize_tool_arguments(name, arguments)
+        if name == "find_ontology_entities":
             data = service.recall(**arguments)
-        elif name == "expand":
+        elif name == "get_ontology_entity":
             data = service.expand(arguments["concept"], arguments.get("kind"))
-        elif name == "query_ontology":
-            query, include_refs = _normalize_query_arguments(arguments)
+        elif name == "query_abox":
             data = service.query(
-                query,
+                arguments["query"],
                 arguments.get("cursor"),
                 arguments.get("digest", True),
-                include_refs,
+                arguments.get("include_refs", False),
             )
         elif name == "invoke_action":
             data = service.invoke_action(
@@ -44,33 +45,42 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
                 arguments.get("approval_id"),
                 dry_run=arguments.get("dry_run", False),
             )
-        elif name == "ontology_domains":
-            data = service.domains()
-        elif name == "relate":
+        elif name == "find_entity_paths":
             data = service.relate(
                 arguments["concept_a"],
                 arguments["concept_b"],
                 arguments.get("kind_a"),
                 arguments.get("kind_b"),
             )
-        elif name == "property_lookup":
-            data = service.property_lookup(arguments["property"])
-        elif name == "list_concepts":
-            data = service.list_concepts(arguments.get("domain"), arguments.get("kind"))
-        elif name == "column_stats":
-            data = service.column_stats(
-                arguments["concept"], arguments.get("property")
-            )
-        elif name == "property_values":
-            data = service.property_values(
-                arguments["concept"],
-                arguments.get("property"),
-                arguments.get("limit", 50),
-            )
-        elif name == "sample":
-            data = service.sample(arguments["concept"], arguments.get("limit", 5))
-        elif name == "plan_query":
-            data = service.plan_query(arguments["intent"], arguments.get("hints"))
+        elif name == "find_properties":
+            data = service.find_properties(arguments["property"])
+        elif name == "list_ontology_entities":
+            data = service.list_ontology_entities(arguments.get("domain"), arguments.get("kind"))
+            if arguments.get("include_domains"):
+                data = {**data, **service.domains()}
+        elif name == "inspect_abox":
+            mode = arguments["mode"]
+            if mode == "sample":
+                data = service.sample(arguments["concept"], arguments.get("limit", 5))
+            elif mode == "stats":
+                data = service.profile_property_stats(arguments["concept"], arguments.get("property"))
+            elif mode == "values":
+                data = service.profile_property_values(
+                    arguments["concept"],
+                    arguments.get("property"),
+                    arguments.get("limit", 50),
+                )
+            else:
+                return {
+                    "ok": False,
+                    "error": {
+                        "code": "validation_error",
+                        "message": "inspect_abox mode must be one of sample, stats, values",
+                        "hint": repair_hint(name, "validation_error", "mode must be one of sample, stats, values"),
+                    },
+                }
+        elif name == "plan_abox_query":
+            data = service.plan_abox_query(arguments["intent"], arguments.get("hints"))
         elif name == "evaluate_rule":
             with service.admit_tool("evaluate_rule"):
                 data = service.evaluate_rule(
@@ -134,44 +144,6 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         }
 
 
-def _normalize_query_arguments(arguments: dict) -> tuple[dict, bool]:
-    """Accept common agent placement mistakes without changing the DSL contract.
-
-    The public query_ontology tool expects include_refs as a top-level tool
-    argument. LLMs frequently place it inside the Query DSL object instead. Lift
-    it out before Pydantic validates Query(extra="forbid").
-    """
-    query = arguments["query"]
-    include_refs = arguments.get("include_refs", False)
-    if isinstance(query, str):
-        try:
-            query = json.loads(query)
-        except json.JSONDecodeError as exc:
-            raise OdaError(
-                "validation_error",
-                f"query must be a JSON object, got invalid JSON string: {exc.msg}",
-            ) from exc
-    if isinstance(query, dict) and "query" in query:
-        wrapper = dict(query)
-        query = wrapper.pop("query")
-        if isinstance(query, str):
-            try:
-                query = json.loads(query)
-            except json.JSONDecodeError as exc:
-                raise OdaError(
-                    "validation_error",
-                    f"query.query must be a JSON object, got invalid JSON string: {exc.msg}",
-                ) from exc
-        if "include_refs" in wrapper and "include_refs" not in arguments:
-            include_refs = wrapper["include_refs"]
-    if isinstance(query, dict) and "include_refs" in query:
-        query = dict(query)
-        misplaced = query.pop("include_refs")
-        if "include_refs" not in arguments:
-            include_refs = misplaced
-    return query, bool(include_refs)
-
-
 def _validation_hint(name: str, details: list[str]) -> Optional[str]:
     return repair_hint(name, "validation_error", "; ".join(details))
 
@@ -202,7 +174,7 @@ def _run_traced_tool(
             if outcome.get("ok")
             else None
         )
-        if name == "plan_query" and workflow:
+        if name == "plan_abox_query" and workflow:
             enriched = dict(outcome)
             enriched["data"] = {
                 **outcome["data"],

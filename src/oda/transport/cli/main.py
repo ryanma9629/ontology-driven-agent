@@ -309,14 +309,14 @@ def _run_mcp_smoke_test(args: argparse.Namespace) -> int:
     try:
         result = service.recall("music customer invoice", top_k=3)
     except Exception as exc:
-        print(f"✗ recall_ontology smoke: {exc}", file=sys.stderr)
+        print(f"✗ find_ontology_entities smoke: {exc}", file=sys.stderr)
         return 1
 
     names = [str(card.get("name")) for card in result.get("cards", []) if card.get("name")]
     if not names:
-        print("✗ recall_ontology smoke: no concept cards returned", file=sys.stderr)
+        print("✗ find_ontology_entities smoke: no concept cards returned", file=sys.stderr)
         return 1
-    print(f"✓ recall_ontology smoke: ok ({', '.join(names)})")
+    print(f"✓ find_ontology_entities smoke: ok ({', '.join(names)})")
     print()
     print("Copy the MCP client config above into Claude Desktop, Cursor, pi, or another MCP-capable client.")
     return 0
@@ -616,7 +616,10 @@ def _run_demo(args: argparse.Namespace) -> int:
         trace=trace,
         max_turns=max_turns,
     )
-    print(f"\u2713 demo agent ready (model={chat_model}); tools: recall/expand/query/action/domains\n")
+    print(
+        f"\u2713 demo agent ready (model={chat_model}); tools: "
+        "find/list/get/path/profile/plan/query/rule/action\n"
+    )
 
     if args.question:
         answer = agent.run(args.question)

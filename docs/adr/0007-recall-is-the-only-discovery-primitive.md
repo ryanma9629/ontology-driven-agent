@@ -1,6 +1,6 @@
 # Recall is the only discovery primitive (no automatic T-Box injection)
 
-The agent receives only the tool contracts at session start, not a dump of the T-Box. Concept discovery happens through `recall_ontology` on demand. This supersedes the "session-start overview injection" half of the earlier interaction decision: semantic recall already solves cold start (the agent does not need a preloaded map to know which concepts exist), while a preloaded overview costs tokens every session and injects noise even when the ontology is unused.
+The agent receives only the tool contracts at session start, not a dump of the T-Box. Concept discovery happens through `find_ontology_entities` on demand. This supersedes the "session-start overview injection" half of the earlier interaction decision: semantic recall already solves cold start (the agent does not need a preloaded map to know which concepts exist), while a preloaded overview costs tokens every session and injects noise even when the ontology is unused.
 
 ## Consequences
 

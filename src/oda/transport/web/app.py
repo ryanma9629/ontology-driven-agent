@@ -1,10 +1,9 @@
 """Web UI for the demo agent (``oda demo --web``): chat pane + trace pane.
 
-The app is built around factories so the T-Box / A-Box / chat / embedding
-settings are all editable from the page: nothing is constructed at startup
-(lazy build), and applying a config rebuilds the service + chat client and
-drops all sessions. ``uv run oda demo --web`` therefore always starts, with the
-settings resolvable in the browser.
+The app is built around factories so the configured T-Box / A-Box binding
+remains fixed for a demo run while chat and embedding settings are editable
+from the page. Nothing is constructed at startup (lazy build), and applying
+model configuration rebuilds the service + chat client and drops all sessions.
 
 A browser tab drives its own in-memory ``Conversation`` (one per
 ``session_id``); its trace events stream over SSE. Sessions are ephemeral
@@ -22,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import sqlalchemy as sa
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -33,6 +33,44 @@ from ...runtime.config import AgentConfig
 
 ServiceFactory = Callable[[str, str, dict], OdaService]
 ChatFactory = Callable[[dict], ChatClient]
+
+
+def load_demo_question_regions(tbox_path: str | Path) -> list[dict[str, Any]]:
+    """Load optional grouped demo questions beside a T-Box file.
+
+    This is deliberately a presentation-only convenience. A missing or
+    malformed file simply means the demo has no preset questions.
+    """
+    source = Path(tbox_path).parent / "demo_questions.yaml"
+    try:
+        raw = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    regions = raw.get("regions") if isinstance(raw, dict) else None
+    if not isinstance(regions, dict):
+        return []
+
+    result: list[dict[str, Any]] = []
+    for name, region in regions.items():
+        if not isinstance(name, str) or not isinstance(region, dict):
+            continue
+        questions = region.get("questions")
+        if not isinstance(questions, list):
+            continue
+        items = []
+        for index, item in enumerate(questions, 1):
+            if isinstance(item, str):
+                question_id, question = f"q{index}", item
+            elif isinstance(item, dict):
+                question_id = item.get("id") or f"q{index}"
+                question = item.get("question")
+            else:
+                continue
+            if isinstance(question, str) and question.strip():
+                items.append({"id": str(question_id), "question": question.strip()})
+        if items:
+            result.append({"name": name, "questions": items})
+    return result
 
 
 class _Session:
@@ -338,6 +376,12 @@ def create_web_app(
     @app.get("/config")
     def get_config() -> JSONResponse:
         return JSONResponse({"config": state["config"], "defaults": defaults})
+
+    @app.get("/demo-questions")
+    def demo_questions() -> JSONResponse:
+        return JSONResponse(
+            {"regions": load_demo_question_regions(state["config"]["tbox"])}
+        )
 
     @app.get("/ontology")
     def ontology() -> JSONResponse:

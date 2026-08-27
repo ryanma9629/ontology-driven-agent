@@ -61,7 +61,7 @@ class DigestConfig(BaseModel):
 
 class ServiceConfig(BaseModel):
     sample_limit: int = 5
-    property_values_limit: int = 50
+    profile_property_values_limit: int = 50
     feedback_min_downvotes: int = 1
     question_min_failures: int = 2
     error_min_failures: int = 1

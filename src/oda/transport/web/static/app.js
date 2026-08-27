@@ -11,6 +11,9 @@ const traceEl = $("#trace");
 const copyBtn = $("#copy-trace");
 const questionEl = $("#question");
 const sendEl = $("#send");
+const demoQuestionPickerEl = $("#demo-question-picker");
+const demoQuestionRegionEl = $("#demo-question-region");
+const demoQuestionEl = $("#demo-question");
 const statusEl = $("#status");
 const sidePaneEl = $("#side-pane");
 const ontologyModalEl = $("#ontology-modal");
@@ -20,6 +23,7 @@ const ontologyTBoxEl = $("#ontology-tbox");
 const ontologyABoxEl = $("#ontology-abox");
 const ontologyRulesEl = $("#ontology-rules");
 let ontologyData = null;
+let demoQuestionRegions = [];
 
 function newSessionId() {
   return (crypto.randomUUID && crypto.randomUUID()) ||
@@ -28,14 +32,13 @@ function newSessionId() {
 
 /* ---------- trace icons/colors by event kind ---------- */
 const KIND_STYLE = {
-  recall_ontology:  { icon: "🎯", color: "var(--accent)" },
-  expand:           { icon: "📖", color: "var(--primary)" },
-  relate:           { icon: "🔗", color: "var(--primary)" },
-  property_values:  { icon: "📋", color: "var(--primary)" },
-  sample:           { icon: "🔍", color: "var(--primary)" },
-  plan_query:       { icon: "🧭", color: "var(--primary)" },
-  query:            { icon: "💾", color: "var(--secondary)" },
-  action:           { icon: "⚡", color: "var(--accent)" },
+  find_ontology_entities:  { icon: "🎯", color: "var(--accent)" },
+  get_ontology_entity: { icon: "📖", color: "var(--primary)" },
+  find_entity_paths: { icon: "🔗", color: "var(--primary)" },
+  inspect_abox: { icon: "🔍", color: "var(--primary)" },
+  plan_abox_query:       { icon: "🧭", color: "var(--primary)" },
+  query_abox:       { icon: "💾", color: "var(--secondary)" },
+  invoke_action:    { icon: "⚡", color: "var(--accent)" },
   llm_tool_calls:   { color: "var(--primary)" },
   chat_request:     { icon: "→", color: "var(--muted)" },
   tool_started:     { icon: "▶", color: "var(--primary)" },
@@ -68,21 +71,22 @@ function toolFailureStatus(payload) {
 
 function summarize(kind, payload) {
   switch (kind) {
-    case "recall_ontology":
+    case "find_ontology_entities":
       return `${(payload.cards || []).length} cards`;
-    case "query":
+    case "query_abox":
       return `${payload.rows} rows${payload.truncated ? " (truncated)" : ""}`;
-    case "relate":
+    case "find_entity_paths":
       return `${payload.paths} paths`;
-    case "property_values":
-      return `${payload.values_count ?? payload.value_count ?? 0} values`;
-    case "sample":
-      return `${payload.rows} rows`;
-    case "expand":
+    case "inspect_abox":
+      if (payload.mode === "sample") return `${payload.rows} rows`;
+      if (payload.mode === "values") return `${payload.values_count ?? payload.value_count ?? 0} values`;
+      if (payload.mode === "stats") return "stats";
+      return payload.mode || "";
+    case "get_ontology_entity":
       return payload.concept || "";
-    case "plan_query":
+    case "plan_abox_query":
       return `${payload.candidates} candidates`;
-    case "action":
+    case "invoke_action":
       return `${payload.concept}.${payload.action}`;
     case "llm_tool_calls":
       return (payload.calls || []).map((c) => c.name).join(", ");
@@ -235,9 +239,9 @@ function renderOverview(data) {
     card("properties", t.properties),
     card("links", t.links),
     card("actions", t.actions),
-    card("Rules", t.rules),
-    card("evaluable Rules", t.evaluable_rules),
-    card("semantic-only Rules", t.semantic_only_rules),
+    card("Rules [experimental]", t.rules),
+    card("evaluable Rules [experimental]", t.evaluable_rules),
+    card("semantic-only Rules [experimental]", t.semantic_only_rules),
     card("A-Box tables", a.tables),
     card("columns", a.columns),
     card("pgvector", ready),
@@ -460,7 +464,7 @@ function renderRulesBrowser(data) {
     item.append(summary, renderRuleDetail(rule));
     list.appendChild(item);
   });
-  if (!list.childNodes.length) list.appendChild(elem("div", "ontology-meta", "No Rules declared."));
+  if (!list.childNodes.length) list.appendChild(elem("div", "ontology-meta", "No Rules [experimental] declared."));
   ontologyRulesEl.appendChild(list);
 }
 
@@ -490,7 +494,7 @@ async function loadOntology(force = false) {
     if (!res.ok || body.ok === false) throw new Error(body.error || `request failed: ${res.status}`);
     ontologyData = body;
     renderOntology(body);
-    ontologyStatusEl.textContent = "read-only T-Box Rules and A-Box structure";
+    ontologyStatusEl.textContent = "read-only T-Box Rules [experimental] and A-Box structure";
   } catch (err) {
     ontologyStatusEl.classList.add("error");
     ontologyStatusEl.textContent = err.message || "failed to load ontology";
@@ -598,6 +602,8 @@ function setBusy(on) {
   busy = on;
   questionEl.disabled = on;
   sendEl.disabled = on;
+  demoQuestionRegionEl.disabled = on;
+  demoQuestionEl.disabled = on;
   updateCopyState();
   statusEl.innerHTML = on
     ? `<span class="spinner"></span>thinking…`
@@ -626,24 +632,78 @@ function connect() {
 }
 
 /* ---------- ask ---------- */
-$("#ask-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const question = questionEl.value.trim();
+async function submitQuestion(question) {
   if (!question || busy) return;
   renderUser(question);
   updateCopyState();
-  questionEl.value = "";
   setBusy(true);
-  const res = await fetch("/ask", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, question }),
-  });
-  if (!res.ok) {
+  try {
+    const res = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, question }),
+    });
+    if (res.ok) return;
     setBusy(false);
     statusEl.innerHTML = `<span style="color:var(--danger)">request failed: ${res.status}</span>`;
+  } catch {
+    setBusy(false);
+    statusEl.innerHTML = `<span style="color:var(--danger)">request failed</span>`;
   }
+}
+
+$("#ask-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const question = questionEl.value.trim() || selectedDemoQuestion();
+  if (!question) return;
+  questionEl.value = "";
+  void submitQuestion(question);
 });
+
+function renderDemoQuestionOptions() {
+  const selectedRegion = demoQuestionRegions.find(
+    (region) => region.name === demoQuestionRegionEl.value,
+  ) || demoQuestionRegions[0];
+  demoQuestionRegionEl.replaceChildren();
+  demoQuestionEl.replaceChildren();
+  if (!selectedRegion) return;
+  demoQuestionRegions.forEach((region) => {
+    const option = document.createElement("option");
+    option.value = region.name;
+    option.textContent = `${region.name} (${region.questions.length})`;
+    option.selected = region.name === selectedRegion.name;
+    demoQuestionRegionEl.appendChild(option);
+  });
+  selectedRegion.questions.forEach((item, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = item.question;
+    demoQuestionEl.appendChild(option);
+  });
+}
+
+function selectedDemoQuestion() {
+  const region = demoQuestionRegions.find(
+    (item) => item.name === demoQuestionRegionEl.value,
+  );
+  const index = Number(demoQuestionEl.value);
+  return region?.questions?.[index]?.question || "";
+}
+
+async function loadDemoQuestions() {
+  try {
+    const res = await fetch("/demo-questions");
+    const body = await res.json();
+    demoQuestionRegions = Array.isArray(body.regions) ? body.regions : [];
+  } catch {
+    demoQuestionRegions = [];
+  }
+  demoQuestionRegionEl.replaceChildren();
+  demoQuestionPickerEl.classList.toggle("hidden", demoQuestionRegions.length === 0);
+  if (demoQuestionRegions.length) renderDemoQuestionOptions();
+}
+
+demoQuestionRegionEl.addEventListener("change", renderDemoQuestionOptions);
 
 /* ---------- controls ---------- */
 $("#toggle-trace").addEventListener("click", () => {
@@ -714,14 +774,13 @@ copyBtn.addEventListener("click", async () => {
 
 connect();
 questionEl.focus();
+void loadDemoQuestions();
 
 /* ---------- settings modal ---------- */
 const modal = $("#settings-modal");
 const cfgError = $("#cfg-error");
 
 function fillConfig(cfg) {
-  $("#cfg-tbox").value = cfg.tbox || "";
-  $("#cfg-abox").value = cfg.abox || "";
   $("#cfg-chat-model").value = cfg.chat?.model || "";
   $("#cfg-chat-base").value = cfg.chat?.base_url || "";
   $("#cfg-chat-key").value = cfg.chat?.api_key || "";
@@ -738,8 +797,6 @@ async function loadConfig() {
 
 function collectedConfig() {
   return {
-    tbox: $("#cfg-tbox").value.trim(),
-    abox: $("#cfg-abox").value.trim(),
     chat: {
       model: $("#cfg-chat-model").value.trim(),
       base_url: $("#cfg-chat-base").value.trim(),
@@ -789,6 +846,7 @@ $("#cfg-apply").addEventListener("click", async () => {
   } else {
     ontologyStatusEl.textContent = "Config changed. Open ontology to reload schema.";
   }
+  await loadDemoQuestions();
   setBusy(false);
   statusEl.textContent = "config applied";
   connect();

@@ -64,14 +64,14 @@ class QueryWorkflowExecutor:
                 from_path = binding["from_path"]
                 source = completed.get(source_step, {}).get("items") or []
                 mode = binding.get("mode", "scalar")
-                if mode not in {"scalar", "in"}:
+                if mode not in {"scalar", "in", "not_in"}:
                     return {
                         "ok": False,
                         "error": {
                             "code": "validation_error",
                             "message": (
                                 f"workflow step {step['id']!r}: binding mode must be "
-                                "'scalar' or 'in'"
+                                "'scalar', 'in', or 'not_in'"
                             ),
                         },
                     }
@@ -83,6 +83,8 @@ class QueryWorkflowExecutor:
                     if mode == "in":
                         skip_reason = message
                         break
+                    if mode == "not_in":
+                        continue
                     return {
                         "ok": False,
                         "error": {
@@ -114,22 +116,23 @@ class QueryWorkflowExecutor:
                             },
                         },
                     }
-                if mode == "in":
+                if mode in {"in", "not_in"}:
                     values = [
                         row[from_path]
                         for row in source
                         if from_path in row and row[from_path] is not None
                     ]
-                    if not values:
+                    if not values and mode == "in":
                         skip_reason = (
                             f"workflow step {step['id']!r}: source step "
                             f"{source_step} had no non-null values for "
                             f"{from_path!r}"
                         )
                         break
-                    dsl.setdefault("where", {})[binding["to_filter"]] = {
-                        "$in": values
-                    }
+                    if values:
+                        dsl.setdefault("where", {})[binding["to_filter"]] = {
+                            "$in" if mode == "in" else "$not_in": values
+                        }
                 else:
                     dsl.setdefault("where", {})[binding["to_filter"]] = source[0][
                         from_path

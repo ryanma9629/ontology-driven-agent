@@ -6,11 +6,12 @@ server, storage system, or dashboard runtime.
 
 ## Label policy
 
-Metrics may use only bounded labels: `tool`, `ok`, Rule evaluation `status` and
-`step_type`, HTTP `method`, normalized HTTP `route`, numeric HTTP `status`,
-`code`, readiness `check`, query `budget`, truncation `reason`, and admission
-`reason`. Do not add tenant IDs, API keys,
-request IDs, DSL, SQL, concepts, Rule names, object keys, or result values as metric labels.
+Metrics may use only bounded labels: `tool`, `ok`, experimental Rule
+evaluation `status` and `step_type`, HTTP `method`, normalized HTTP `route`,
+numeric HTTP `status`, `code`, readiness `check`, query `budget`, truncation
+`reason`, and admission `reason`. Do not add tenant IDs, API keys, request
+IDs, DSL, SQL, concepts, Rule names, object keys, or result values as metric
+labels.
 Use the request ID in structured logs and traces to investigate an individual
 request instead. The in-process registry rejects the known sensitive label
 names `tenant`, `tenant_id`, `api_key`, `request_id`, `query`, `dsl`, `sql`,
@@ -37,20 +38,20 @@ not an exported metric label.
 | `oda_readiness_checks_total` | counter | `check`, `ok` | T-Box, database, and pgvector results produced by `/ready`. |
 | `oda_readiness_check_latency_seconds` | summary count/sum | `check` | Individual readiness-check duration. |
 | `oda_rate_limited_total` | counter | `tool`, `reason` | Per-tenant in-process admission rejections. |
-| `oda_query_rows_total` | counter | `tool` | Top-level A-Box rows returned by `query_ontology`. |
+| `oda_query_rows_total` | counter | `tool` | Top-level A-Box rows returned by `query_abox`. |
 | `oda_query_budget_rejections_total` | counter | `budget` | Static query rejection before DB execution: `max_offset`, `max_depth`, `max_projection_columns`, or `max_traverse_links`. |
 | `oda_query_truncations_total` | counter | `reason` | Runtime trimming class such as `row_limit`, `response_bytes`, or `deferred_traverse_rows`. |
 | `oda_recall_cards_total` | counter | `tool` | Recall cards returned to an agent. |
 | `oda_recall_exact_total` | counter | `tool` | Exact recall matches returned to an agent. |
-| `oda_rule_evaluations_total` | counter | `status` | Completed executable Rule evaluations: `success`, `error`, or `incomplete`. |
-| `oda_rule_evaluation_duration_seconds` | summary count/sum | `status` | End-to-end deterministic Rule evaluation duration. |
-| `oda_rule_evaluation_steps_total` | counter | `step_type` | Rule plan steps entered, with bounded types `query`, `rule`, or `set`. |
-| `oda_rule_matches_total` | counter | none | Positive matches returned by successful Rule evaluations. |
-| `oda_rule_evaluation_incomplete_total` | counter | `reason` | Safe evaluation aborts, normalized by bound reason such as `timeout`, `intermediate_rows`, or `dependency_depth`. |
+| `oda_rule_evaluations_total` | counter | `status` | Completed executable Rule evaluations [experimental]: `success`, `error`, or `incomplete`. |
+| `oda_rule_evaluation_duration_seconds` | summary count/sum | `status` | End-to-end deterministic Rule evaluation duration [experimental]. |
+| `oda_rule_evaluation_steps_total` | counter | `step_type` | Rule plan steps entered [experimental], with bounded types `query`, `rule`, or `set`. |
+| `oda_rule_matches_total` | counter | none | Positive matches returned by successful Rule evaluations [experimental]. |
+| `oda_rule_evaluation_incomplete_total` | counter | `reason` | Safe Rule evaluation aborts [experimental], normalized by bound reason such as `timeout`, `intermediate_rows`, or `dependency_depth`. |
 
-Rule names and individual subject keys belong in structured traces/logs, never
-in Prometheus labels. Use the evaluation fingerprint and request ID to correlate
-a Rule execution with its trace.
+Rule names [experimental] and individual subject keys belong in structured
+traces/logs, never in Prometheus labels. Use the evaluation fingerprint and
+request ID to correlate a Rule execution [experimental] with its trace.
 
 The response field may retain a detailed value such as
 `deferred_traverse_rows:lines`, but the metric normalizes it to
