@@ -33,8 +33,22 @@ A scalar attribute of an object type, e.g. an order's amount.
 _Avoid_: attribute, field, column
 
 **Link**:
-A named relationship between two object types, e.g. an order and its customer.
+A named semantic relationship between two object types, e.g. an order and its
+customer. A Link owns one canonical binding and has a navigation role from its
+declaring Object Type; it may also declare a named inverse navigation role from
+the target. The two roles describe one relationship, not duplicate mappings.
 _Avoid_: relation, edge, association
+
+**Semantic Model**:
+A queryable relational projection of one Object Type, exposing its business
+Properties, identity, and Link keys without exposing physical storage names.
+_Avoid_: view, table
+
+**Modeled SQL**:
+The constrained, read-only SQL surface over Semantic Models. It is ordinary SQL
+over business model and Property names derived from the T-Box, rather than a
+custom query language or physical database SQL.
+_Avoid_: query DSL, generated SQL
 
 **Key**:
 The ordered local Properties that identify a single A-Box instance of an Object Type. In T-Box v2, every key part is a declared Property, so semantic identity is distinct from its physical PostgreSQL mapping; a key may be composite or natural.
