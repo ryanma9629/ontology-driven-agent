@@ -43,3 +43,22 @@ def test_generated_contract_excludes_rule_evaluation() -> None:
     contract = json.loads(Path("docs/generated/tool-contracts.json").read_text(encoding="utf-8"))
     assert "## `evaluate_rule`" not in tools
     assert all(tool["name"] != "evaluate_rule" for tool in contract["tools"])
+
+
+def test_external_agent_skills_are_documented_and_rules_remain_semantic() -> None:
+    readme = Path("README.md").read_text(encoding="utf-8")
+    configuration = Path("docs/CONFIGURATION.md").read_text(encoding="utf-8")
+    tools = Path("docs/TOOLS.md").read_text(encoding="utf-8")
+
+    for path in (
+        Path("skills/oda-ontology-discovery/SKILL.md"),
+        Path("skills/oda-abox-analysis/SKILL.md"),
+        Path("skills/oda-conversation-context/SKILL.md"),
+    ):
+        assert path.exists()
+    assert "## Agent skills" in readme
+    assert "skills/oda-ontology-discovery" in readme
+    assert "skills/oda-abox-analysis" in readme
+    assert "skills/oda-conversation-context" in readme
+    assert "client-side" in configuration
+    assert "evaluation metadata" not in tools

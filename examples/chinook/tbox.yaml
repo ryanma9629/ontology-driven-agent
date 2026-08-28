@@ -1,7 +1,6 @@
 # A T-Box for the Chinook sample database (README: Test environment).
-# Covers every table (11, incl. the playlist_track join), every column
-# (all 43 scalars), all foreign keys, expression properties, aliases,
-# and a mix of read/write/idempotent/http actions.
+# Models ten Chinook business object types. The playlist_track association is
+# represented as a bidirectional Playlist/Track M:N link, not an object type.
 version: 3
 
 domains:
@@ -110,6 +109,12 @@ object_types:
         inverse: tracks
         description: "The format this track is stored as."
         source: { via: media_type_id }
+      playlists:
+        target: Playlist
+        cardinality: "M:N"
+        inverse: tracks
+        description: "Playlists that include this track."
+        source: { join_table: chinook.playlist_track, left: track_id, right: playlist_id }
       invoice_lines:
         target: InvoiceLine
         cardinality: "1:N"
@@ -216,6 +221,7 @@ object_types:
       tracks:
         target: Track
         cardinality: "M:N"
+        inverse: playlists
         description: "Tracks in this playlist."
         source: { join_table: chinook.playlist_track, left: playlist_id, right: track_id }
     actions:
@@ -243,14 +249,6 @@ object_types:
         sql:
           write: true
           statement: "INSERT INTO chinook.playlist_track (playlist_id, track_id) VALUES (:id, :track_id) ON CONFLICT DO NOTHING"
-      notify:
-        description: "Notify an external service about this playlist."
-        idempotent: false
-        effect: http
-        http:
-          method: POST
-          url: "https://example.com/notify"
-
   # ------------------------------------------------------------------ sales
   Customer:
     description: "A person or company that buys music."
@@ -378,26 +376,6 @@ object_types:
         inverse: invoice
         description: "Line items on this invoice."
         source: { via: invoice_id }
-    actions:
-      apply_percent_discount:
-        description: "Reduce the invoice total by a percentage (non-idempotent)."
-        idempotent: false
-        inputs:
-          percent:
-            type: decimal
-            required: true
-            description: "Percentage to deduct, e.g. 10 for ten percent."
-        effect: sql
-        sql:
-          write: true
-          statement: "UPDATE chinook.invoice SET total = total * (1 - :percent / 100) WHERE invoice_id = :id"
-      top_countries_by_spend:
-        description: "Rank the top 5 countries by total invoice spend (read-only analytics)."
-        effect: sql
-        sql:
-          write: false
-          statement: "SELECT c.country, SUM(i.total) AS spend FROM chinook.invoice i JOIN chinook.customer c ON i.customer_id = c.customer_id GROUP BY c.country ORDER BY spend DESC LIMIT 5"
-
   InvoiceLine:
     description: "One purchased item on an invoice."
     domain: sales

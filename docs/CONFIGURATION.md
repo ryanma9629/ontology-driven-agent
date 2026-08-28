@@ -88,6 +88,13 @@ Other `agent.*` fields, such as `max_parallel_tools` and
 They are not service admission controls and are not required for MCP/REST
 deployments.
 
+## Optional external Agent Skills
+
+The repository's [`skills/`](../skills/) directories are client-side guidance
+for using the Oda MCP/REST contract. Load the relevant `SKILL.md` files through
+the external Agent's Skill mechanism; Oda does not read, configure, or serve
+them. They require no Oda environment variables and no `chat.*` settings.
+
 ## Engine and connection pool
 
 ```yaml
@@ -171,7 +178,8 @@ Single-tenant local development can use `--api-key dev` on `oda serve` instead.
 
 `oda demo`, `oda mcp`, and service construction load `.env` where applicable.
 For MCP/REST service use, configure T-Box, A-Box, embedding, and service
-limits; do not configure `chat.*` unless you also use `oda demo`.
+limits; do not configure `chat.*` unless you also use `oda demo`. Optional
+external Agent Skills are configured by the Agent client, not in `.env`.
 Use `.env.example` as a template:
 
 ```bash

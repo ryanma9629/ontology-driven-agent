@@ -2,9 +2,10 @@
 
 Oda is an ontology service layer for agents. It lets an agent discover the
 business concepts in a T-Box, retrieve grounded A-Box evidence from PostgreSQL,
-plan analytical queries, invoke permissioned actions, and evaluate deterministic Rules
-[experimental] through a stable tool contract. Rules are limited to the current
-Query DSL and bounded orchestration; Oda is not a general-purpose rule engine.
+plan analytical queries, and invoke permissioned actions through a stable tool
+contract. Semantic Rules [experimental] are retrievable business definitions
+that guide normal A-Box planning; Oda does not execute Rules as a separate rule
+engine.
 
 The main product form is an MCP / REST backend. The Web and CLI demo agent are
 reference front-ends for testing the service locally.
@@ -83,7 +84,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks T-Box/A-Box/pgvector
-readiness, lists the 10 tools, and runs one `find_ontology_entities` call.
+readiness, lists the 9 tools, and runs one `find_ontology_entities` call.
 
 ## Run the service
 
@@ -117,7 +118,7 @@ uv run oda mcp \
 
 ## What agents get
 
-Oda exposes 10 ontology tools:
+Oda exposes 9 ontology tools:
 
 | Area | Tools |
 |---|---|
@@ -128,12 +129,24 @@ Oda exposes 10 ontology tools:
 
 The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).
 
+## Agent skills
+
+The MCP contract describes the available calls; the optional, client-side
+Skills describe how an external Agent should sequence them. Load the relevant
+`SKILL.md` directories through a compatible Agent Skills mechanism. They do
+not change Oda service configuration and do not require a demo chat model.
+
+- [skills/oda-ontology-discovery](skills/oda-ontology-discovery/SKILL.md) — discover and validate business concepts before querying data.
+- [skills/oda-abox-analysis](skills/oda-abox-analysis/SKILL.md) — plan evidence-backed A-Box analysis and recover from query failures.
+- [skills/oda-conversation-context](skills/oda-conversation-context/SKILL.md) — preserve cohort and filter bindings across follow-up questions.
+
 ## Documentation
 
 - [docs/TOOLS.md](docs/TOOLS.md) — agent-facing tool contract.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — config file, environment variables, embeddings, chat, tenants, and runtime limits.
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — REST/MCP serving, readiness, metrics, snapshots, drift checks, approvals, T-Box linting, and recall evaluation.
 - [docs/AUTHORING_TBOX.md](docs/AUTHORING_TBOX.md) — how to design a T-Box as a business ontology rather than a database mirror, including semantic Rules [experimental].
+- [skills/](skills/) — optional client-side guidance for using the MCP tools as an ontology-driven Agent.
 - [examples/chinook/README.md](examples/chinook/README.md) — reproducible demo setup.
 
 ## Development

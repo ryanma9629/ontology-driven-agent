@@ -1,9 +1,9 @@
 """Web UI for the demo agent (``oda demo --web``): chat pane + trace pane.
 
-The app is built around factories so the configured T-Box / A-Box binding
-remains fixed for a demo run while chat and embedding settings are editable
-from the page. Nothing is constructed at startup (lazy build), and applying
-model configuration rebuilds the service + chat client and drops all sessions.
+The app is built around factories so a declared scenario can switch the T-Box
+/ A-Box binding while chat and embedding settings remain editable from the
+page. Nothing is constructed at startup (lazy build), and applying either
+configuration rebuilds the service + chat client and drops all sessions.
 
 A browser tab drives its own in-memory ``Conversation`` (one per
 ``session_id``); its trace events stream over SSE. Sessions are ephemeral
@@ -30,6 +30,7 @@ from ...agent import ChatClient, Conversation
 from ...abox.schema_profile import profile_database_schema
 from ...application.service import OdaService
 from ...runtime.config import AgentConfig
+from .scenarios import DemoScenario, discover_demo_scenarios
 
 ServiceFactory = Callable[[str, str, dict], OdaService]
 ChatFactory = Callable[[dict], ChatClient]
@@ -39,19 +40,33 @@ def load_demo_question_regions(tbox_path: str | Path) -> list[dict[str, Any]]:
     """Load optional grouped demo questions beside a T-Box file.
 
     This is deliberately a presentation-only convenience. A missing or
-    malformed file simply means the demo has no preset questions.
+    malformed file simply means the demo has no preset questions. Both the
+    ``regions`` format and the evaluation-oriented ``sessions`` format are
+    rendered as picker regions.
     """
     source = Path(tbox_path).parent / "demo_questions.yaml"
     try:
         raw = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return []
-    regions = raw.get("regions") if isinstance(raw, dict) else None
-    if not isinstance(regions, dict):
+    if not isinstance(raw, dict):
         return []
 
     result: list[dict[str, Any]] = []
-    for name, region in regions.items():
+    regions = raw.get("regions")
+    if isinstance(regions, dict):
+        candidates = regions.items()
+    else:
+        sessions = raw.get("sessions")
+        if not isinstance(sessions, list):
+            return []
+        candidates = (
+            (session.get("id"), session)
+            for session in sessions
+            if isinstance(session, dict)
+        )
+
+    for name, region in candidates:
         if not isinstance(name, str) or not isinstance(region, dict):
             continue
         questions = region.get("questions")
@@ -154,6 +169,13 @@ def create_web_app(
         state["service"] = service
         state["chat"] = chat
 
+    def _apply_config(new_cfg: dict) -> None:
+        """Build a new binding before publishing it and resetting sessions."""
+        _build(new_cfg)
+        state["config"] = new_cfg
+        with sessions_lock:
+            state["sessions"].clear()
+
     def _ensure_service_built() -> None:
         if state["service"] is None:
             state["service"] = service_factory(
@@ -172,6 +194,14 @@ def create_web_app(
             return "configured"
         except Exception:  # noqa: BLE001 - config may be an unresolved placeholder
             return "configured" if value else ""
+
+    def _scenario_payload(scenario: DemoScenario) -> dict[str, Any]:
+        cfg = state["config"]
+        return {
+            "id": scenario.id,
+            "name": scenario.name,
+            "selected": scenario.tbox == cfg["tbox"] and scenario.abox == cfg["abox"],
+        }
 
     def _tbox_payload(service: OdaService) -> dict:
         tbox = service.tbox
@@ -356,6 +386,27 @@ def create_web_app(
             {"regions": load_demo_question_regions(state["config"]["tbox"])}
         )
 
+    @app.get("/scenarios")
+    def scenarios() -> JSONResponse:
+        return JSONResponse(
+            {"scenarios": [_scenario_payload(item) for item in discover_demo_scenarios()]}
+        )
+
+    @app.post("/scenarios/{scenario_id}/select")
+    def select_scenario(scenario_id: str) -> JSONResponse:
+        scenario = next(
+            (item for item in discover_demo_scenarios() if item.id == scenario_id),
+            None,
+        )
+        if scenario is None:
+            return JSONResponse({"ok": False, "error": "unknown scenario"}, status_code=404)
+        new_cfg = _merge(state["config"], {"tbox": scenario.tbox, "abox": scenario.abox})
+        try:
+            _apply_config(new_cfg)
+        except Exception as exc:  # noqa: BLE001 — surface invalid local scenario bindings in the UI
+            return JSONResponse({"ok": False, "error": str(exc)[:500]}, status_code=400)
+        return JSONResponse({"ok": True, "scenario": _scenario_payload(scenario)})
+
     @app.get("/ontology")
     def ontology() -> JSONResponse:
         try:
@@ -378,12 +429,9 @@ def create_web_app(
     def apply_config(payload: dict) -> JSONResponse:
         new_cfg = _merge(state["config"], payload)
         try:
-            _build(new_cfg)
+            _apply_config(new_cfg)
         except Exception as exc:  # noqa: BLE001 — report to the page
             return JSONResponse({"ok": False, "error": str(exc)[:500]}, status_code=400)
-        state["config"] = new_cfg
-        with sessions_lock:
-            state["sessions"].clear()
         return JSONResponse({"ok": True, "config": new_cfg})
 
     @app.post("/ask")

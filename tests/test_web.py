@@ -41,6 +41,31 @@ def test_load_demo_question_regions_reads_tbox_sibling_yaml(tmp_path) -> None:
     ]
 
 
+def test_load_demo_question_regions_accepts_session_based_demo_questions(tmp_path) -> None:
+    """Marketing scenarios organize questions by isolated investigation sessions."""
+    from oda.transport.web.app import load_demo_question_regions
+
+    tbox = tmp_path / "tbox.yaml"
+    tbox.write_text("version: 3\ndomains: {}\nobject_types: {}\n", encoding="utf-8")
+    (tmp_path / "demo_questions.yaml").write_text(
+        "sessions:\n"
+        "  - id: payroll_investigation\n"
+        "    questions:\n"
+        "      - id: large_outflows\n"
+        "        question: Which payroll customers have large outflows?\n",
+        encoding="utf-8",
+    )
+
+    assert load_demo_question_regions(tbox) == [
+        {
+            "name": "payroll_investigation",
+            "questions": [
+                {"id": "large_outflows", "question": "Which payroll customers have large outflows?"}
+            ],
+        }
+    ]
+
+
 def _defaults() -> dict:
     return {
         "tbox": "examples/chinook/tbox.yaml",
@@ -199,6 +224,16 @@ def test_demo_question_picker_static_shell_exists() -> None:
     assert "function submitQuestion" in source
     assert "const question = questionEl.value.trim() || selectedDemoQuestion();" in source
     assert ".demo-question-picker" in styles
+
+
+def test_web_demo_exposes_a_server_backed_scenario_picker() -> None:
+    """The browser must be able to choose a declared scenario without exposing its DSN."""
+    page = Path("src/oda/transport/web/static/index.html").read_text(encoding="utf-8")
+    source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")
+
+    assert 'id="scenario-picker"' in page
+    assert 'fetch("/scenarios")' in source
+    assert 'fetch(`/scenarios/${encodeURIComponent(scenarioId)}/select`' in source
 
 
 def test_web_settings_only_expose_model_configuration() -> None:
@@ -476,6 +511,104 @@ def test_config_get_returns_defaults(engine) -> None:
     assert body["config"]["tbox"] == "examples/chinook/tbox.yaml"
     assert "chat" in body["config"]
     assert "embedding" in body["config"]
+
+
+def test_scenarios_endpoint_discovers_declared_example_configs(monkeypatch, tmp_path) -> None:
+    """Only complete scenario declarations become safe browser-visible choices."""
+    monkeypatch.chdir(tmp_path)
+    examples = tmp_path / "examples"
+    (examples / "alpha").mkdir(parents=True)
+    (examples / "alpha" / "scenario.yaml").write_text(
+        "name: Alpha demo\ntbox: tbox.yaml\nabox: postgresql://alpha\n",
+        encoding="utf-8",
+    )
+    (examples / "beta").mkdir()
+    (examples / "beta" / "scenario.yaml").write_text(
+        "name: Beta demo\ntbox: ontology.yaml\nabox: postgresql://beta\n",
+        encoding="utf-8",
+    )
+    (examples / "incomplete").mkdir()
+    (examples / "incomplete" / "scenario.yaml").write_text(
+        "name: Incomplete\ntbox: tbox.yaml\n",
+        encoding="utf-8",
+    )
+    defaults = {
+        **_defaults(),
+        "tbox": "examples/beta/ontology.yaml",
+        "abox": "postgresql://beta",
+    }
+    app = create_web_app(lambda *_: None, lambda _: None, defaults)
+
+    response = TestClient(app).get("/scenarios")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "scenarios": [
+            {"id": "alpha", "name": "Alpha demo", "selected": False},
+            {"id": "beta", "name": "Beta demo", "selected": True},
+        ]
+    }
+
+
+def test_selecting_scenario_rebuilds_the_demo_and_drops_sessions(monkeypatch, tmp_path) -> None:
+    """Selecting a declared scenario applies its server-side T-Box/A-Box binding."""
+    monkeypatch.chdir(tmp_path)
+    examples = tmp_path / "examples"
+    (examples / "alpha").mkdir(parents=True)
+    (examples / "alpha" / "scenario.yaml").write_text(
+        "name: Alpha demo\ntbox: tbox.yaml\nabox: postgresql://alpha\n",
+        encoding="utf-8",
+    )
+    built: list[tuple[str, str]] = []
+
+    def service_factory(tbox, abox, embedding_cfg):
+        built.append((tbox, abox))
+        return object()
+
+    app = create_web_app(service_factory, lambda _: object(), _defaults())
+    app.state.sessions["old-session"] = object()
+
+    response = TestClient(app).post("/scenarios/alpha/select")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "scenario": {"id": "alpha", "name": "Alpha demo", "selected": True},
+    }
+    assert built == [("examples/alpha/tbox.yaml", "postgresql://alpha")]
+    assert app.state.sessions == {}
+
+
+def test_selecting_scenario_reloads_that_scenarios_demo_questions(monkeypatch, tmp_path) -> None:
+    """The Questions picker follows the T-Box selected by the scenario picker."""
+    monkeypatch.chdir(tmp_path)
+    examples = tmp_path / "examples"
+    for name, questions in {
+        "alpha": "regions:\n  overview:\n    questions:\n      - Alpha question?\n",
+        "beta": (
+            "sessions:\n  - id: investigation\n    questions:\n"
+            "      - id: beta_question\n        question: Beta question?\n"
+        ),
+    }.items():
+        directory = examples / name
+        directory.mkdir(parents=True)
+        (directory / "scenario.yaml").write_text(
+            f"name: {name.title()} demo\ntbox: tbox.yaml\nabox: postgresql://{name}\n",
+            encoding="utf-8",
+        )
+        (directory / "demo_questions.yaml").write_text(questions, encoding="utf-8")
+
+    defaults = {**_defaults(), "tbox": "examples/alpha/tbox.yaml", "abox": "postgresql://alpha"}
+    app = create_web_app(lambda *_: object(), lambda _: object(), defaults)
+    client = TestClient(app)
+
+    assert client.get("/demo-questions").json() == {
+        "regions": [{"name": "overview", "questions": [{"id": "q1", "question": "Alpha question?"}]}]
+    }
+    assert client.post("/scenarios/beta/select").status_code == 200
+    assert client.get("/demo-questions").json() == {
+        "regions": [{"name": "investigation", "questions": [{"id": "beta_question", "question": "Beta question?"}]}]
+    }
 
 
 def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:

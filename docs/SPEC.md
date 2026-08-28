@@ -10,7 +10,7 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Backend-neutral Query DSL (`oda.abox.query`) plus the relational backend
   compiler/executor (`oda.abox.backends.relational`) with pagination — §6, §9
 - Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
-- REST + MCP transports with 10 agent-facing tools and the §8 envelope — §7, §8
+- REST + MCP transports with 9 agent-facing tools and the §8 envelope — §7, §8
 - T-Box/A-Box retrieval: `find_entity_paths` (path search), `find_properties` (field ownership),
   `list_ontology_entities` (domain and ontology browsing), `inspect_abox` (samples, value domains, and data-shape statistics),
   `plan_abox_query` (grounded query authoring),
@@ -111,7 +111,7 @@ ontology-driven-agent does not host its own agent. It is an agent-agnostic servi
 | Mapping / query rewrite | SQLAlchemy Core (programmatic SQL; owns no schema) |
 | Schema validation | Pydantic (T-Box, DSL, tool arguments) |
 | T-Box embeddings | pgvector, in the same PostgreSQL instance |
-| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 10 tool contracts |
+| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 9 tool contracts |
 | Embedding model | Pluggable OpenAI-compatible or deterministic hash embedder; vector dimension is probed automatically and stored in pgvector |
 
 **Deployment**: SaaS multi-tenant (`tenant_id → (oda.yaml path, PostgreSQL connection, API key)`) **and** a self-hostable image for customers who will not expose their production database to an external service. Self-hosted installs connect over local stdio or in-network HTTP.
@@ -313,7 +313,7 @@ filters groups after).
 
 ## 7. Tool contract
 
-Ten tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+Nine tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 `get_ontology_entity` also returns `incoming_links` (reverse edges) and `row_count`.
 
 | Tool | Purpose | Returns |

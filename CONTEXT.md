@@ -75,3 +75,9 @@ _Avoid_: mismatch, breakage
 **Ontology Service**:
 The standalone product — an HTTP service plus an agent SDK/tool through which agents query the ontology.
 _Avoid_: ontology engine, knowledge service
+
+**Agent Skill**:
+Optional client-side guidance that helps an external Agent decide when and how
+to use the Oda tool contract. A Skill complements the machine-readable MCP or
+REST schema; it is not a server endpoint, a T-Box concept, or user memory.
+_Avoid_: server prompt, tool schema, ontology rule

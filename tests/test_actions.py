@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 from oda.errors import OdaError
 from oda.application.service import OdaService
-from oda.tbox.loader import load_tbox
+from oda.tbox.loader import load_tbox, parse_tbox
 
 
 def test_service_delegates_invoke_action_to_action_operations(engine, monkeypatch) -> None:
@@ -206,8 +206,8 @@ def test_sql_insert_dry_run_rolls_back(engine) -> None:
 
 
 def test_http_dry_run_does_not_send_request(engine) -> None:
-    service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
-    result = service.invoke_action("Playlist", "notify", key=1, dry_run=True)
+    service = OdaService(_http_tbox(), engine)
+    result = service.invoke_action("Notification", "notify", key=1, dry_run=True)
     assert result["dry_run"] is True
     assert result["request"]["method"] == "POST"
     assert "example.com" in result["request"]["url"]
@@ -216,11 +216,32 @@ def test_http_dry_run_does_not_send_request(engine) -> None:
 # -- http action execution -------------------------------------------------
 
 
+def _http_tbox():
+    return parse_tbox(
+        {
+            "object_types": {
+                "Notification": {
+                    "description": "A test-only external notification target.",
+                    "source": "chinook.playlist",
+                    "key": "playlist_id",
+                    "actions": {
+                        "notify": {
+                            "description": "Send a test notification.",
+                            "effect": "http",
+                            "http": {"method": "POST", "url": "https://example.com/notify"},
+                        }
+                    },
+                }
+            }
+        }
+    )
+
+
 def _http_service(engine, handler, allow_write_actions=True):
     import httpx
 
     service = OdaService(
-        load_tbox("examples/chinook/tbox.yaml"),
+        _http_tbox(),
         engine,
         allow_write_actions=allow_write_actions,
         http_client=httpx.Client(transport=httpx.MockTransport(handler)),
@@ -236,7 +257,7 @@ def test_http_action_executes_with_mock_client(engine) -> None:
         return httpx.Response(200, json={"ok": True})
 
     service = _http_service(engine, handler)
-    result = service.invoke_action("Playlist", "notify", key=1)
+    result = service.invoke_action("Notification", "notify", key=1)
     assert result["status"] == 200
     assert result["body"] == {"ok": True}
     assert calls[0].method == "POST"
@@ -246,13 +267,13 @@ def test_http_action_executes_with_mock_client(engine) -> None:
 def test_http_write_action_requests_approval(engine) -> None:
     service = _http_service(engine, lambda req: httpx.Response(200), allow_write_actions=False)
     with pytest.raises(OdaError) as exc:
-        service.invoke_action("Playlist", "notify", key=1)
+        service.invoke_action("Notification", "notify", key=1)
     assert exc.value.code == "action_needs_approval"
 
 
 def test_http_action_error_on_non_2xx(engine) -> None:
     service = _http_service(engine, lambda req: httpx.Response(500, text="boom"))
     with pytest.raises(OdaError) as exc:
-        service.invoke_action("Playlist", "notify", key=1)
+        service.invoke_action("Notification", "notify", key=1)
     assert exc.value.code == "http_error"
     assert "500" in exc.value.message

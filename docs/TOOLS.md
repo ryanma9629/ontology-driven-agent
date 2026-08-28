@@ -31,7 +31,7 @@ Discover relevant T-Box concepts using hybrid exact and semantic recall.
 
 Return the complete definition of one object type or Rule [experimental].
 
-**When to use:** Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata [experimental].
+**When to use:** Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's name, purpose, definition, aliases, and domains [experimental]. A Rule is semantic context, not executable evidence.
 
 **Available through:** REST `/tools/get_ontology_entity`, MCP, Demo Agent.
 

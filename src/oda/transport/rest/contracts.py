@@ -256,7 +256,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "get_ontology_entity",
         "Return the complete definition of one object type or Rule [experimental].",
-        "Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata [experimental].",
+        "Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's name, purpose, definition, aliases, and domains [experimental]. A Rule is semantic context, not executable evidence.",
         ExpandRequest,
         "The requested object type or Rule [experimental] T-Box definition, including applicable metadata.",
         "validation_error", "unknown_concept", "ambiguous_concept", "db_error",

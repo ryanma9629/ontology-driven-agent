@@ -50,11 +50,17 @@ def test_minimal_valid() -> None:
     assert tbox.object_types["Order"].links["customer"].inverse is None
 
 
-def test_example_file_is_valid() -> None:
+def test_chinook_models_playlist_membership_bidirectionally_without_demo_actions() -> None:
     assert not Path("examples/chinook.yaml").exists()
     tbox = load_tbox("examples/chinook/tbox.yaml")
-    assert tbox.object_types["Invoice"].actions["apply_percent_discount"].effect == "sql"
     assert tbox.object_types["Track"].links["album"].target == "Album"
+    assert tbox.object_types["Playlist"].links["tracks"].inverse == "playlists"
+    assert tbox.object_types["Track"].links["playlists"].target == "Playlist"
+    assert tbox.object_types["Track"].links["playlists"].cardinality == "M:N"
+    assert "bump_price" in tbox.object_types["Track"].actions
+    assert "apply_percent_discount" not in tbox.object_types["Invoice"].actions
+    assert "top_countries_by_spend" not in tbox.object_types["Invoice"].actions
+    assert "notify" not in tbox.object_types["Playlist"].actions
     assert tbox.warnings == []
 
 

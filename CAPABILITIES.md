@@ -13,3 +13,19 @@ domains, then use that context to form normal `plan_abox_query` and
 
 This intentionally keeps policy meaning close to the ontology while avoiding a
 second condition language, rule-specific runtime, or fabricated A-Box evidence.
+
+## External Agent Skills
+
+The repository includes optional client-side Skills for Agents that use Oda
+through MCP or REST. They complement the machine-readable tool contract rather
+than duplicate its schemas:
+
+- `oda-ontology-discovery` grounds business terms in T-Box entities, links,
+  properties, and Rule definitions before a query is constructed.
+- `oda-abox-analysis` selects direct versus planned queries, preserves the
+  evidence chain, and handles recoverable tool failures.
+- `oda-conversation-context` carries an explicitly scoped cohort, filters, and
+  prior evidence through multi-turn follow-up questions.
+
+Skills are optional and run in the external Agent environment. They neither
+add an Oda server endpoint nor require `chat.*` configuration.

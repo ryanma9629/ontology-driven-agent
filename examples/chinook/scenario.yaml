@@ -1,0 +1,3 @@
+name: Chinook music store
+tbox: tbox.yaml
+abox: postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook

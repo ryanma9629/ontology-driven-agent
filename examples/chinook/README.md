@@ -47,6 +47,10 @@ schema `chinook`, for example `chinook.album`, `chinook.track`, and
 `chinook.invoice_line`. The `public` schema is not used for Chinook business
 tables.
 
+`scenario.yaml` declares this T-Box/A-Box pair for the Web Demo scenario
+picker. Start `uv run oda demo` and select **Chinook music store** from the
+top-bar scenario menu to apply it.
+
 ## Run the demo
 
 Web UI, the default demo mode:
@@ -146,12 +150,18 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks the T-Box/A-Box/pgvector
-readiness, lists the 10 MCP tools, and runs one `find_ontology_entities` call.
+readiness, lists the 9 MCP tools, and runs one `find_ontology_entities` call.
 
 Copy the generated JSON into Claude Desktop, Cursor, pi, or another
 MCP-capable client's configuration file. You can also start from
 `examples/chinook/mcp-client.example.json`, then adjust paths and the A-Box
 DSN if your setup differs from the default local Chinook database.
+
+For more consistent ontology-driven behavior, an Agent Skills-compatible client
+can also load the optional repository Skills: `oda-ontology-discovery`,
+`oda-abox-analysis`, and `oda-conversation-context` under
+[`skills/`](../../skills/). These are client-side instructions; they are not
+part of the MCP server configuration.
 
 MCP and service operations: [`docs/OPERATIONS.md`](../../docs/OPERATIONS.md).
 

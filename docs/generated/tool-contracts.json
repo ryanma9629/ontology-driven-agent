@@ -104,7 +104,7 @@
     {
       "name": "get_ontology_entity",
       "summary": "Return the complete definition of one object type or Rule [experimental].",
-      "when_to_use": "Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's definition and evaluation metadata [experimental].",
+      "when_to_use": "Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's name, purpose, definition, aliases, and domains [experimental]. A Rule is semantic context, not executable evidence.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

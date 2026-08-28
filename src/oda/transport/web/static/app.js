@@ -14,6 +14,7 @@ const sendEl = $("#send");
 const demoQuestionPickerEl = $("#demo-question-picker");
 const demoQuestionRegionEl = $("#demo-question-region");
 const demoQuestionEl = $("#demo-question");
+const scenarioPickerEl = $("#scenario-picker");
 const statusEl = $("#status");
 const sidePaneEl = $("#side-pane");
 const ontologyModalEl = $("#ontology-modal");
@@ -24,6 +25,7 @@ const ontologyABoxEl = $("#ontology-abox");
 const ontologyRulesEl = $("#ontology-rules");
 let ontologyData = null;
 let demoQuestionRegions = [];
+let scenarios = [];
 
 function newSessionId() {
   return (crypto.randomUUID && crypto.randomUUID()) ||
@@ -550,6 +552,7 @@ function setBusy(on) {
   sendEl.disabled = on;
   demoQuestionRegionEl.disabled = on;
   demoQuestionEl.disabled = on;
+  scenarioPickerEl.disabled = on || scenarios.length === 0;
   updateCopyState();
   statusEl.innerHTML = on
     ? `<span class="spinner"></span>thinking…`
@@ -651,6 +654,82 @@ async function loadDemoQuestions() {
 
 demoQuestionRegionEl.addEventListener("change", renderDemoQuestionOptions);
 
+function renderScenarioOptions() {
+  scenarioPickerEl.replaceChildren();
+  if (!scenarios.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "no declared scenarios";
+    scenarioPickerEl.appendChild(option);
+    scenarioPickerEl.disabled = true;
+    return;
+  }
+  scenarios.forEach((scenario) => {
+    const option = document.createElement("option");
+    option.value = scenario.id;
+    option.textContent = scenario.name;
+    option.selected = Boolean(scenario.selected);
+    scenarioPickerEl.appendChild(option);
+  });
+  scenarioPickerEl.disabled = busy;
+}
+
+async function loadScenarios() {
+  try {
+    const res = await fetch("/scenarios");
+    const body = await res.json();
+    scenarios = Array.isArray(body.scenarios) ? body.scenarios : [];
+  } catch {
+    scenarios = [];
+  }
+  renderScenarioOptions();
+}
+
+async function resetAfterConfigChange(status) {
+  sessionId = newSessionId();
+  messagesEl.innerHTML = "";
+  sessionEvents = [];
+  renderTraceHistory();
+  ontologyData = null;
+  clear(ontologyOverviewEl);
+  clear(ontologyTBoxEl);
+  clear(ontologyABoxEl);
+  clear(ontologyRulesEl);
+  ontologyStatusEl.classList.remove("error");
+  if (!ontologyModalEl.classList.contains("hidden")) {
+    loadOntology(true);
+  } else {
+    ontologyStatusEl.textContent = "Config changed. Open ontology to reload schema.";
+  }
+  await Promise.all([loadDemoQuestions(), loadScenarios()]);
+  setBusy(false);
+  statusEl.textContent = status;
+  connect();
+}
+
+scenarioPickerEl.addEventListener("change", async () => {
+  const scenarioId = scenarioPickerEl.value;
+  if (!scenarioId || busy) return;
+  setBusy(true);
+  try {
+    const res = await fetch(`/scenarios/${encodeURIComponent(scenarioId)}/select`, {
+      method: "POST",
+    });
+    const body = await res.json();
+    if (!res.ok || body.ok === false) {
+      await loadScenarios();
+      setBusy(false);
+      statusEl.innerHTML = `<span style="color:var(--danger)">${body.error || "scenario switch failed"}</span>`;
+      return;
+    }
+    await resetAfterConfigChange(`scenario switched to ${body.scenario.name}`);
+  } catch {
+    await loadScenarios();
+    setBusy(false);
+    statusEl.innerHTML = `<span style="color:var(--danger)">scenario switch failed</span>`;
+  }
+});
+
 /* ---------- controls ---------- */
 $("#toggle-trace").addEventListener("click", () => {
   sidePaneEl.classList.toggle("hidden");
@@ -721,6 +800,7 @@ copyBtn.addEventListener("click", async () => {
 connect();
 questionEl.focus();
 void loadDemoQuestions();
+void loadScenarios();
 
 /* ---------- settings modal ---------- */
 const modal = $("#settings-modal");
@@ -777,23 +857,5 @@ $("#cfg-apply").addEventListener("click", async () => {
   }
   // config applied: start a fresh session with the new service
   modal.classList.add("hidden");
-  sessionId = newSessionId();
-  messagesEl.innerHTML = "";
-  sessionEvents = [];
-  renderTraceHistory();
-  ontologyData = null;
-  clear(ontologyOverviewEl);
-  clear(ontologyTBoxEl);
-  clear(ontologyABoxEl);
-  clear(ontologyRulesEl);
-  ontologyStatusEl.classList.remove("error");
-  if (!ontologyModalEl.classList.contains("hidden")) {
-    loadOntology(true);
-  } else {
-    ontologyStatusEl.textContent = "Config changed. Open ontology to reload schema.";
-  }
-  await loadDemoQuestions();
-  setBusy(false);
-  statusEl.textContent = "config applied";
-  connect();
+  await resetAfterConfigChange("config applied");
 });

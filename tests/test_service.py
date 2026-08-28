@@ -328,10 +328,31 @@ def test_invoke_unknown_action(service) -> None:
     assert exc.value.code == "unknown_concept"
 
 
-def test_invoke_http_write_requests_approval(service) -> None:
+def test_invoke_http_write_requests_approval(engine) -> None:
     """HTTP actions execute (not interface-only); writes are gated."""
+    service = OdaService(
+        parse_tbox(
+            {
+                "object_types": {
+                    "Notification": {
+                        "description": "A test-only external notification target.",
+                        "source": "chinook.playlist",
+                        "key": "playlist_id",
+                        "actions": {
+                            "notify": {
+                                "description": "Send a test notification.",
+                                "effect": "http",
+                                "http": {"method": "POST", "url": "https://example.com/notify"},
+                            }
+                        },
+                    }
+                }
+            }
+        ),
+        engine,
+    )
     with pytest.raises(OdaError) as exc:
-        service.invoke_action("Playlist", "notify", key=1)
+        service.invoke_action("Notification", "notify", key=1)
     assert exc.value.code == "action_needs_approval"
 
 

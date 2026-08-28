@@ -56,6 +56,11 @@ uv run oda mcp smoke-test --tbox <tbox.yaml> --abox <postgres-dsn>
 The smoke test prints the client JSON, checks service readiness, lists the MCP
 tools, and runs one `find_ontology_entities` call.
 
+Oda remains stateless across MCP/REST calls. An external Agent owns conversation
+history and may load the optional repository [Agent Skills](../skills/) to
+apply the tool contract consistently across discovery, analysis, and follow-up
+questions.
+
 ## Readiness
 
 `GET /ready` checks:
