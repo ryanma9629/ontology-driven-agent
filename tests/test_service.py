@@ -12,7 +12,6 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from oda.errors import OdaError
-from oda.abox.query.errors import QueryError
 from oda.abox.actions.operations import _action_key_params
 from oda.application.service import OdaService, _query_fingerprint
 from oda.tbox.loader import load_tbox, parse_tbox
@@ -154,29 +153,25 @@ def test_list_ontology_entities_and_domains_include_rules(engine) -> None:
 
 
 def test_query_executes(service) -> None:
-    result = service.query({"select": "Invoice", "limit": 3})
+    result = service.query("SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 3")
     assert len(result["items"]) == 3
     assert result["truncated"] is True
-    assert result["next_cursor"] is not None
+    assert "next_cursor" not in result
 
 
 def test_query_executes_not_in_filter(service) -> None:
     total = service.query(
-        {"select": "Invoice", "aggregate": [{"function": "count", "alias": "invoices"}]}
+        "SELECT COUNT(i.invoice_id) AS invoices FROM Invoice AS i"
     )["items"][0]["invoices"]
     selected = service.query(
-        {
-            "select": "Invoice",
-            "where": {"customer.customer_id": {"$in": [1]}},
-            "aggregate": [{"function": "count", "alias": "invoices"}],
-        }
+        "SELECT COUNT(i.invoice_id) AS invoices FROM Invoice AS i "
+        "JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id "
+        "WHERE c.customer_id IN (1)"
     )["items"][0]["invoices"]
     excluded = service.query(
-        {
-            "select": "Invoice",
-            "where": {"customer.customer_id": {"$not_in": [1]}},
-            "aggregate": [{"function": "count", "alias": "invoices"}],
-        }
+        "SELECT COUNT(i.invoice_id) AS invoices FROM Invoice AS i "
+        "JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id "
+        "WHERE c.customer_id NOT IN (1)"
     )["items"][0]["invoices"]
 
     assert selected > 0
@@ -184,9 +179,9 @@ def test_query_executes_not_in_filter(service) -> None:
 
 
 def test_query_unknown_select(service) -> None:
-    with pytest.raises(QueryError) as exc:
-        service.query({"select": "Nope"})
-    assert exc.value.code == "unknown_concept"
+    with pytest.raises(OdaError) as exc:
+        service.query("SELECT n.id AS id FROM Nope AS n")
+    assert exc.value.code == "validation_error"
 
 
 def test_from_config_applies_explicit_pool_settings(monkeypatch) -> None:
@@ -365,11 +360,12 @@ def test_invoke_missing_required_input(service) -> None:
 def test_service_query_emits_sql_and_rows(service) -> None:
     events: list[tuple[str, dict]] = []
     service.set_listener(lambda kind, payload: events.append((kind, payload)))
-    service.query({"select": "Invoice", "limit": 2})
+    service.query("SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 2")
     kinds = [k for k, _ in events]
     assert "query_abox" in kinds
     event = dict(events)["query_abox"]
-    assert "SELECT" in event["sql"]
+    assert "SELECT" in event["modeled_sql"]
+    assert "SELECT" in event["physical_sql"]
     assert event["rows"] == 2
 
 
@@ -530,7 +526,10 @@ def test_service_delegates_readiness_to_application_check(service, monkeypatch) 
 
 
 def test_query_digest_shape_and_preview(service) -> None:
-    result = service.query({"select": "Customer", "limit": 5})
+    result = service.query(
+        "SELECT c.customer_id AS customer_id, c.country AS country, c.email AS email "
+        "FROM Customer AS c LIMIT 5"
+    )
     digest = result["digest"]
     assert digest["shape"]["rows"] == 5
     assert digest["shape"]["columns"] > 0
@@ -539,7 +538,10 @@ def test_query_digest_shape_and_preview(service) -> None:
 
 
 def test_query_digest_distributions_low_cardinality(service) -> None:
-    result = service.query({"select": "Customer", "limit": 100})
+    result = service.query(
+        "SELECT c.customer_id AS customer_id, c.country AS country, c.email AS email "
+        "FROM Customer AS c LIMIT 100"
+    )
     dist = result["digest"]["distributions"]
     # 'country' has few distinct values among customers -> present
     assert "country" in dist
@@ -547,12 +549,17 @@ def test_query_digest_distributions_low_cardinality(service) -> None:
 
 
 def test_query_digest_disabled(service) -> None:
-    result = service.query({"select": "Customer", "limit": 5}, digest=False)
+    result = service.query(
+        "SELECT c.customer_id AS customer_id FROM Customer AS c LIMIT 5", digest=False
+    )
     assert "digest" not in result
 
 
 def test_query_digest_high_cardinality_column_excluded(service) -> None:
-    result = service.query({"select": "Customer", "limit": 100})
+    result = service.query(
+        "SELECT c.customer_id AS customer_id, c.country AS country, c.email AS email "
+        "FROM Customer AS c LIMIT 100"
+    )
     dist = result["digest"]["distributions"]
     # 'email' has ~59 distinct values -> not a "low-cardinality" distribution
     assert "email" not in dist
@@ -564,7 +571,7 @@ def test_query_digest_high_cardinality_column_excluded(service) -> None:
 def test_query_include_refs_row_level(service) -> None:
     """Row-level refs carry row_key, query fingerprint, and schema version."""
     result = service.query(
-        {"select": "Track", "limit": 2, "project": ["name", "unit_price"]},
+        "SELECT t.name AS name, t.unit_price AS unit_price FROM Track AS t LIMIT 2",
         include_refs=True,
     )
     assert "ref" not in result  # row-level refs live on the items
@@ -584,14 +591,14 @@ def test_query_include_refs_row_level(service) -> None:
 def test_query_include_refs_reuses_projected_key(service) -> None:
     """When the key is projected, row_key reuses it (no internal column)."""
     result = service.query(
-        {"select": "Track", "limit": 2, "project": ["track_id", "name"]},
+        "SELECT t.track_id AS track_id, t.name AS name FROM Track AS t LIMIT 2",
         include_refs=True,
     )
     assert result["items"][0]["track_id"] == result["items"][0]["ref"]["row_key"]
 
 
 def test_query_include_refs_off_by_default(service) -> None:
-    result = service.query({"select": "Track", "limit": 2})
+    result = service.query("SELECT t.name AS name FROM Track AS t LIMIT 2")
     assert "ref" not in result
     assert "ref" not in result["items"][0]
 
@@ -599,12 +606,11 @@ def test_query_include_refs_off_by_default(service) -> None:
 def test_query_include_refs_aggregate_query_level(service) -> None:
     """Aggregation results degrade to a query-level ref (no row keys)."""
     result = service.query(
-        {
-            "select": "InvoiceLine",
-            "group_by": ["track.album.title"],
-            "aggregate": [{"function": "sum", "property": "quantity", "alias": "sold"}],
-            "limit": 2,
-        },
+        "SELECT a.title AS album_title, SUM(line.quantity) AS sold "
+        "FROM InvoiceLine AS line "
+        "JOIN Track AS t ON line.__oda_track_key = t.__oda_track_id "
+        "JOIN Album AS a ON t.__oda_album_key = a.__oda_album_id "
+        "GROUP BY a.title LIMIT 2",
         include_refs=True,
     )
     assert "ref" in result
@@ -615,42 +621,44 @@ def test_query_include_refs_aggregate_query_level(service) -> None:
 
 
 def test_query_include_refs_fingerprint_stable_and_distinct(service) -> None:
-    dsl = {"select": "Track", "limit": 2}
-    a = service.query(dsl, include_refs=True)
-    b = service.query(dict(dsl), include_refs=True)
+    sql = "SELECT t.name AS name FROM Track AS t LIMIT 2"
+    a = service.query(sql, include_refs=True)
+    b = service.query(str(sql), include_refs=True)
     assert (
         a["items"][0]["ref"]["fingerprint"]
         == b["items"][0]["ref"]["fingerprint"]
     )
-    c = service.query({"select": "Track", "limit": 3}, include_refs=True)
+    c = service.query("SELECT t.name AS name FROM Track AS t LIMIT 3", include_refs=True)
     assert (
         c["items"][0]["ref"]["fingerprint"]
         != a["items"][0]["ref"]["fingerprint"]
     )
 
 
-def test_query_fingerprint_supports_all_typed_dsl_scalars() -> None:
-    query = {
-        "select": "Track",
-        "where": {
-            "unit_price": {"$gte": Decimal("0.99")},
-            "released_on": date(2026, 8, 26),
-            "observed_at": datetime(2026, 8, 26, 12, 30),
-            "cutoff": time(12, 30),
-            "external_id": UUID("00000000-0000-0000-0000-000000000001"),
-        },
+def test_query_fingerprint_supports_all_typed_parameter_scalars() -> None:
+    parameters = {
+        "minimum": Decimal("0.99"),
+        "released_on": date(2026, 8, 26),
+        "observed_at": datetime(2026, 8, 26, 12, 30),
+        "cutoff": time(12, 30),
+        "external_id": UUID("00000000-0000-0000-0000-000000000001"),
     }
 
-    assert _query_fingerprint(query) == _query_fingerprint(query)
+    assert _query_fingerprint(
+        "SELECT t.track_id AS track_id FROM Track AS t WHERE t.unit_price >= :minimum",
+        parameters,
+        "snapshot",
+    ) == _query_fingerprint(
+        "SELECT t.track_id AS track_id FROM Track AS t WHERE t.unit_price >= :minimum",
+        parameters,
+        "snapshot",
+    )
 
 
 def test_query_include_refs_supports_decimal_rule_filters(service) -> None:
     result = service.query(
-        {
-            "select": "Track",
-            "where": {"unit_price": {"$gte": Decimal("0.99")}},
-            "limit": 1,
-        },
+        "SELECT t.name AS name FROM Track AS t WHERE t.unit_price >= :minimum LIMIT 1",
+        {"minimum": Decimal("0.99")},
         include_refs=True,
     )
 

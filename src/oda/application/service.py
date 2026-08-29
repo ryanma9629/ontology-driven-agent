@@ -12,20 +12,19 @@ import math
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import httpx
 import sqlalchemy as sa
 from pydantic_core import to_jsonable_python
 
 from ..abox.actions.operations import ActionOperations, _action_key_params
-from ..abox.backends.relational.compiler import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
-from ..abox.backends.relational.executor import QueryExecutor
 from ..abox.exploration import ExplorationOperations
 from ..abox.modeled_sql.catalog import compile_semantic_catalog
-from ..abox.query.dsl import Query
+from ..abox.modeled_sql.execute import ExecutedModeledQuery, ModeledSqlExecutor
+from ..abox.modeled_sql.rewrite import rewrite_modeled_sql
+from ..abox.modeled_sql.validate import parse_and_validate_modeled_sql
 from ..context.digest import build_digest
-from ..context.planning import QueryPlanner
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash
 from ..context.recall.embed import Embedder
 from ..context.relate import relate_paths, summarize
@@ -101,7 +100,7 @@ class OdaService:
         self._config = config or DEFAULT_CONFIG
         self._admission = AdmissionController(self._config.rate_limit)
         rc = self._config.recall
-        self._executor = QueryExecutor(engine)
+        self._modeled_sql_executor = ModeledSqlExecutor(engine)
         self._recall = RecallIndex(
             engine,
             embedder or HashEmbedder(),
@@ -118,8 +117,8 @@ class OdaService:
         self._init_lock = threading.Lock()  # parallel tool calls share init paths
         self._exploration = ExplorationOperations(
             tbox=self.tbox,
-            engine=self._engine,
-            executor=self._executor,
+            catalog=self.semantic_catalog,
+            query_modeled_sql=self._execute_modeled_sql,
             config=self._config,
             emit=self._emit,
         )
@@ -132,12 +131,6 @@ class OdaService:
             http_client=http_client,
             http_secrets=http_secrets,
             init_lock=self._init_lock,
-            emit=self._emit,
-        )
-        self._planner = QueryPlanner(
-            tbox=self.tbox,
-            recall=self.recall,
-            relate=self.relate,
             emit=self._emit,
         )
         self._feedback = FeedbackOperations(
@@ -295,22 +288,6 @@ class OdaService:
             )
             return {"cards": cards, "exact_matches": result.exact_matches}
 
-    # -- plan_abox_query (grounded query authoring) -------------------------
-
-    def plan_abox_query(self, intent: str, hints: Optional[dict] = None) -> dict:
-        """Compile explicit analytical hints into 1-3
-        validated candidate DSLs (SPEC §7: ``plan_abox_query``).
-
-        The model supplies the semantic intent and structured anchors
-        (concepts / path / group_by / aggregate / where / top_n /
-        order_by); this layer resolves concept names, validates property
-        paths against the T-Box, and returns candidates that are guaranteed
-        to parse (and usually execute). Short unresolved property names
-        return candidate dotted paths for the caller to choose; this layer
-        does not infer business meaning from natural-language keywords.
-        """
-        return self._planner.plan(intent, hints)
-
     # -- sample --------------------------------------------------------
 
     def sample(self, concept: str, limit: Optional[int] = None) -> dict:
@@ -404,26 +381,43 @@ class OdaService:
 
     # -- query ----------------------------------------------------------
 
+    def _execute_modeled_sql(
+        self,
+        sql: str,
+        parameters: Mapping[str, object] | None = None,
+    ) -> tuple[str, str, ExecutedModeledQuery]:
+        """Run only caller text through the catalog-pinned SQL safety pipeline."""
+        values: Mapping[str, object] = {} if parameters is None else parameters
+        validated = parse_and_validate_modeled_sql(
+            sql,
+            values,
+            self.semantic_catalog,
+            self._config.query,
+        )
+        physical = rewrite_modeled_sql(validated, self.semantic_catalog)
+        result = self._modeled_sql_executor.execute(
+            physical,
+            values,
+            self._config.query,
+        )
+        return validated.ast.sql(dialect="", pretty=False), physical.sql, result
+
     def query(
         self,
-        query: dict,
-        cursor: Optional[str] = None,
+        sql: str,
+        parameters: dict[str, Any] | None = None,
+        *,
         digest: bool = True,
         include_refs: bool = False,
     ) -> dict:
-        parsed = Query.model_validate(query)
-        qc = self._config.query
-        compiled = build_query(
-            self.tbox, parsed, include_refs=include_refs,
-            max_depth=qc.max_depth,
-            max_rows=qc.max_rows,
-            max_offset=qc.max_offset,
-            max_projection_columns=qc.max_projection_columns,
-            max_traverse_links=qc.max_traverse_links,
-            max_deferred_traverse_rows=qc.max_deferred_traverse_rows,
-            max_response_bytes=qc.max_response_bytes,
-        )
-        result = self._executor.execute(compiled, cursor=cursor)
+        """Execute one catalog-pinned Modeled SQL statement.
+
+        The façade deliberately accepts only SQL text and separately bound values.
+        Parsed, validated, and rewritten capability objects stay internal to this
+        service so callers cannot bypass the semantic read profile.
+        """
+        values: dict[str, Any] = {} if parameters is None else parameters
+        canonical_sql, physical_sql, result = self._execute_modeled_sql(sql, values)
         from ..runtime.metrics import get_metrics
         from ..runtime.tracing import get_tracer
 
@@ -434,20 +428,10 @@ class OdaService:
             get_metrics().inc(
                 "oda_query_truncations_total", reason=reason.partition(":")[0]
             )
-        from sqlalchemy.dialects import postgresql
-
-        sql_literal = None
-        if self._listener is not None:
-            sql_literal = str(
-                compiled.statement.compile(
-                    dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
-                )
-            )
         self._emit(
             "query_abox",
-            dsl=query,
-            sql=str(compiled.statement.compile(dialect=postgresql.dialect())),
-            sql_literal=sql_literal,
+            modeled_sql=canonical_sql,
+            physical_sql=physical_sql,
             rows=len(result.items),
             truncated=result.truncated,
             items=result.items,
@@ -461,16 +445,13 @@ class OdaService:
             response = {
                 "items": result.items,
                 "truncated": result.truncated,
-                "next_cursor": result.next_cursor,
             }
-            if result.truncation_reasons:
-                response["truncation_reasons"] = result.truncation_reasons
             if include_refs:
                 # answer-level attribution: query fingerprint + schema version,
                 # with per-row instance keys for row-level results
                 ref = {
-                    "fingerprint": _query_fingerprint(query),
-                    "schema_ver": tbox_hash(self.tbox),
+                    "fingerprint": _query_fingerprint(canonical_sql, values, self.snapshot_hash),
+                    "schema_ver": self.snapshot_hash,
                 }
                 if result.keys is not None:
                     response["items"] = [
@@ -554,14 +535,20 @@ class OdaService:
         }
 
 
-def _query_fingerprint(query: dict) -> str:
-    """Deterministic fingerprint of a query DSL (answer-grounding refs).
-
-    Canonical JSON (sorted keys, compact separators) hashed with SHA-256,
-    truncated for readability. Independent of ``include_refs`` so the same
-    query carries the same fingerprint with or without refs.
-    """
+def _query_fingerprint(
+    sql: str,
+    parameters: Mapping[str, object],
+    snapshot_hash: str,
+) -> str:
+    """Fingerprint canonical Modeled SQL, values, and its T-Box snapshot."""
     canonical = json.dumps(
-        to_jsonable_python(query), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        {
+            "sql": sql,
+            "parameters": to_jsonable_python(parameters),
+            "snapshot_hash": snapshot_hash,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
