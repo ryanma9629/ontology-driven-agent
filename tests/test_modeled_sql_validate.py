@@ -88,7 +88,7 @@ def test_accepts_explicit_aliases_and_typed_parameters(catalog, query_config) ->
     assert query.output_labels == ("invoice_id",)
     assert query.parameter_types == {"from_date": "date"}
     assert query.outer_limit == 20
-    assert query.model_aliases == {"i": "Invoice"}
+    assert query.model_aliases == {"scope_0.i": "Invoice"}
 
 
 def test_accepts_cte_scope_and_standard_expression(catalog, query_config) -> None:
@@ -104,7 +104,7 @@ def test_accepts_cte_scope_and_standard_expression(catalog, query_config) -> Non
     )
 
     assert query.output_labels == ("invoice_id", "band")
-    assert query.model_aliases == {"i": "Invoice"}
+    assert query.model_aliases == {"scope_1.i": "Invoice"}
 
 
 def test_accepts_allowlisted_aggregate_scalar_and_window_nodes(catalog, query_config) -> None:
@@ -180,3 +180,208 @@ def test_rejects_out_of_profile_limits_and_semantic_names(sql, message, catalog,
         parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
 
     assert error.value.hint
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "WHERE i.invoice_id IN (SELECT p.secret AS secret FROM physical_table AS p)"
+        ),
+        (
+            "SELECT (SELECT p.secret AS secret FROM physical_table AS p) AS secret "
+            "FROM Invoice AS i"
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "WHERE EXISTS (SELECT p.secret AS secret FROM physical_table AS p)"
+        ),
+        (
+            "WITH q AS (SELECT p.secret AS secret FROM physical_table AS p) "
+            "SELECT q.secret AS secret FROM q AS q"
+        ),
+        (
+            "SELECT q.secret AS secret FROM "
+            "(SELECT p.secret AS secret FROM physical_table AS p) AS q"
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "UNION SELECT p.secret AS invoice_id FROM physical_table AS p"
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "WHERE i.invoice_id IN ("
+            "SELECT p.secret AS invoice_id FROM physical_table AS p "
+            "UNION SELECT c.customer_id AS invoice_id FROM Customer AS c"
+            ")"
+        ),
+    ],
+)
+def test_rejects_physical_identifiers_in_every_nested_query_scope(sql, catalog, query_config) -> None:
+    """A missing recursive scope check would let a physical source reach rewrite."""
+    with pytest.raises(OdaError, match="unknown semantic Model"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_rejects_physical_column_in_an_expression_subquery(catalog, query_config) -> None:
+    """Changing nested expression traversal to skip columns leaks physical names."""
+    sql = (
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "WHERE i.invoice_id IN ("
+        "SELECT c.mapped_secret AS invoice_id FROM Customer AS c"
+        ")"
+    )
+
+    with pytest.raises(OdaError, match="unknown property"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_accepts_boolean_distinct_and_correlated_exists_with_semantic_scopes(catalog, query_config) -> None:
+    """Boolean operators and EXISTS must not bypass scoped semantic validation."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT COUNT(DISTINCT i.invoice_id) AS invoice_count FROM Invoice AS i "
+        "WHERE (i.invoice_id = 1 AND i.total > 2) OR EXISTS ("
+        "SELECT c.customer_id AS customer_id FROM Customer AS c "
+        "WHERE c.customer_id = i.invoice_id"
+        ")",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("invoice_count",)
+
+
+def test_preserves_cte_projection_type_for_parameter_validation(catalog, query_config) -> None:
+    """Changing a CTE direct projection to unknown must reject this invalid date bind."""
+    sql = (
+        "WITH q AS (SELECT i.invoice_date AS d FROM Invoice AS i) "
+        "SELECT q.d AS d FROM q AS q WHERE q.d >= :x"
+    )
+
+    with pytest.raises(OdaError, match="invalid value"):
+        parse_and_validate_modeled_sql(sql, {"x": 3}, catalog, query_config)
+
+
+def test_preserves_derived_table_projection_type_for_parameter_validation(catalog, query_config) -> None:
+    """Changing derived-table projection lineage to unknown weakens typed binds."""
+    sql = (
+        "SELECT q.d AS d FROM ("
+        "SELECT i.invoice_date AS d FROM Invoice AS i"
+        ") AS q WHERE q.d >= :x"
+    )
+
+    with pytest.raises(OdaError, match="invalid value"):
+        parse_and_validate_modeled_sql(sql, {"x": 3}, catalog, query_config)
+
+
+def test_rejects_one_parameter_constrained_to_incompatible_semantic_types(catalog, query_config) -> None:
+    """Changing constraint merging to last-write-wins must make this unsafe bind pass."""
+    sql = (
+        "WITH a AS ("
+        "SELECT i.invoice_id AS id FROM Invoice AS i WHERE i.invoice_id = :x"
+        "), b AS ("
+        "SELECT j.invoice_date AS d FROM Invoice AS j WHERE j.invoice_date = :x"
+        ") SELECT a.id AS id FROM a AS a"
+    )
+
+    with pytest.raises(OdaError, match="incompatible semantic types"):
+        parse_and_validate_modeled_sql(sql, {"x": "2026-01-01"}, catalog, query_config)
+
+
+def test_rejects_positional_parameter_placeholder(catalog, query_config) -> None:
+    """Changing named-bind validation to accept '?' must make this query executable."""
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE i.invoice_id = ?"
+
+    with pytest.raises(OdaError, match="named :parameter"):
+        parse_and_validate_modeled_sql(sql, {"?": 1}, catalog, query_config)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT CAST(i.total AS JSONB) AS total FROM Invoice AS i",
+        "SELECT CAST(i.total AS DECIMAL(40, 39)) AS total FROM Invoice AS i",
+    ],
+)
+def test_rejects_nonportable_or_unbounded_cast_types(sql, catalog, query_config) -> None:
+    """Changing portable type policy to accept arbitrary SQLGlot DataType is unsafe."""
+    with pytest.raises(OdaError, match="CAST type"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_accepts_bounded_portable_decimal_cast(catalog, query_config) -> None:
+    """A portable DECIMAL precision and scale remains part of the read profile."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT CAST(i.total AS DECIMAL(12, 2)) AS total FROM Invoice AS i",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("total",)
+
+
+def test_rejects_nested_offset_outside_budget(catalog, query_config) -> None:
+    """Changing scope budget checks to root-only must allow this expensive nested scan."""
+    sql = (
+        "SELECT x.invoice_id AS invoice_id FROM ("
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i OFFSET 999999999"
+        ") AS x"
+    )
+
+    with pytest.raises(OdaError, match="max_offset"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_rejects_nested_limit_outside_budget(catalog, query_config) -> None:
+    """Changing nested LIMIT validation to root-only allows avoidable excess work."""
+    sql = (
+        "SELECT x.invoice_id AS invoice_id FROM ("
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 21"
+        ") AS x"
+    )
+
+    with pytest.raises(OdaError, match="max_rows"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_records_join_endpoints_from_on_predicate_with_scope_qualified_aliases(catalog, query_config) -> None:
+    """Changing endpoint extraction back to join order must misidentify i -> j as c -> j."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "JOIN Customer AS c ON i.invoice_id = c.customer_id "
+        "JOIN Invoice AS j ON i.invoice_id = j.invoice_id",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.model_aliases == {
+        "scope_0.i": "Invoice",
+        "scope_0.c": "Customer",
+        "scope_0.j": "Invoice",
+    }
+    assert [(join.source_relation_id, join.target_relation_id) for join in query.validated_joins] == [
+        ("scope_0.i", "scope_0.c"),
+        ("scope_0.i", "scope_0.j"),
+    ]
+
+
+def test_keeps_same_aliases_distinct_between_nested_scopes(catalog, query_config) -> None:
+    """Changing scope-qualified aliases to a flat dictionary would silently overwrite i."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS ("
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "WHERE i.invoice_id = 1"
+        ")",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.model_aliases == {
+        "scope_0.i": "Invoice",
+        "scope_1.i": "Invoice",
+    }

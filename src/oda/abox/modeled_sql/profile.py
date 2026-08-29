@@ -26,9 +26,12 @@ _ALLOWED_NODE_NAMES = frozenset(
         "Count",
         "CTE",
         "DataType",
+        "DataTypeParam",
         "DenseRank",
+        "Distinct",
         "Div",
         "EQ",
+        "Exists",
         "From",
         "FirstValue",
         "Floor",
@@ -115,9 +118,127 @@ _ALLOWED_FUNCTION_NAMES = frozenset(
     }
 )
 
+_FUNCTION_NODE_NAMES = frozenset(
+    {
+        "Abs",
+        "Avg",
+        "Ceil",
+        "Coalesce",
+        "Concat",
+        "Count",
+        "DenseRank",
+        "FirstValue",
+        "Floor",
+        "Lag",
+        "LastValue",
+        "Lead",
+        "Length",
+        "Lower",
+        "Max",
+        "Min",
+        "Nullif",
+        "Rank",
+        "Round",
+        "RowNumber",
+        "Sum",
+        "Trim",
+        "Upper",
+    }
+)
+
+_PORTABLE_CAST_TYPES = frozenset(
+    {
+        "BOOLEAN",
+        "SMALLINT",
+        "INTEGER",
+        "BIGINT",
+        "DECIMAL",
+        "NUMERIC",
+        "REAL",
+        "DOUBLE",
+        "FLOAT",
+        "CHAR",
+        "VARCHAR",
+        "DATE",
+        "TIME",
+        "TIMESTAMP",
+    }
+)
+
+_MAX_CAST_PRECISION = 38
+_MAX_CAST_SCALE = 38
+_MAX_CAST_CHARACTER_LENGTH = 4096
+
 
 def _profile_error(message: str, hint: str) -> OdaError:
     return OdaError("validation_error", f"Modeled SQL {message}", hint)
+
+
+def _integer_type_parameter(parameter: exp.Expression) -> int | None:
+    """Return a literal type argument, rejecting parameterized/non-literal types."""
+    if not isinstance(parameter, exp.DataTypeParam):
+        return None
+    value = parameter.this
+    if not isinstance(value, exp.Literal) or value.is_string:
+        return None
+    try:
+        return int(value.this)
+    except (TypeError, ValueError):
+        return None
+
+
+def _validate_cast_type(data_type: exp.DataType) -> None:
+    type_name = data_type.sql(dialect="").split("(", 1)[0].upper()
+    if type_name not in _PORTABLE_CAST_TYPES:
+        raise _profile_error(
+            f"does not allow CAST type {type_name!r}.",
+            "Use a portable CAST type such as INTEGER, DECIMAL, VARCHAR, DATE, or TIMESTAMP.",
+        )
+
+    parameters = tuple(data_type.expressions)
+    if not parameters:
+        return
+    values = tuple(_integer_type_parameter(parameter) for parameter in parameters)
+    if any(value is None for value in values):
+        raise _profile_error(
+            "requires CAST type parameters to be integer literals.",
+            "Use literal precision, scale, or character length within the portable CAST bounds.",
+        )
+    numeric_values = tuple(value for value in values if value is not None)
+
+    if type_name in {"DECIMAL", "NUMERIC"}:
+        if len(numeric_values) > 2 or not 1 <= numeric_values[0] <= _MAX_CAST_PRECISION:
+            raise _profile_error(
+                "does not allow this CAST type precision.",
+                f"Use DECIMAL/NUMERIC precision from 1 to {_MAX_CAST_PRECISION}.",
+            )
+        if len(numeric_values) == 2 and not 0 <= numeric_values[1] <= min(numeric_values[0], _MAX_CAST_SCALE):
+            raise _profile_error(
+                "does not allow this CAST type scale.",
+                "Use a scale from 0 through the declared precision.",
+            )
+        return
+
+    if type_name in {"CHAR", "VARCHAR"}:
+        if len(numeric_values) != 1 or not 1 <= numeric_values[0] <= _MAX_CAST_CHARACTER_LENGTH:
+            raise _profile_error(
+                "does not allow this CAST type length.",
+                f"Use CHAR/VARCHAR length from 1 to {_MAX_CAST_CHARACTER_LENGTH}.",
+            )
+        return
+
+    if type_name in {"TIME", "TIMESTAMP"}:
+        if len(numeric_values) != 1 or not 0 <= numeric_values[0] <= 6:
+            raise _profile_error(
+                "does not allow this CAST type precision.",
+                "Use TIME/TIMESTAMP fractional-second precision from 0 to 6.",
+            )
+        return
+
+    raise _profile_error(
+        f"does not allow parameters for CAST type {type_name!r}.",
+        "Use an unparameterized portable CAST type, or DECIMAL/NUMERIC, CHAR/VARCHAR, TIME, or TIMESTAMP within documented bounds.",
+    )
 
 
 def validate_read_profile(statement: exp.Expression) -> None:
@@ -145,11 +266,13 @@ def validate_read_profile(statement: exp.Expression) -> None:
                 f"does not allow function {node.name!r}.",
                 "Use a documented portable scalar or aggregate function instead of a database-specific function.",
             )
-        if isinstance(node, exp.Func) and not isinstance(node, (exp.Case, exp.Cast, exp.If)) and node.sql_name().upper() not in _ALLOWED_FUNCTION_NAMES:
+        if type(node).__name__ in _FUNCTION_NODE_NAMES and node.sql_name().upper() not in _ALLOWED_FUNCTION_NAMES:
             raise _profile_error(
                 f"does not allow function {node.sql_name()!r}.",
                 "Use a documented portable scalar or aggregate function instead of a database-specific function.",
             )
+        if isinstance(node, exp.DataType):
+            _validate_cast_type(node)
         if isinstance(node, exp.Table) and (node.args.get("db") or node.args.get("catalog")):
             raise _profile_error(
                 "does not allow physical or qualified table identifiers.",

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Mapping
@@ -20,10 +21,20 @@ from .profile import validate_read_profile
 
 @dataclass(frozen=True)
 class ValidatedJoin:
-    """A syntactically valid join, retained for canonical-Link validation in Task 4."""
+    """A JOIN whose endpoints are derived from a scope-local ``ON`` predicate.
 
+    Task 4 replaces this syntactic record with an exact catalog Link match. It
+    carries relation identities instead of just aliases so nested scopes cannot
+    confuse same-named aliases.
+    """
+
+    scope_id: str
     source_alias: str
     target_alias: str
+    source_relation_id: str
+    target_relation_id: str
+    predicate_relation_ids: tuple[str, ...]
+    join_kind: str
 
 
 @dataclass(frozen=True)
@@ -44,6 +55,59 @@ class _Relation:
     model: SemanticModel | None = None
 
 
+@dataclass(frozen=True)
+class _ScopedRelation:
+    """A relation instance that stays unique when an alias is reused."""
+
+    scope_number: int
+    alias: str
+    relation: _Relation
+
+    @property
+    def scope_id(self) -> str:
+        return f"scope_{self.scope_number}"
+
+    @property
+    def relation_id(self) -> str:
+        return f"{self.scope_id}.{self.alias}"
+
+
+@dataclass
+class _Scope:
+    """Lexical relation visibility for one SELECT or UNION branch."""
+
+    scope_number: int
+    outer_aliases: Mapping[str, _ScopedRelation]
+    local_aliases: dict[str, _ScopedRelation] = field(default_factory=dict)
+
+    @property
+    def scope_id(self) -> str:
+        return f"scope_{self.scope_number}"
+
+    def visible_aliases(self) -> dict[str, _ScopedRelation]:
+        # Local aliases shadow aliases from an enclosing correlated query.
+        return {**self.outer_aliases, **self.local_aliases}
+
+    def relation(self, alias: str) -> _ScopedRelation | None:
+        return self.local_aliases.get(alias) or self.outer_aliases.get(alias)
+
+
+@dataclass
+class _ValidationState:
+    """Query-global output; source resolution remains local to ``_Scope``."""
+
+    next_scope_number: int = 0
+    processed_relations: dict[int, _Relation] = field(default_factory=dict)
+    parameter_types: dict[str, str] = field(default_factory=dict)
+    model_aliases: dict[str, str] = field(default_factory=dict)
+    joins: list[ValidatedJoin] = field(default_factory=list)
+
+    def new_scope(self, outer_aliases: Mapping[str, _ScopedRelation]) -> _Scope:
+        scope = _Scope(self.next_scope_number, outer_aliases)
+        self.next_scope_number += 1
+        return scope
+
+
 _TYPE_ADAPTERS: dict[str, TypeAdapter[Any]] = {
     "bool": TypeAdapter(bool),
     "boolean": TypeAdapter(bool),
@@ -58,13 +122,11 @@ _TYPE_ADAPTERS: dict[str, TypeAdapter[Any]] = {
     "uuid": TypeAdapter(UUID),
 }
 
+_NAMED_PARAMETER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 
 def _error(message: str, hint: str) -> OdaError:
     return OdaError("validation_error", f"Modeled SQL {message}", hint)
-
-
-def _selects(statement: exp.Expression) -> list[exp.Select]:
-    return list(statement.find_all(exp.Select))
 
 
 def _projection_label(projection: exp.Expression) -> str:
@@ -76,42 +138,48 @@ def _projection_label(projection: exp.Expression) -> str:
     return projection.alias
 
 
-def _literal_integer(expression: exp.Expression | None, field: str) -> int | None:
+def _literal_integer(expression: exp.Expression | None, field_name: str) -> int | None:
     if expression is None:
         return None
     if not isinstance(expression, exp.Literal) or expression.is_string:
         raise _error(
-            f"requires {field} to be an integer literal.",
-            f"Use a non-negative integer literal for {field} within the configured query budget.",
+            f"requires {field_name} to be an integer literal.",
+            f"Use a non-negative integer literal for {field_name} within the configured query budget.",
         )
     try:
         value = int(expression.this)
     except (TypeError, ValueError) as exc:
         raise _error(
-            f"requires {field} to be an integer literal.",
-            f"Use a non-negative integer literal for {field} within the configured query budget.",
+            f"requires {field_name} to be an integer literal.",
+            f"Use a non-negative integer literal for {field_name} within the configured query budget.",
         ) from exc
     if value < 0:
-        raise _error(f"requires {field} to be non-negative.", f"Use {field} >= 0.")
+        raise _error(f"requires {field_name} to be non-negative.", f"Use {field_name} >= 0.")
     return value
 
 
-def _outer_budgets(statement: exp.Expression, query_config: QueryConfig) -> int | None:
+def _scope_budgets(statement: exp.Expression, query_config: QueryConfig) -> int | None:
+    """Apply explicit LIMIT/OFFSET budgets to every query scope.
+
+    Nested SELECTs need not add a LIMIT, but an explicit nested LIMIT must not
+    exceed the row budget. OFFSET is bounded in every scope because it can
+    induce an expensive scan even when the parent returns few rows.
+    """
     limit = statement.args.get("limit")
     offset = statement.args.get("offset")
-    outer_limit = _literal_integer(limit.expression if isinstance(limit, exp.Limit) else None, "LIMIT")
-    outer_offset = _literal_integer(offset.expression if isinstance(offset, exp.Offset) else None, "OFFSET")
-    if outer_limit is not None and outer_limit > query_config.max_rows:
+    scope_limit = _literal_integer(limit.expression if isinstance(limit, exp.Limit) else None, "LIMIT")
+    scope_offset = _literal_integer(offset.expression if isinstance(offset, exp.Offset) else None, "OFFSET")
+    if scope_limit is not None and scope_limit > query_config.max_rows:
         raise _error(
-            f"LIMIT {outer_limit} exceeds query.max_rows ({query_config.max_rows}).",
-            f"Lower LIMIT to at most {query_config.max_rows}.",
+            f"LIMIT {scope_limit} exceeds query.max_rows ({query_config.max_rows}).",
+            f"Lower LIMIT to at most {query_config.max_rows} in every query scope.",
         )
-    if outer_offset is not None and outer_offset > query_config.max_offset:
+    if scope_offset is not None and scope_offset > query_config.max_offset:
         raise _error(
-            f"OFFSET {outer_offset} exceeds query.max_offset ({query_config.max_offset}).",
-            f"Lower OFFSET to at most {query_config.max_offset}.",
+            f"OFFSET {scope_offset} exceeds query.max_offset ({query_config.max_offset}).",
+            f"Lower OFFSET to at most {query_config.max_offset} in every query scope.",
         )
-    return outer_limit
+    return scope_limit
 
 
 def _table_relation(table: exp.Table, ctes: Mapping[str, _Relation], catalog: SemanticCatalog) -> _Relation:
@@ -128,39 +196,43 @@ def _table_relation(table: exp.Table, ctes: Mapping[str, _Relation], catalog: Se
     return _Relation({column.name: column.type for column in model.columns}, model)
 
 
-def _relation_from_source(
+def _add_source(
     source: exp.Expression,
     ctes: Mapping[str, _Relation],
     catalog: SemanticCatalog,
-    aliases: dict[str, _Relation],
-    model_aliases: dict[str, str],
-    joins: list[ValidatedJoin],
-) -> None:
+    scope: _Scope,
+    state: _ValidationState,
+    query_config: QueryConfig,
+) -> _ScopedRelation:
     if isinstance(source, exp.Table):
         explicit_alias = source.args.get("alias")
         if not isinstance(explicit_alias, exp.TableAlias):
             raise _error("requires an explicit alias for every Model or CTE.", "Write FROM Model AS alias.")
         alias = source.alias
         relation = _table_relation(source, ctes, catalog)
-        if alias in aliases:
-            raise _error(f"reuses alias {alias!r}.", "Use a distinct alias for every source relation.")
-        aliases[alias] = relation
-        if relation.model is not None:
-            model_aliases[alias] = relation.model.name
-        return
-    if isinstance(source, exp.Subquery):
+    elif isinstance(source, exp.Subquery):
         alias = source.alias
         if not alias:
             raise _error("requires an alias for every subquery.", "Write FROM (SELECT ...) AS alias.")
         inner = source.this
         if not isinstance(inner, (exp.Select, exp.Union)):
             raise _error("allows only SELECT or UNION subqueries.", "Use a read-only SELECT subquery.")
-        aliases[alias] = _Relation(_validate_query(inner, dict(ctes), catalog, model_aliases, joins).columns)
-        return
-    raise _error("does not allow this FROM source.", "Use a semantic Model, CTE, or SELECT subquery with an alias.")
+        # Derived tables are not LATERAL in this portable profile. Only scalar,
+        # IN, and EXISTS subqueries receive enclosing aliases for correlation.
+        relation = _validate_query(inner, dict(ctes), {}, catalog, state, query_config)
+    else:
+        raise _error("does not allow this FROM source.", "Use a semantic Model, CTE, or SELECT subquery with an alias.")
+
+    if alias in scope.local_aliases:
+        raise _error(f"reuses alias {alias!r}.", "Use a distinct alias for every source relation in this query scope.")
+    scoped = _ScopedRelation(scope.scope_number, alias, relation)
+    scope.local_aliases[alias] = scoped
+    if relation.model is not None:
+        state.model_aliases[scoped.relation_id] = relation.model.name
+    return scoped
 
 
-def _resolve_column(column: exp.Column, aliases: Mapping[str, _Relation], output_labels: set[str]) -> str:
+def _resolve_column(column: exp.Column, scope: _Scope, output_labels: set[str]) -> str:
     alias = column.table
     name = column.name
     if not alias:
@@ -170,8 +242,8 @@ def _resolve_column(column: exp.Column, aliases: Mapping[str, _Relation], output
             f"does not allow unqualified column {name!r}.",
             "Qualify every Property with its Model or CTE alias, for example i.invoice_id.",
         )
-    relation = aliases.get(alias)
-    if relation is None:
+    scoped_relation = scope.relation(alias)
+    if scoped_relation is None:
         raise _error(f"references unknown alias {alias!r}.", "Declare the Model or CTE in this query scope first.")
     if name.startswith("__oda_"):
         raise _error(
@@ -179,9 +251,9 @@ def _resolve_column(column: exp.Column, aliases: Mapping[str, _Relation], output
             "Project, filter, group, and order only public Properties; use a catalog-provided Link join template for navigation.",
         )
     try:
-        return relation.columns[name]
+        return scoped_relation.relation.columns[name]
     except KeyError as exc:
-        suffix = "public property" if relation.model is not None else "CTE output alias"
+        suffix = "public property" if scoped_relation.relation.model is not None else "CTE output alias"
         raise _error(
             f"references unknown property {alias}.{name}.",
             f"Use a declared {suffix} and its exact spelling.",
@@ -189,30 +261,56 @@ def _resolve_column(column: exp.Column, aliases: Mapping[str, _Relation], output
 
 
 def _parameter_name(placeholder: exp.Placeholder) -> str:
-    name = placeholder.name or str(placeholder.this)
-    return name.lstrip(":")
+    name = placeholder.this
+    if not isinstance(name, str) or not _NAMED_PARAMETER.fullmatch(name):
+        raise _error(
+            "requires named :parameter placeholders.",
+            "Use a portable named binding such as :from_date; positional '?' placeholders are not supported.",
+        )
+    return name
 
 
-def _parameter_types_in_comparisons(
-    select: exp.Select,
-    aliases: Mapping[str, _Relation],
-    output_labels: set[str],
-    parameter_types: dict[str, str],
-) -> None:
-    comparison_types = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
-    for comparison in _nodes_in_scope(select, comparison_types):
-        left, right = comparison.this, comparison.expression
-        if isinstance(left, exp.Column) and isinstance(right, exp.Placeholder):
-            parameter_types[_parameter_name(right)] = _resolve_column(left, aliases, output_labels)
-        elif isinstance(right, exp.Column) and isinstance(left, exp.Placeholder):
-            parameter_types[_parameter_name(left)] = _resolve_column(right, aliases, output_labels)
+def _merge_parameter_type(parameter_types: dict[str, str], name: str, semantic_type: str) -> None:
+    if semantic_type == "unknown":
+        return
+    existing = parameter_types.get(name)
+    if existing is None:
+        parameter_types[name] = semantic_type
+        return
+    if existing != semantic_type:
+        raise _error(
+            f"uses parameter :{name} with incompatible semantic types {existing} and {semantic_type}.",
+            "Use separate named parameters for Properties with different semantic types.",
+        )
 
 
-def _nodes_in_scope(root: exp.Expression, node_types: type[exp.Expression] | tuple[type[exp.Expression], ...]) -> list[exp.Expression]:
-    """Return matching AST nodes without leaking nested query scopes upward."""
+def _excluded_scope_children(statement: exp.Expression) -> set[int]:
+    """Return query bodies whose recursive validation is owned elsewhere."""
+    excluded: set[int] = set()
+    with_expression = statement.args.get("with_")
+    if isinstance(with_expression, exp.With):
+        excluded.add(id(with_expression))
+    if isinstance(statement, exp.Select):
+        from_expression = statement.args.get("from_")
+        if isinstance(from_expression, exp.From) and from_expression.this is not None:
+            excluded.add(id(from_expression.this))
+        for join in statement.args.get("joins") or []:
+            if isinstance(join, exp.Join) and join.this is not None:
+                excluded.add(id(join.this))
+    return excluded
+
+
+def _nodes_in_scope(
+    root: exp.Expression,
+    node_types: type[exp.Expression] | tuple[type[exp.Expression], ...],
+    excluded: set[int],
+) -> list[exp.Expression]:
+    """Return nodes owned by one lexical scope without descending into queries."""
     found: list[exp.Expression] = []
 
     def visit(node: exp.Expression) -> None:
+        if node is not root and id(node) in excluded:
+            return
         if node is not root and isinstance(node, (exp.Select, exp.Union)):
             return
         if isinstance(node, node_types):
@@ -222,6 +320,213 @@ def _nodes_in_scope(root: exp.Expression, node_types: type[exp.Expression] | tup
 
     visit(root)
     return found
+
+
+def _nested_expression_queries(statement: exp.Expression, excluded: set[int]) -> list[exp.Expression]:
+    """Find scalar, IN, and EXISTS child queries exactly once in AST order."""
+    nested: list[exp.Expression] = []
+
+    def visit(node: exp.Expression) -> None:
+        if node is not statement and id(node) in excluded:
+            return
+        if node is not statement and isinstance(node, (exp.Select, exp.Union)):
+            nested.append(node)
+            return
+        for child in node.iter_expressions():
+            visit(child)
+
+    visit(statement)
+    return nested
+
+
+def _expression_type(expression: exp.Expression, scope: _Scope, output_labels: set[str]) -> str:
+    if isinstance(expression, exp.Alias):
+        return _expression_type(expression.this, scope, output_labels)
+    if isinstance(expression, exp.Column):
+        return _resolve_column(expression, scope, output_labels)
+    if isinstance(expression, exp.Paren):
+        return _expression_type(expression.this, scope, output_labels)
+    if isinstance(expression, exp.Cast):
+        data_type = expression.args.get("to")
+        if isinstance(data_type, exp.DataType):
+            cast_name = data_type.sql(dialect="").split("(", 1)[0].upper()
+            return {
+                "BOOLEAN": "bool",
+                "SMALLINT": "int",
+                "INTEGER": "int",
+                "BIGINT": "int",
+                "DECIMAL": "decimal",
+                "NUMERIC": "decimal",
+                "REAL": "float",
+                "DOUBLE": "float",
+                "FLOAT": "float",
+                "CHAR": "string",
+                "VARCHAR": "string",
+                "DATE": "date",
+                "TIME": "string",
+                "TIMESTAMP": "datetime",
+            }.get(cast_name, "unknown")
+    if isinstance(expression, exp.Literal):
+        if expression.is_string:
+            return "string"
+        return "int" if expression.is_int else "decimal"
+    if isinstance(expression, exp.Boolean):
+        return "bool"
+    return "unknown"
+
+
+def _parameter_types_in_comparisons(
+    statement: exp.Expression,
+    scope: _Scope,
+    output_labels: set[str],
+    excluded: set[int],
+    parameter_types: dict[str, str],
+) -> None:
+    comparison_types = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+    for comparison in _nodes_in_scope(statement, comparison_types, excluded):
+        left, right = comparison.this, comparison.expression
+        if isinstance(left, exp.Column) and isinstance(right, exp.Placeholder):
+            _merge_parameter_type(parameter_types, _parameter_name(right), _resolve_column(left, scope, output_labels))
+        elif isinstance(right, exp.Column) and isinstance(left, exp.Placeholder):
+            _merge_parameter_type(parameter_types, _parameter_name(left), _resolve_column(right, scope, output_labels))
+
+
+def _validate_join_metadata(join: exp.Join, target: _ScopedRelation, scope: _Scope, state: _ValidationState) -> None:
+    on = join.args.get("on")
+    if not isinstance(on, exp.Expression):
+        raise _error("requires every JOIN to have an ON predicate.", "Use JOIN Model AS alias ON an explicit relationship predicate.")
+    aliases: list[_ScopedRelation] = []
+    for column in _nodes_in_scope(on, exp.Column, set()):
+        alias = column.table
+        if not alias:
+            continue
+        relation = scope.local_aliases.get(alias)
+        if relation is not None and relation not in aliases:
+            aliases.append(relation)
+    if target not in aliases or len(aliases) != 2:
+        raise _error(
+            "requires each JOIN ON predicate to reference exactly its two local relation aliases.",
+            "Write the join predicate between the joined alias and one relation already declared in this scope.",
+        )
+    source = next(relation for relation in aliases if relation != target)
+    join_kind = str(join.args.get("side") or join.args.get("kind") or "INNER").upper()
+    state.joins.append(
+        ValidatedJoin(
+            scope_id=scope.scope_id,
+            source_alias=source.alias,
+            target_alias=target.alias,
+            source_relation_id=source.relation_id,
+            target_relation_id=target.relation_id,
+            predicate_relation_ids=tuple(relation.relation_id for relation in aliases),
+            join_kind=join_kind,
+        )
+    )
+
+
+def _validate_with(
+    statement: exp.Expression,
+    ctes: Mapping[str, _Relation],
+    catalog: SemanticCatalog,
+    state: _ValidationState,
+    query_config: QueryConfig,
+) -> dict[str, _Relation]:
+    visible_ctes = dict(ctes)
+    with_expression = statement.args.get("with_")
+    if not isinstance(with_expression, exp.With):
+        return visible_ctes
+    for cte in with_expression.expressions:
+        cte_name = cte.alias
+        if not cte_name:
+            raise _error("requires every CTE to have an alias.", "Write WITH name AS (SELECT ...).")
+        cte_query = cte.this
+        if not isinstance(cte_query, (exp.Select, exp.Union)):
+            raise _error("allows only SELECT or UNION CTE bodies.", "Use a read-only SELECT CTE body.")
+        # CTEs are non-recursive and cannot correlate to their consumer.
+        visible_ctes[cte_name] = _validate_query(cte_query, visible_ctes, {}, catalog, state, query_config)
+    return visible_ctes
+
+
+def _validate_select(
+    statement: exp.Select,
+    ctes: Mapping[str, _Relation],
+    outer_aliases: Mapping[str, _ScopedRelation],
+    catalog: SemanticCatalog,
+    state: _ValidationState,
+    query_config: QueryConfig,
+    scope: _Scope,
+) -> _Relation:
+    from_expression = statement.args.get("from_")
+    if not isinstance(from_expression, exp.From) or from_expression.this is None:
+        raise _error("requires a FROM semantic Model or CTE.", "Start the query with FROM Model AS alias.")
+    _add_source(from_expression.this, ctes, catalog, scope, state, query_config)
+
+    pending_joins: list[tuple[exp.Join, _ScopedRelation]] = []
+    for join in statement.args.get("joins") or []:
+        if not isinstance(join, exp.Join) or join.this is None:
+            raise _error("contains an invalid JOIN.", "Use JOIN Model AS alias ON a catalog-provided Link template.")
+        target = _add_source(join.this, ctes, catalog, scope, state, query_config)
+        pending_joins.append((join, target))
+
+    labels = tuple(_projection_label(projection) for projection in statement.expressions)
+    if len(labels) != len(set(labels)):
+        raise _error("requires unique projection aliases.", "Give every projected expression a distinct AS alias.")
+    output_labels = set(labels)
+    excluded = _excluded_scope_children(statement)
+
+    for column in _nodes_in_scope(statement, exp.Column, excluded):
+        _resolve_column(column, scope, output_labels)
+    _parameter_types_in_comparisons(statement, scope, output_labels, excluded, state.parameter_types)
+    for join, target in pending_joins:
+        _validate_join_metadata(join, target, scope, state)
+
+    columns = {
+        label: _expression_type(projection.this, scope, output_labels)
+        for label, projection in zip(labels, statement.expressions, strict=True)
+    }
+    for nested in _nested_expression_queries(statement, excluded):
+        _validate_query(nested, dict(ctes), scope.visible_aliases(), catalog, state, query_config)
+    return _Relation(columns)
+
+
+def _combine_union_columns(left: _Relation, right: _Relation) -> _Relation:
+    if tuple(left.columns) != tuple(right.columns):
+        raise _error("requires UNION branches to have matching explicit output aliases.", "Give both UNION branches the same ordered AS aliases.")
+    return _Relation(
+        {
+            label: left.columns[label] if left.columns[label] == right.columns[label] else "unknown"
+            for label in left.columns
+        }
+    )
+
+
+def _validate_query(
+    statement: exp.Expression,
+    ctes: Mapping[str, _Relation],
+    outer_aliases: Mapping[str, _ScopedRelation],
+    catalog: SemanticCatalog,
+    state: _ValidationState,
+    query_config: QueryConfig,
+) -> _Relation:
+    """Validate one AST query node, recursively owning every nested scope once."""
+    existing = state.processed_relations.get(id(statement))
+    if existing is not None:
+        return existing
+    if not isinstance(statement, (exp.Select, exp.Union)):
+        raise _error("allows only SELECT or UNION query scopes.", "Use a read-only SELECT or UNION subquery.")
+
+    # Allocate before CTE recursion: the root stays scope_0 even when a CTE is
+    # visited before its consumer.
+    scope = state.new_scope(outer_aliases)
+    _scope_budgets(statement, query_config)
+    visible_ctes = _validate_with(statement, ctes, catalog, state, query_config)
+    if isinstance(statement, exp.Union):
+        left = _validate_query(statement.left, dict(visible_ctes), outer_aliases, catalog, state, query_config)
+        right = _validate_query(statement.right, dict(visible_ctes), outer_aliases, catalog, state, query_config)
+        relation = _combine_union_columns(left, right)
+    else:
+        relation = _validate_select(statement, visible_ctes, outer_aliases, catalog, state, query_config, scope)
+    state.processed_relations[id(statement)] = relation
+    return relation
 
 
 def _validate_parameters(parameters: Mapping[str, object], parameter_types: Mapping[str, str]) -> None:
@@ -237,7 +542,7 @@ def _validate_parameters(parameters: Mapping[str, object], parameter_types: Mapp
         raise _error(f"has unknown parameter(s): {names}.", "Remove parameters that are not referenced by this Modeled SQL query.")
     for name, semantic_type in parameter_types.items():
         adapter = _TYPE_ADAPTERS.get(semantic_type.lower())
-        if adapter is None or semantic_type == "unknown":
+        if adapter is None:
             continue
         try:
             adapter.validate_python(parameters[name])
@@ -246,59 +551,6 @@ def _validate_parameters(parameters: Mapping[str, object], parameter_types: Mapp
                 f"has invalid value for parameter :{name}; expected {semantic_type}.",
                 f"Pass a value compatible with the semantic Property type {semantic_type}.",
             ) from exc
-
-
-def _validate_query(
-    statement: exp.Expression,
-    ctes: dict[str, _Relation],
-    catalog: SemanticCatalog,
-    model_aliases: dict[str, str],
-    joins: list[ValidatedJoin],
-) -> _Relation:
-    if isinstance(statement, exp.Union):
-        left = _validate_query(statement.left, dict(ctes), catalog, model_aliases, joins)
-        right = _validate_query(statement.right, dict(ctes), catalog, model_aliases, joins)
-        if tuple(left.columns) != tuple(right.columns):
-            raise _error("requires UNION branches to have matching explicit output aliases.", "Give both UNION branches the same ordered AS aliases.")
-        return left
-    assert isinstance(statement, exp.Select)
-
-    with_expression = statement.args.get("with_")
-    if isinstance(with_expression, exp.With):
-        for cte in with_expression.expressions:
-            cte_name = cte.alias
-            if not cte_name:
-                raise _error("requires every CTE to have an alias.", "Write WITH name AS (SELECT ...).")
-            cte_query = cte.this
-            if not isinstance(cte_query, (exp.Select, exp.Union)):
-                raise _error("allows only SELECT or UNION CTE bodies.", "Use a read-only SELECT CTE body.")
-            ctes[cte_name] = _validate_query(cte_query, dict(ctes), catalog, model_aliases, joins)
-
-    aliases: dict[str, _Relation] = {}
-    from_expression = statement.args.get("from_")
-    if not isinstance(from_expression, exp.From) or from_expression.this is None:
-        raise _error("requires a FROM semantic Model or CTE.", "Start the query with FROM Model AS alias.")
-    _relation_from_source(from_expression.this, ctes, catalog, aliases, model_aliases, joins)
-
-    for join in statement.args.get("joins") or []:
-        if not isinstance(join, exp.Join) or join.this is None:
-            raise _error("contains an invalid JOIN.", "Use JOIN Model AS alias ON a catalog-provided Link template.")
-        source_alias = next(reversed(aliases))
-        _relation_from_source(join.this, ctes, catalog, aliases, model_aliases, joins)
-        joins.append(ValidatedJoin(source_alias, next(reversed(aliases))))
-
-    labels = tuple(_projection_label(projection) for projection in statement.expressions)
-    if len(labels) != len(set(labels)):
-        raise _error("requires unique projection aliases.", "Give every projected expression a distinct AS alias.")
-    output_labels = set(labels)
-
-    for column in _nodes_in_scope(statement, exp.Column):
-        _resolve_column(column, aliases, output_labels)
-    parameter_types: dict[str, str] = {}
-    _parameter_types_in_comparisons(statement, aliases, output_labels, parameter_types)
-    # Stash local parameter types for the caller without widening the relation API.
-    statement.meta["oda_parameter_types"] = parameter_types
-    return _Relation({label: "unknown" for label in labels})
 
 
 def parse_and_validate_modeled_sql(
@@ -320,27 +572,29 @@ def parse_and_validate_modeled_sql(
         raise _error("accepts exactly one statement.", "Send one SELECT or UNION query; do not separate statements with semicolons.")
     statement = statements[0]
     validate_read_profile(statement)
-    outer_limit = _outer_budgets(statement, query_config)
-    model_aliases: dict[str, str] = {}
-    joins: list[ValidatedJoin] = []
-    relation = _validate_query(statement, {}, catalog, model_aliases, joins)
-    parameter_types: dict[str, str] = {}
-    for select in _selects(statement):
-        parameter_types.update(select.meta.get("oda_parameter_types", {}))
+    for placeholder in statement.find_all(exp.Placeholder):
+        _parameter_name(placeholder)
+
+    state = _ValidationState()
+    relation = _validate_query(statement, {}, {}, catalog, state, query_config)
     placeholders = {_parameter_name(item) for item in statement.find_all(exp.Placeholder)}
-    unresolved = placeholders - set(parameter_types)
+    unresolved = placeholders - set(state.parameter_types)
     if unresolved:
         names = ", ".join(sorted(unresolved))
         raise _error(
             f"cannot infer a semantic type for parameter(s): {names}.",
             "Compare each named parameter directly with one qualified public Property.",
         )
-    _validate_parameters(parameters, parameter_types)
+    _validate_parameters(parameters, state.parameter_types)
+    outer_limit = _literal_integer(
+        statement.args["limit"].expression if isinstance(statement.args.get("limit"), exp.Limit) else None,
+        "LIMIT",
+    )
     return ValidatedModeledQuery(
         ast=statement,
         output_labels=tuple(relation.columns),
-        parameter_types=parameter_types,
+        parameter_types=state.parameter_types,
         outer_limit=outer_limit,
-        model_aliases=model_aliases,
-        validated_joins=tuple(joins),
+        model_aliases=state.model_aliases,
+        validated_joins=tuple(state.joins),
     )
