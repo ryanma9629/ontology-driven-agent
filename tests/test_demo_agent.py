@@ -527,6 +527,57 @@ def test_public_query_trace_uses_an_allowlisted_event_dto() -> None:
     assert physical_token not in json.dumps(finished)
 
 
+def test_unexpected_tool_error_is_sanitized_for_agent_and_trace() -> None:
+    """Unexpected service exceptions never cross the agent's public boundary."""
+    from oda.agent import Conversation
+
+    secret_dsn = "postgresql://secret-user:secret-password@db/oda"
+    physical_sql = "SELECT * FROM physical_customer__do_not_publish"
+    leaked_text = f"adapter failed: {secret_dsn}; {physical_sql}"
+    requests: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class Service:
+        @contextmanager
+        def trace_listener(self, _listener):
+            yield
+
+        def query(self, *_args, **_kwargs):
+            raise RuntimeError(leaked_text)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1",
+                        "parameters": {},
+                    }}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("safe recovery"))
+
+    answer = Conversation(
+        Service(),  # type: ignore[arg-type]
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).ask("run a query")
+
+    assert answer == "safe recovery"
+    finished = next(payload for kind, payload in events if kind == "tool_finished")
+    assert finished["result"] == {
+        "ok": False,
+        "error": {"code": "internal_error", "message": "internal error"},
+    }
+    tool_message = next(message for message in requests[1]["messages"] if message["role"] == "tool")
+    assert json.loads(tool_message["content"]) == finished["result"]
+    public_values = json.dumps({"tool": finished, "client": tool_message})
+    assert secret_dsn not in public_values
+    assert physical_sql not in public_values
+
+
 def test_trace_pairs_tool_lifecycle_before_the_next_llm_request(service) -> None:
     """Tool lifecycle events belong to the current agent turn and are ordered."""
     from oda.agent import Conversation

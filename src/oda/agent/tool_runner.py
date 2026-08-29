@@ -183,11 +183,11 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             "ok": False,
             "error": error,
         }
-    except Exception as exc:  # noqa: BLE001 - the model should see failures as data
+    except Exception:  # noqa: BLE001 - the model should see failures as data
         logger.exception("tool %s failed", name)
         return {
             "ok": False,
-            "error": {"code": "internal_error", "message": str(exc)[:200]},
+            "error": {"code": "internal_error", "message": "internal error"},
         }
 
 
