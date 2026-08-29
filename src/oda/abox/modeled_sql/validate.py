@@ -79,6 +79,7 @@ class _PendingThroughJoin:
 
     source: _ScopedRelation
     bridge: _ScopedRelation
+    join_kind: str
     template: JoinTemplate
     navigation: Navigation
 
@@ -761,6 +762,7 @@ def _through_start(
     bridge: _ScopedRelation,
     catalog: SemanticCatalog,
     terms: tuple[exp.Expression, ...],
+    join_kind: str,
 ) -> tuple[_PendingThroughJoin, frozenset[int]]:
     template = bridge.relation.bridge_template
     assert template is not None
@@ -786,6 +788,7 @@ def _through_start(
         _PendingThroughJoin(
             source=source,
             bridge=bridge,
+            join_kind=join_kind,
             template=template,
             navigation=catalog.navigation(template.source_model, template.navigation_name),
         ),
@@ -820,6 +823,11 @@ def _through_finish(
             "requires the full canonical Link bridge template for a through relationship.",
             "Use every generated bridge-to-target equality and no additional ON predicate.",
         )
+    if join_kind != pending.join_kind:
+        raise _error(
+            "requires both hops of a through relationship to use the same JOIN kind.",
+            "Use INNER JOIN for both hops or LEFT JOIN for both hops of the generated Link fragment.",
+        )
     state.joins.append(
         ValidatedJoin(
             scope_id=scope.scope_id,
@@ -832,7 +840,7 @@ def _through_finish(
                 source.relation_id,
                 target.relation_id,
             ),
-            join_kind=join_kind,
+            join_kind=pending.join_kind,
             template=pending.template,
             navigation=pending.navigation,
         )
@@ -856,7 +864,7 @@ def _validate_join_metadata(
                 "requires the full canonical Link bridge template for a through relationship.",
                 "A generated bridge must start from its declared source Model.",
             )
-        pending, allowed = _through_start(source, target, catalog, terms)
+        pending, allowed = _through_start(source, target, catalog, terms, join_kind)
         return allowed, pending
 
     if source.relation.bridge_template is not None:

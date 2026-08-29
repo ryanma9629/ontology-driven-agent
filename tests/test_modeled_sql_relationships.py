@@ -474,6 +474,59 @@ def test_through_link_requires_and_records_the_complete_generated_bridge(query_c
     assert [(join.source_alias, join.target_alias, join.template.navigation_name) for join in inverse.validated_joins] == [
         ("a", "u", "users")
     ]
+    assert forward.validated_joins[0].join_kind == "INNER"
+    assert inverse.validated_joins[0].join_kind == "INNER"
+
+    forward_left = parse_and_validate_modeled_sql(
+        "SELECT u.user_id AS user_id, a.account_id AS account_id "
+        "FROM User AS u "
+        "LEFT JOIN __oda_bridge_user_accounts AS ua "
+        "ON u.__oda_user_id = ua.__oda_bridge_source_user_id "
+        "LEFT JOIN Account AS a "
+        "ON ua.__oda_bridge_target_account_id = a.__oda_account_id",
+        {},
+        catalog,
+        query_config,
+    )
+    inverse_left = parse_and_validate_modeled_sql(
+        "SELECT a.account_id AS account_id, u.user_id AS user_id "
+        "FROM Account AS a "
+        "LEFT JOIN __oda_bridge_account_users AS au "
+        "ON a.__oda_account_id = au.__oda_bridge_source_account_id "
+        "LEFT JOIN User AS u "
+        "ON au.__oda_bridge_target_user_id = u.__oda_user_id",
+        {},
+        catalog,
+        query_config,
+    )
+    assert forward_left.validated_joins[0].join_kind == "LEFT"
+    assert inverse_left.validated_joins[0].join_kind == "LEFT"
+
+    with pytest.raises(OdaError, match="same JOIN kind"):
+        parse_and_validate_modeled_sql(
+            "SELECT u.user_id AS user_id, a.account_id AS account_id "
+            "FROM User AS u "
+            "INNER JOIN __oda_bridge_user_accounts AS ua "
+            "ON u.__oda_user_id = ua.__oda_bridge_source_user_id "
+            "LEFT JOIN Account AS a "
+            "ON ua.__oda_bridge_target_account_id = a.__oda_account_id",
+            {},
+            catalog,
+            query_config,
+        )
+
+    with pytest.raises(OdaError, match="same JOIN kind"):
+        parse_and_validate_modeled_sql(
+            "SELECT a.account_id AS account_id, u.user_id AS user_id "
+            "FROM Account AS a "
+            "LEFT JOIN __oda_bridge_account_users AS au "
+            "ON a.__oda_account_id = au.__oda_bridge_source_account_id "
+            "INNER JOIN User AS u "
+            "ON au.__oda_bridge_target_user_id = u.__oda_user_id",
+            {},
+            catalog,
+            query_config,
+        )
 
     with pytest.raises(OdaError, match="full canonical Link bridge"):
         parse_and_validate_modeled_sql(
