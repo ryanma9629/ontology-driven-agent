@@ -196,6 +196,14 @@ def _table_relation(table: exp.Table, ctes: Mapping[str, _Relation], catalog: Se
     return _Relation({column.name: column.type for column in model.columns}, model)
 
 
+def _reject_alias_column_list(alias: exp.TableAlias) -> None:
+    if alias.args.get("columns"):
+        raise _error(
+            "does not allow alias column lists.",
+            "Expose columns with explicit SELECT AS aliases instead of source or CTE alias column lists.",
+        )
+
+
 def _add_source(
     source: exp.Expression,
     ctes: Mapping[str, _Relation],
@@ -208,9 +216,13 @@ def _add_source(
         explicit_alias = source.args.get("alias")
         if not isinstance(explicit_alias, exp.TableAlias):
             raise _error("requires an explicit alias for every Model or CTE.", "Write FROM Model AS alias.")
+        _reject_alias_column_list(explicit_alias)
         alias = source.alias
         relation = _table_relation(source, ctes, catalog)
     elif isinstance(source, exp.Subquery):
+        explicit_alias = source.args.get("alias")
+        if isinstance(explicit_alias, exp.TableAlias):
+            _reject_alias_column_list(explicit_alias)
         alias = source.alias
         if not alias:
             raise _error("requires an alias for every subquery.", "Write FROM (SELECT ...) AS alias.")
@@ -233,6 +245,11 @@ def _add_source(
 
 
 def _resolve_column(column: exp.Column, scope: _Scope, output_labels: set[str]) -> str:
+    if column.args.get("db") or column.args.get("catalog"):
+        raise _error(
+            "does not allow qualified column identifiers.",
+            "Qualify Properties only with their declared Model, CTE, or subquery alias.",
+        )
     alias = column.table
     name = column.name
     if not alias:
@@ -434,10 +451,17 @@ def _validate_with(
     with_expression = statement.args.get("with_")
     if not isinstance(with_expression, exp.With):
         return visible_ctes
+    declared_cte_names: set[str] = set()
     for cte in with_expression.expressions:
         cte_name = cte.alias
         if not cte_name:
             raise _error("requires every CTE to have an alias.", "Write WITH name AS (SELECT ...).")
+        if cte_name in declared_cte_names:
+            raise _error(f"reuses CTE alias {cte_name!r}.", "Use a distinct alias for every CTE in one WITH clause.")
+        declared_cte_names.add(cte_name)
+        cte_alias = cte.args.get("alias")
+        if isinstance(cte_alias, exp.TableAlias):
+            _reject_alias_column_list(cte_alias)
         cte_query = cte.this
         if not isinstance(cte_query, (exp.Select, exp.Union)):
             raise _error("allows only SELECT or UNION CTE bodies.", "Use a read-only SELECT CTE body.")
@@ -458,26 +482,28 @@ def _validate_select(
     from_expression = statement.args.get("from_")
     if not isinstance(from_expression, exp.From) or from_expression.this is None:
         raise _error("requires a FROM semantic Model or CTE.", "Start the query with FROM Model AS alias.")
-    _add_source(from_expression.this, ctes, catalog, scope, state, query_config)
-
-    pending_joins: list[tuple[exp.Join, _ScopedRelation]] = []
-    for join in statement.args.get("joins") or []:
-        if not isinstance(join, exp.Join) or join.this is None:
-            raise _error("contains an invalid JOIN.", "Use JOIN Model AS alias ON a catalog-provided Link template.")
-        target = _add_source(join.this, ctes, catalog, scope, state, query_config)
-        pending_joins.append((join, target))
-
     labels = tuple(_projection_label(projection) for projection in statement.expressions)
     if len(labels) != len(set(labels)):
         raise _error("requires unique projection aliases.", "Give every projected expression a distinct AS alias.")
     output_labels = set(labels)
+    _add_source(from_expression.this, ctes, catalog, scope, state, query_config)
+
+    for join in statement.args.get("joins") or []:
+        if not isinstance(join, exp.Join) or join.this is None:
+            raise _error("contains an invalid JOIN.", "Use JOIN Model AS alias ON a catalog-provided Link template.")
+        target = _add_source(join.this, ctes, catalog, scope, state, query_config)
+        on = join.args.get("on")
+        if isinstance(on, exp.Expression):
+            for column in _nodes_in_scope(on, exp.Column, set()):
+                _resolve_column(column, scope, output_labels)
+            for nested in _nested_expression_queries(on, set()):
+                _validate_query(nested, dict(ctes), scope.visible_aliases(), catalog, state, query_config)
+        _validate_join_metadata(join, target, scope, state)
     excluded = _excluded_scope_children(statement)
 
     for column in _nodes_in_scope(statement, exp.Column, excluded):
         _resolve_column(column, scope, output_labels)
     _parameter_types_in_comparisons(statement, scope, output_labels, excluded, state.parameter_types)
-    for join, target in pending_joins:
-        _validate_join_metadata(join, target, scope, state)
 
     columns = {
         label: _expression_type(projection.this, scope, output_labels)

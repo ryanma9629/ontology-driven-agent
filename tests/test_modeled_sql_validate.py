@@ -385,3 +385,73 @@ def test_keeps_same_aliases_distinct_between_nested_scopes(catalog, query_config
         "scope_0.i": "Invoice",
         "scope_1.i": "Invoice",
     }
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT secret.i.invoice_id AS invoice_id FROM Invoice AS i",
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "WHERE EXISTS ("
+            "SELECT secret.c.customer_id AS customer_id FROM Customer AS c"
+            ")"
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "JOIN Customer AS c ON secret.i.invoice_id = c.customer_id"
+        ),
+    ],
+)
+def test_rejects_qualified_columns_in_root_nested_and_join_scopes(sql, catalog, query_config) -> None:
+    """Physical database/schema qualifiers must never survive to SQL rewrite."""
+    with pytest.raises(OdaError, match="qualified column identifiers"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_rejects_join_on_reference_to_a_later_alias(catalog, query_config) -> None:
+    """The first JOIN ON may only see prior sources plus its own target."""
+    sql = (
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "JOIN Customer AS c ON j.invoice_id = c.customer_id "
+        "JOIN Invoice AS j ON i.invoice_id = j.invoice_id"
+    )
+
+    with pytest.raises(OdaError, match="unknown alias 'j'"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_rejects_join_on_subquery_reference_to_a_later_alias(catalog, query_config) -> None:
+    """A correlated subquery in ON has the same declaration-order scope."""
+    sql = (
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "JOIN Customer AS c ON i.invoice_id = c.customer_id AND EXISTS ("
+        "SELECT x.invoice_id AS invoice_id FROM Invoice AS x "
+        "WHERE j.invoice_id = x.invoice_id"
+        ") "
+        "JOIN Invoice AS j ON i.invoice_id = j.invoice_id"
+    )
+
+    with pytest.raises(OdaError, match="unknown alias 'j'"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i(fake)",
+        (
+            "WITH q(x) AS (SELECT i.invoice_id AS d FROM Invoice AS i) "
+            "SELECT q.d AS d FROM q AS q"
+        ),
+        (
+            "WITH q AS (SELECT i.invoice_id AS id FROM Invoice AS i), "
+            "q AS (SELECT c.customer_id AS id FROM Customer AS c) "
+            "SELECT q.id AS id FROM q AS q"
+        ),
+    ],
+)
+def test_rejects_alias_column_lists_and_duplicate_cte_names(sql, catalog, query_config) -> None:
+    """Accepted aliases must expose exactly the columns used for validation."""
+    with pytest.raises(OdaError, match="alias column list|reuses CTE alias"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)

@@ -278,6 +278,11 @@ def validate_read_profile(statement: exp.Expression) -> None:
                 "does not allow physical or qualified table identifiers.",
                 "Use an exact semantic Model name from the T-Box, without database or schema qualification.",
             )
+        if isinstance(node, exp.Column) and (node.args.get("db") or node.args.get("catalog")):
+            raise _profile_error(
+                "does not allow qualified column identifiers.",
+                "Qualify Properties only with their declared Model, CTE, or subquery alias.",
+            )
         if isinstance(node, exp.With) and node.args.get("recursive"):
             raise _profile_error(
                 "does not allow recursive CTEs.",
