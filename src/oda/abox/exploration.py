@@ -368,15 +368,23 @@ class ExplorationOperations:
         }
 
     def _incoming_links(self, concept: str) -> list[dict]:
-        return [
-            {
+        incoming = []
+        for navigation in self._catalog.navigations:
+            if navigation.target_model != concept:
+                continue
+            definition = {
                 "link": navigation.name,
                 "from": navigation.source_model,
-                "cardinality": navigation.cardinality or navigation.targets_per_source,
+                "direction": "inverse" if navigation.is_inverse else "forward",
             }
-            for navigation in self._catalog.navigations
-            if navigation.target_model == concept and not navigation.is_inverse
-        ]
+            if navigation.targets_per_source is not None:
+                definition["targets_per_source"] = navigation.targets_per_source
+                definition["sources_per_target"] = navigation.sources_per_target
+            else:
+                # Versions 1–3 remain loadable through catalog normalization.
+                definition["cardinality"] = navigation.cardinality
+            incoming.append(definition)
+        return incoming
 
     def _modeled_sql_definition(self, model: SemanticModel) -> dict[str, Any]:
         links = {}

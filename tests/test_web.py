@@ -118,7 +118,10 @@ def _app_with_rules(engine):
             "domains": ["sales"],
         }),
     }
-    rule_tbox = tbox.model_copy(update={"version": 3, "rules": rules})
+    # Rules are supported by v4.  Do not relabel a v4 canonical-Link T-Box as
+    # legacy, because that would ask the catalog to resolve nonexistent legacy
+    # LinkSource mappings.
+    rule_tbox = tbox.model_copy(update={"rules": rules})
     created_services = []
 
     def service_factory(tbox_path, abox, embedding_cfg):
@@ -622,7 +625,7 @@ def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:
     assert body["config"]["abox"] == "configured"
     assert body["readiness"]["ok"] is True
     assert body["tbox"]["summary"]["object_types"] == 10
-    assert body["tbox"]["summary"]["properties"] == 56
+    assert body["tbox"]["summary"]["properties"] == 65
     assert any(domain["name"] == "catalog" for domain in body["tbox"]["domains"])
     track = next(concept for concept in body["tbox"]["concepts"] if concept["name"] == "Track")
     assert track["source"] == "chinook.track"

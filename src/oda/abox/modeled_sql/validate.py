@@ -330,14 +330,18 @@ def _scope_budgets(statement: exp.Expression, query_config: QueryConfig) -> int 
     scope_limit = _literal_integer(limit.expression if isinstance(limit, exp.Limit) else None, "LIMIT")
     scope_offset = _literal_integer(offset.expression if isinstance(offset, exp.Offset) else None, "OFFSET")
     if scope_limit is not None and scope_limit > query_config.max_rows:
-        raise _error(
+        raise OdaError(
+            "query_too_expensive",
             f"LIMIT {scope_limit} exceeds query.max_rows ({query_config.max_rows}).",
             f"Lower LIMIT to at most {query_config.max_rows} in every query scope.",
+            {"budget": "max_rows"},
         )
     if scope_offset is not None and scope_offset > query_config.max_offset:
-        raise _error(
+        raise OdaError(
+            "query_too_expensive",
             f"OFFSET {scope_offset} exceeds query.max_offset ({query_config.max_offset}).",
             f"Lower OFFSET to at most {query_config.max_offset} in every query scope.",
+            {"budget": "max_offset"},
         )
     return scope_limit
 

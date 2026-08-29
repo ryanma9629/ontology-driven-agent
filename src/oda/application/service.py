@@ -276,13 +276,7 @@ class OdaService:
                     "name": card.name,
                     "domains": list(card.domains),
                     "description": card.description,
-                    "payload": {
-                        **card.payload,
-                        **({"links": {
-                        name: {"target": target, "cardinality": cardinality}
-                        for name, (target, cardinality) in card.payload.get("links", {}).items()
-                        }} if card.kind == "object_type" else {}),
-                    },
+                    "payload": card.payload,
                     "score": card.score,
                 }
                 for card in result.cards

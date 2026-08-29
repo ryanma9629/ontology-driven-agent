@@ -451,8 +451,30 @@ def test_profile_property_values_unknown(service) -> None:
 def test_expand_includes_incoming_links_and_row_count(service) -> None:
     concept = service.expand("Track")["concept"]
     incoming = concept["incoming_links"]
-    assert {"link": "tracks", "from": "Album", "cardinality": "1:N"} in incoming
-    assert {"link": "track", "from": "InvoiceLine", "cardinality": "N:1"} in incoming
+    # A v4 canonical Link exposes both navigation roles.  Incoming metadata
+    # retains the directional role and its two-sided multiplicity rather than
+    # fabricating a legacy 1:N/N:1 label.
+    assert {
+        "link": "tracks",
+        "from": "Album",
+        "direction": "inverse",
+        "targets_per_source": "zero_or_many",
+        "sources_per_target": "zero_or_one",
+    } in incoming
+    assert {
+        "link": "tracks",
+        "from": "Playlist",
+        "direction": "forward",
+        "targets_per_source": "zero_or_many",
+        "sources_per_target": "zero_or_many",
+    } in incoming
+    assert {
+        "link": "track",
+        "from": "InvoiceLine",
+        "direction": "forward",
+        "targets_per_source": "exactly_one",
+        "sources_per_target": "zero_or_many",
+    } in incoming
     assert concept["row_count"] == 3503
 
 

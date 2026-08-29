@@ -143,7 +143,13 @@ def test_card_contents(indexed, tbox, snapshot_hash) -> None:
     card = indexed.recall(tbox, snapshot_hash, "Invoice").cards[0]
     assert card.kind == "object_type"
     assert card.payload["properties"]["total"] == "decimal"
-    assert card.payload["links"]["customer"] == ("Customer", "N:1")
+    assert card.payload["links"]["customer"] == {
+        "target": "Customer",
+        "multiplicity": {
+            "targets_per_source": "exactly_one",
+            "sources_per_target": "zero_or_many",
+        },
+    }
     assert card.description
 
 

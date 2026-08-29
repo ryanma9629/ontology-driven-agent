@@ -513,6 +513,27 @@ def test_rejects_out_of_profile_limits_and_semantic_names(sql, message, catalog,
 
 
 @pytest.mark.parametrize(
+    ("sql", "budget"),
+    [
+        ("SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 21", "max_rows"),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1 OFFSET 51",
+            "max_offset",
+        ),
+    ],
+)
+def test_rejects_static_query_budget_with_the_public_budget_error(
+    sql, budget, catalog, query_config
+) -> None:
+    """Static guardrails are distinct from syntactic/semantic validation."""
+    with pytest.raises(OdaError) as error:
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+    assert error.value.code == "query_too_expensive"
+    assert error.value.details == {"budget": budget}
+
+
+@pytest.mark.parametrize(
     "sql",
     [
         (

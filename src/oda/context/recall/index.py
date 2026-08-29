@@ -23,7 +23,7 @@ from typing import Any, Literal, Optional, Sequence
 
 import sqlalchemy as sa
 
-from ...tbox.model import TBox
+from ...tbox.model import LinkDef, TBox
 from .embed import Embedder
 from .errors import RecallError
 
@@ -351,7 +351,19 @@ class RecallIndex:
             name=name,
             domains=(ot.domain,) if ot.domain else (),
             description=ot.description,
-            payload={"domain": ot.domain, "properties": {p: prop.type for p, prop in ot.properties.items() if prop.visibility == "public"}, "links": {l: (link.target, link.cardinality) for l, link in ot.links.items()}, "actions": {a: action.description for a, action in ot.actions.items()}},
+            payload={
+                "domain": ot.domain,
+                "properties": {
+                    property_name: prop.type
+                    for property_name, prop in ot.properties.items()
+                    if prop.visibility == "public"
+                },
+                "links": {
+                    link_name: _link_card_payload(link)
+                    for link_name, link in ot.links.items()
+                },
+                "actions": {action_name: action.description for action_name, action in ot.actions.items()},
+            },
             score=score,
         )
 
@@ -361,6 +373,21 @@ class RecallIndex:
             + json.dumps(card.payload, sort_keys=True)
         )
         return len(text) // 4 + 1
+
+
+def _link_card_payload(link: LinkDef) -> dict[str, Any]:
+    """Return the compact semantic Link contract for one recall card.
+
+    A v4 Link has no legacy ``cardinality`` field: its two dimensions are
+    distinct relationship facts.  Keep the old field only for a legacy T-Box
+    that is still accepted during normalization.
+    """
+    payload = {"target": link.target}
+    if link.multiplicity is not None:
+        payload["multiplicity"] = link.multiplicity.model_dump()
+    else:
+        payload["cardinality"] = link.cardinality
+    return payload
 
 
 def _vector_literal(vector: Sequence[float]) -> str:

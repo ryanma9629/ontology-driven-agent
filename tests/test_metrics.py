@@ -98,7 +98,9 @@ def test_runtime_truncation_is_counted_by_reason(engine) -> None:
         {"sql": "SELECT i.billing_address AS billing_address FROM Invoice AS i LIMIT 5", "parameters": {}},
     ).json()
 
-    assert "response_bytes" in body["data"]["truncation_reasons"]
+    # Runtime reasons are intentionally a bounded metrics-only dimension.  The
+    # public Modeled SQL result contract exposes only the truncation fact.
+    assert body["data"]["truncated"] is True
     assert 'oda_query_truncations_total{reason="response_bytes"} 1' in client.get("/metrics").text
 
 

@@ -249,12 +249,9 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
                 "parameters": {},
             },
             "error_code": "validation_error",
-            "message": "unknown semantic Model 'Nope'",
-            "hint": (
-                "Retry query_abox with one read-only Modeled SQL statement using exact T-Box "
-                "Model and Property names, explicit projection aliases, and a separate "
-                "parameters object. Use get_ontology_entity to inspect available fields and Links."
-            ),
+            "message": "Modeled SQL references unknown semantic Model 'Nope'.",
+            "hint": "Use an exact Model name returned by T-Box recall or get_ontology_entity; "
+            "never use a physical table name.",
             "repaired": True,
         }
     ]

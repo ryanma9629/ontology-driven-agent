@@ -230,8 +230,19 @@ def create_web_app(
                         {
                             "name": link_name,
                             "target": link.target,
-                            "cardinality": link.cardinality,
-                            "inverse": link.inverse,
+                            **({"cardinality": link.cardinality} if link.cardinality is not None else {}),
+                            **(
+                                {"multiplicity": link.multiplicity.model_dump()}
+                                if link.multiplicity is not None
+                                else {}
+                            ),
+                            "inverse": (
+                                link.inverse
+                                if isinstance(link.inverse, str)
+                                else link.inverse.model_dump()
+                                if link.inverse is not None
+                                else None
+                            ),
                             "description": link.description,
                         }
                         for link_name, link in object_type.links.items()
@@ -325,8 +336,10 @@ def create_web_app(
         for object_type in tbox.object_types.values():
             schemas.add(_source_schema(object_type.source))
             for link in object_type.links.values():
-                if link.source.join_table is not None:
+                if link.source is not None and link.source.join_table is not None:
                     schemas.add(_source_schema(link.source.join_table))
+                if link.binding is not None and link.binding.through is not None:
+                    schemas.add(_source_schema(link.binding.through.join_table))
         return sorted(schemas)
 
     def _source_schema(source: str) -> str:

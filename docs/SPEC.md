@@ -309,6 +309,8 @@ ANSI-like portable syntax, not a multi-database execution promise.
 
 Eight tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 `get_ontology_entity` also returns `incoming_links` (reverse edges) and `row_count`.
+Each v4 incoming edge carries its role direction and both multiplicity
+dimensions; generated inverse navigations are ordinary reverse edges.
 
 | Tool | Purpose | Returns |
 |---|---|---|
@@ -321,7 +323,10 @@ Eight tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 | `list_ontology_entities` | List domains, object types, or Rules [experimental] | `{domains?: [...], concepts: [...]}` |
 | `inspect_abox` | A-Box inspection with `mode=sample|stats|values` | `{items: [...]}`, property statistics, or `{values: [...]}` / `{properties: ...}` |
 
-**ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
+**ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, multiplicity}}, actions: {name→summary}, score}`.
+For a v4 Link, `multiplicity` contains `targets_per_source` and
+`sources_per_target`; the legacy `cardinality` field appears only while an
+accepted v1–v3 T-Box is being normalized.
 
 There is **no automatic T-Box injection** at session start; recall is the sole discovery primitive. Rationale: [`0007-recall-is-the-only-discovery-primitive.md`](./adr/0007-recall-is-the-only-discovery-primitive.md).
 
