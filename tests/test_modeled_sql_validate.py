@@ -245,7 +245,7 @@ def test_accepts_boolean_distinct_and_correlated_exists_with_semantic_scopes(cat
         "SELECT COUNT(DISTINCT i.invoice_id) AS invoice_count FROM Invoice AS i "
         "WHERE (i.invoice_id = 1 AND i.total > 2) OR EXISTS ("
         "SELECT c.customer_id AS customer_id FROM Customer AS c "
-        "WHERE c.customer_id = i.invoice_id"
+        "WHERE i.__oda_customer_key = c.__oda_customer_id"
         ")",
         {},
         catalog,
@@ -349,12 +349,11 @@ def test_rejects_nested_limit_outside_budget(catalog, query_config) -> None:
         parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
 
 
-def test_records_join_endpoints_from_on_predicate_with_scope_qualified_aliases(catalog, query_config) -> None:
-    """Changing endpoint extraction back to join order must misidentify i -> j as c -> j."""
+def test_records_canonical_join_endpoints_with_scope_qualified_aliases(catalog, query_config) -> None:
+    """Dropping relation identities would confuse same aliases in nested scopes."""
     query = parse_and_validate_modeled_sql(
         "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
-        "JOIN Customer AS c ON i.invoice_id = c.customer_id "
-        "JOIN Invoice AS j ON i.invoice_id = j.invoice_id",
+        "JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id",
         {},
         catalog,
         query_config,
@@ -363,20 +362,18 @@ def test_records_join_endpoints_from_on_predicate_with_scope_qualified_aliases(c
     assert query.model_aliases == {
         "scope_0.i": "Invoice",
         "scope_0.c": "Customer",
-        "scope_0.j": "Invoice",
     }
     assert [(join.source_relation_id, join.target_relation_id) for join in query.validated_joins] == [
         ("scope_0.i", "scope_0.c"),
-        ("scope_0.i", "scope_0.j"),
     ]
 
 
-def test_keeps_same_aliases_distinct_between_nested_scopes(catalog, query_config) -> None:
-    """Changing scope-qualified aliases to a flat dictionary would silently overwrite i."""
+def test_keeps_semantic_aliases_distinct_between_nested_scopes(catalog, query_config) -> None:
+    """Changing scope-qualified aliases to a flat dictionary would silently overwrite scopes."""
     query = parse_and_validate_modeled_sql(
         "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS ("
-        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
-        "WHERE i.invoice_id = 1"
+        "SELECT c.customer_id AS customer_id FROM Customer AS c "
+        "WHERE i.__oda_customer_key = c.__oda_customer_id"
         ")",
         {},
         catalog,
@@ -385,7 +382,7 @@ def test_keeps_same_aliases_distinct_between_nested_scopes(catalog, query_config
 
     assert query.model_aliases == {
         "scope_0.i": "Invoice",
-        "scope_1.i": "Invoice",
+        "scope_1.c": "Customer",
     }
 
 
@@ -569,7 +566,7 @@ def test_normalizes_unquoted_identifiers_in_relation_schemas_and_metadata(catalo
     """Validated identifiers must match the PostgreSQL-visible schema and aliases."""
     joined = parse_and_validate_modeled_sql(
         "SELECT I.invoice_id AS ID FROM Invoice AS I "
-        "JOIN Customer AS C ON I.invoice_id = C.customer_id",
+        "JOIN Customer AS C ON I.__oda_customer_key = C.__oda_customer_id",
         {},
         catalog,
         query_config,

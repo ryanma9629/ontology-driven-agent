@@ -15,18 +15,13 @@ from sqlglot import exp
 
 from ...errors import OdaError
 from ...runtime.config import QueryConfig
-from .catalog import SemanticCatalog, SemanticModel
+from .catalog import JoinTemplate, Navigation, SemanticCatalog, SemanticModel
 from .profile import validate_read_profile
 
 
 @dataclass(frozen=True)
 class ValidatedJoin:
-    """A JOIN whose endpoints are derived from a scope-local ``ON`` predicate.
-
-    Task 4 replaces this syntactic record with an exact catalog Link match. It
-    carries relation identities instead of just aliases so nested scopes cannot
-    confuse same-named aliases.
-    """
+    """A JOIN proved to implement one exact catalog Navigation."""
 
     scope_id: str
     source_alias: str
@@ -35,6 +30,8 @@ class ValidatedJoin:
     target_relation_id: str
     predicate_relation_ids: tuple[str, ...]
     join_kind: str
+    template: JoinTemplate
+    navigation: Navigation
 
 
 @dataclass(frozen=True)
@@ -289,7 +286,12 @@ def _add_source(
     return scoped
 
 
-def _resolve_column(column: exp.Column, scope: _Scope, output_labels: set[str]) -> str:
+def _resolve_column(
+    column: exp.Column,
+    scope: _Scope,
+    output_labels: set[str],
+    allowed_internal_columns: frozenset[int] = frozenset(),
+) -> str:
     if column.args.get("db") or column.args.get("catalog"):
         raise _error(
             "does not allow qualified column identifiers.",
@@ -308,6 +310,10 @@ def _resolve_column(column: exp.Column, scope: _Scope, output_labels: set[str]) 
     if scoped_relation is None:
         raise _error(f"references unknown alias {alias!r}.", "Declare the Model or CTE in this query scope first.")
     if name.startswith("__oda_"):
+        if id(column) in allowed_internal_columns and scoped_relation.relation.model is not None:
+            for hidden in scoped_relation.relation.model.hidden:
+                if hidden.name == name:
+                    return hidden.type
         raise _error(
             f"does not allow internal semantic key {alias}.{name} outside canonical Link joins.",
             "Project, filter, group, and order only public Properties; use a catalog-provided Link join template for navigation.",
@@ -423,6 +429,12 @@ def _nested_expression_queries(statement: exp.Expression, excluded: set[int]) ->
     return nested
 
 
+def _is_exists_query(statement: exp.Expression) -> bool:
+    """Return whether a nested query is directly owned by EXISTS/NOT EXISTS."""
+    parent = statement.parent
+    return isinstance(parent, exp.Exists)
+
+
 def _expression_type(expression: exp.Expression, scope: _Scope, output_labels: set[str]) -> str:
     if isinstance(expression, exp.Alias):
         return _expression_type(expression.this, scope, output_labels)
@@ -485,36 +497,291 @@ def _parameter_types_in_comparisons(
             )
 
 
-def _validate_join_metadata(join: exp.Join, target: _ScopedRelation, scope: _Scope, state: _ValidationState) -> None:
+def _and_terms(expression: exp.Expression) -> tuple[exp.Expression, ...]:
+    """Return the exact conjunction terms without accepting another Boolean form."""
+    if isinstance(expression, exp.And):
+        return (*_and_terms(expression.this), *_and_terms(expression.expression))
+    return (expression,)
+
+
+def _direct_template_pairs(
+    terms: tuple[exp.Expression, ...],
+    source: _ScopedRelation,
+    target: _ScopedRelation,
+    template: JoinTemplate,
+    *,
+    allow_non_key_terms: bool,
+) -> frozenset[int] | None:
+    """Match Link key equalities, accepting only equality operand reversal."""
+    if template.kind != "direct":
+        return None
+    expected = set(zip(template.source_keys, template.target_keys, strict=True))
+    matched: set[tuple[str, str]] = set()
+    allowed: set[int] = set()
+    key_term_count = 0
+
+    for term in terms:
+        if not isinstance(term, exp.EQ) or not isinstance(term.this, exp.Column) or not isinstance(term.expression, exp.Column):
+            if allow_non_key_terms:
+                continue
+            return None
+        left, right = term.this, term.expression
+        left_alias, right_alias = _column_table_key(left), _column_table_key(right)
+        left_name, right_name = _column_name_key(left), _column_name_key(right)
+        if left_name.startswith("__oda_") or right_name.startswith("__oda_"):
+            key_term_count += 1
+            if left_alias == source.alias and right_alias == target.alias:
+                pair = (left_name, right_name)
+            elif right_alias == source.alias and left_alias == target.alias:
+                pair = (right_name, left_name)
+            else:
+                return None
+            if pair not in expected or pair in matched:
+                return None
+            matched.add(pair)
+            allowed.update({id(left), id(right)})
+        elif not allow_non_key_terms:
+            return None
+        elif (
+            (left_alias == source.alias and right_alias == target.alias)
+            or (right_alias == source.alias and left_alias == target.alias)
+        ):
+            # An EXISTS may add predicates on its local target, but a second
+            # outer/local comparison would be another relationship binding.
+            return None
+
+    if key_term_count != len(expected) or matched != expected:
+        return None
+    return frozenset(allowed)
+
+
+def _template_candidates(
+    source: _ScopedRelation,
+    target: _ScopedRelation,
+    catalog: SemanticCatalog,
+) -> tuple[JoinTemplate, ...]:
+    if source.relation.model is None or target.relation.model is None:
+        return ()
+    return tuple(
+        template
+        for template in catalog.join_templates
+        if template.source_model == source.relation.model.name
+        and template.target_model == target.relation.model.name
+    )
+
+
+def _canonical_match(
+    terms: tuple[exp.Expression, ...],
+    source: _ScopedRelation,
+    target: _ScopedRelation,
+    catalog: SemanticCatalog,
+    *,
+    allow_non_key_terms: bool,
+) -> tuple[JoinTemplate, Navigation, frozenset[int]] | None:
+    """Return the unique Navigation whose direct typed pairs equal ``terms``."""
+    matches: list[tuple[JoinTemplate, Navigation, frozenset[int]]] = []
+    through_candidate = False
+    for template in _template_candidates(source, target, catalog):
+        if template.kind == "through":
+            through_candidate = True
+            continue
+        allowed = _direct_template_pairs(
+            terms, source, target, template, allow_non_key_terms=allow_non_key_terms
+        )
+        if allowed is not None:
+            matches.append(
+                (template, catalog.navigation(template.source_model, template.navigation_name), allowed)
+            )
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise _error(
+            "has an ambiguous canonical Link predicate.",
+            "Use the generated hidden-key template for the intended named Link role.",
+        )
+    if through_candidate:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Use the catalog-provided two-hop bridge template; do not join the endpoint Models directly.",
+        )
+    return None
+
+
+def _canonical_join(
+    join: exp.Join,
+    target: _ScopedRelation,
+    scope: _Scope,
+    catalog: SemanticCatalog,
+) -> tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation, frozenset[int]]:
     on = join.args.get("on")
     if not isinstance(on, exp.Expression):
         raise _error("requires every JOIN to have an ON predicate.", "Use JOIN Model AS alias ON an explicit relationship predicate.")
+    terms = _and_terms(on)
     aliases: list[_ScopedRelation] = []
     for column in _nodes_in_scope(on, exp.Column, set()):
         alias = _column_table_key(column)
-        if not alias:
-            continue
+        if alias and scope.relation(alias) is None:
+            raise _error(f"references unknown alias {alias!r}.", "Declare the Model or CTE in this query scope first.")
         relation = scope.local_aliases.get(alias)
         if relation is not None and relation not in aliases:
             aliases.append(relation)
     if target not in aliases or len(aliases) != 2:
         raise _error(
-            "requires each JOIN ON predicate to reference exactly its two local relation aliases.",
-            "Write the join predicate between the joined alias and one relation already declared in this scope.",
+            "requires each JOIN ON predicate to equal one canonical Link template.",
+            "Use exactly the generated hidden-key equality predicate for one named Link role.",
         )
-    source = next(relation for relation in aliases if relation != target)
+    query_source = next(relation for relation in aliases if relation != target)
+    match = _canonical_match(terms, query_source, target, catalog, allow_non_key_terms=False)
+    if match is not None:
+        template, navigation, allowed = match
+        return query_source, target, template, navigation, allowed
+    raise _error(
+        "requires each JOIN ON predicate to equal one canonical Link template.",
+        "Use exactly the generated hidden-key equality predicate for one named Link role.",
+    )
+
+
+def _validate_join_metadata(
+    join: exp.Join,
+    target: _ScopedRelation,
+    scope: _Scope,
+    state: _ValidationState,
+    catalog: SemanticCatalog,
+) -> frozenset[int]:
+    source, canonical_target, template, navigation, allowed = _canonical_join(join, target, scope, catalog)
     join_kind = str(join.args.get("side") or join.args.get("kind") or "INNER").upper()
     state.joins.append(
         ValidatedJoin(
             scope_id=scope.scope_id,
             source_alias=source.alias,
-            target_alias=target.alias,
+            target_alias=canonical_target.alias,
             source_relation_id=source.relation_id,
-            target_relation_id=target.relation_id,
-            predicate_relation_ids=tuple(relation.relation_id for relation in aliases),
+            target_relation_id=canonical_target.relation_id,
+            predicate_relation_ids=(source.relation_id, canonical_target.relation_id),
             join_kind=join_kind,
+            template=template,
+            navigation=navigation,
         )
     )
+    return allowed
+
+
+def _canonical_exists_correlation(
+    statement: exp.Select,
+    scope: _Scope,
+    catalog: SemanticCatalog,
+) -> frozenset[int]:
+    """Allow hidden keys in EXISTS only for one outer/local Link correlation."""
+    where = statement.args.get("where")
+    if not isinstance(where, exp.Where) or not isinstance(where.this, exp.Expression):
+        raise _error(
+            "requires correlated EXISTS to use a canonical Link predicate.",
+            "Correlate EXISTS or NOT EXISTS with the generated hidden-key equality for one Link.",
+        )
+    terms = _and_terms(where.this)
+    for column in _nodes_in_scope(where.this, exp.Column, set()):
+        alias = _column_table_key(column)
+        if alias and scope.relation(alias) is None:
+            raise _error(f"references unknown alias {alias!r}.", "Declare the Model or CTE in this query scope first.")
+    visible = tuple(scope.visible_aliases().values())
+    local_ids = {id(relation) for relation in scope.local_aliases.values()}
+    matches: list[tuple[JoinTemplate, Navigation, frozenset[int]]] = []
+    outer = tuple(relation for relation in visible if id(relation) not in local_ids)
+    local = tuple(relation for relation in visible if id(relation) in local_ids)
+    for source in outer:
+        for target in local:
+            match = _canonical_match(terms, source, target, catalog, allow_non_key_terms=True)
+            if match is not None:
+                matches.append(match)
+    if len(matches) == 1:
+        return matches[0][2]
+    if len(matches) > 1:
+        raise _error(
+            "has an ambiguous canonical Link correlation.",
+            "Use exactly one generated Link-key predicate between the outer and EXISTS aliases.",
+        )
+    raise _error(
+        "requires correlated EXISTS to use a canonical Link predicate.",
+        "Correlate EXISTS or NOT EXISTS with the generated hidden-key equality for one Link.",
+    )
+
+
+def _navigation_is_to_many(navigation: Navigation) -> bool:
+    if navigation.targets_per_source in {"one_or_many", "zero_or_many"}:
+        return True
+    return navigation.cardinality in {"1:N", "M:N"}
+
+
+def _root_key_property_names(root: _ScopedRelation) -> frozenset[str]:
+    if root.relation.model is None:
+        return frozenset()
+    return frozenset(key.removeprefix("__oda_") for key in root.relation.model.key_columns)
+
+
+def _is_root_key_grouped(statement: exp.Select, root: _ScopedRelation) -> bool:
+    group = statement.args.get("group")
+    if not isinstance(group, exp.Group):
+        return False
+    needed = _root_key_property_names(root)
+    if not needed:
+        return False
+    grouped = {
+        _column_name_key(column)
+        for expression in group.expressions
+        for column in expression.find_all(exp.Column)
+        if _column_table_key(column) == root.alias
+    }
+    return needed <= grouped
+
+
+def _count_distinct_root_key(aggregate: exp.Expression, root: _ScopedRelation) -> bool:
+    if not isinstance(aggregate, exp.Count) or not isinstance(aggregate.this, exp.Distinct):
+        return False
+    expressions = tuple(aggregate.this.expressions)
+    if len(expressions) != 1 or not isinstance(expressions[0], exp.Column):
+        return False
+    column = expressions[0]
+    return (
+        _column_table_key(column) == root.alias
+        and _column_name_key(column) in _root_key_property_names(root)
+    )
+
+
+def _validate_aggregate_grain(
+    statement: exp.Select,
+    scope: _Scope,
+    root: _ScopedRelation,
+    local_joins: tuple[ValidatedJoin, ...],
+) -> None:
+    """Reject root-measure aggregates after a reachable to-many Navigation."""
+    reachable = {root.relation_id}
+    fanout = False
+    while True:
+        additions: set[str] = set()
+        for join in local_joins:
+            if join.source_relation_id in reachable:
+                additions.add(join.target_relation_id)
+                fanout = fanout or _navigation_is_to_many(join.navigation)
+        if additions <= reachable:
+            break
+        reachable.update(additions)
+    if not fanout or _is_root_key_grouped(statement, root):
+        return
+
+    excluded = _excluded_scope_children(statement)
+    for aggregate in _nodes_in_scope(statement, exp.AggFunc, excluded):
+        if _count_distinct_root_key(aggregate, root):
+            continue
+        columns = _nodes_in_scope(aggregate, exp.Column, set())
+        if any(
+            _column_table_key(column) == root.alias
+            and scope.relation(_column_table_key(column)) == root
+            for column in columns
+        ):
+            raise _error(
+                "rejects a root measure after a to-many Link fan-out.",
+                "Pre-aggregate by the root key in a CTE, aggregate a child measure, or use COUNT(DISTINCT root_key).",
+            )
 
 
 def _validate_with(
@@ -556,6 +823,7 @@ def _validate_select(
     state: _ValidationState,
     query_config: QueryConfig,
     scope: _Scope,
+    require_canonical_correlation: bool,
 ) -> _Relation:
     from_expression = statement.args.get("from_")
     if not isinstance(from_expression, exp.From) or from_expression.this is None:
@@ -565,7 +833,9 @@ def _validate_select(
     if len(output_label_keys) != len(set(output_label_keys)):
         raise _error("requires unique projection aliases.", "Give every projected expression a distinct AS alias.")
     output_labels = set(output_label_keys)
-    _add_source(from_expression.this, ctes, catalog, scope, state, query_config)
+    root = _add_source(from_expression.this, ctes, catalog, scope, state, query_config)
+    join_start = len(state.joins)
+    allowed_internal_columns: set[int] = set()
 
     for join in statement.args.get("joins") or []:
         if not isinstance(join, exp.Join) or join.this is None:
@@ -573,23 +843,40 @@ def _validate_select(
         target = _add_source(join.this, ctes, catalog, scope, state, query_config)
         on = join.args.get("on")
         if isinstance(on, exp.Expression):
-            for column in _nodes_in_scope(on, exp.Column, set()):
-                _resolve_column(column, scope, output_labels)
             for nested in _nested_expression_queries(on, set()):
-                _validate_query(nested, dict(ctes), scope.visible_aliases(), catalog, state, query_config)
-        _validate_join_metadata(join, target, scope, state)
+                _validate_query(
+                    nested,
+                    dict(ctes),
+                    scope.visible_aliases(),
+                    catalog,
+                    state,
+                    query_config,
+                    require_canonical_correlation=_is_exists_query(nested),
+                )
+        allowed_internal_columns.update(_validate_join_metadata(join, target, scope, state, catalog))
     excluded = _excluded_scope_children(statement)
+    if require_canonical_correlation:
+        allowed_internal_columns.update(_canonical_exists_correlation(statement, scope, catalog))
 
     for column in _nodes_in_scope(statement, exp.Column, excluded):
-        _resolve_column(column, scope, output_labels)
+        _resolve_column(column, scope, output_labels, frozenset(allowed_internal_columns))
     _parameter_types_in_comparisons(statement, scope, output_labels, excluded, state)
+    _validate_aggregate_grain(statement, scope, root, tuple(state.joins[join_start:]))
 
     columns = {
         label: _expression_type(projection.this, scope, output_labels)
         for label, projection in zip(labels, statement.expressions, strict=True)
     }
     for nested in _nested_expression_queries(statement, excluded):
-        _validate_query(nested, dict(ctes), scope.visible_aliases(), catalog, state, query_config)
+        _validate_query(
+            nested,
+            dict(ctes),
+            scope.visible_aliases(),
+            catalog,
+            state,
+            query_config,
+            require_canonical_correlation=_is_exists_query(nested),
+        )
     enum_values = {
         label: values
         for label, projection in zip(labels, statement.expressions, strict=True)
@@ -642,6 +929,7 @@ def _validate_query(
     catalog: SemanticCatalog,
     state: _ValidationState,
     query_config: QueryConfig,
+    require_canonical_correlation: bool = False,
 ) -> _Relation:
     """Validate one AST query node, recursively owning every nested scope once."""
     existing = state.processed_relations.get(id(statement))
@@ -661,7 +949,16 @@ def _validate_query(
         relation = _combine_union_columns(left, right)
         _validate_union_owner(statement, relation, visible_ctes, scope, catalog, state, query_config)
     else:
-        relation = _validate_select(statement, visible_ctes, outer_aliases, catalog, state, query_config, scope)
+        relation = _validate_select(
+            statement,
+            visible_ctes,
+            outer_aliases,
+            catalog,
+            state,
+            query_config,
+            scope,
+            require_canonical_correlation,
+        )
     state.processed_relations[id(statement)] = relation
     return relation
 
