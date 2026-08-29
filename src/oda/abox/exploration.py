@@ -132,6 +132,8 @@ class ExplorationOperations:
         root = self._catalog.model(concept)
         if property is not None:
             path = self._resolve_path(concept, property)
+            if path.has_joins:
+                return self._profile_linked_property_stats(concept, property, root, path)
             resolved = [
                 (property, path.column.type, _column(path.alias, path.column.name), path.from_and_joins, path.has_joins)
             ]
@@ -189,6 +191,58 @@ class ExplorationOperations:
         if property is not None:
             return {"concept": concept, "property": property, **columns[0]}
         return {"concept": concept, "rows": total_rows, "columns": columns}
+
+    def _profile_linked_property_stats(
+        self,
+        concept: str,
+        property: str,
+        root: SemanticModel,
+        path: _ResolvedPath,
+    ) -> dict:
+        """Profile a linked value while keeping completeness metrics at root grain.
+
+        Value-domain summaries (distinct/min/max/avg) describe matched target
+        values.  ``rows``, ``non_null``, and ``null_rate`` instead describe
+        root Models, so a to-many Link cannot make a null rate negative.
+        """
+        root_from = f"FROM {_identifier(root.name)} AS m0"
+        root_rows = self._query_items(f"SELECT COUNT(1) AS __rows {root_from}")[0]["__rows"]
+        expression = _column(path.alias, path.column.name)
+        numeric = path.column.type in ("int", "float", "decimal")
+        orderable = path.column.type in _ORDERABLE_STAT_TYPES
+        distinct = path.column.type in _DISTINCT_STAT_TYPES
+        selects = [f"{self._row_count_expression(root, True)} AS __nn"]
+        if distinct:
+            selects.append(f"COUNT(DISTINCT {expression}) AS __di")
+        if numeric:
+            selects.extend(
+                [
+                    f"MIN({expression}) AS __min",
+                    f"MAX({expression}) AS __max",
+                    f"AVG({expression}) AS __avg",
+                ]
+            )
+        elif orderable:
+            selects.extend([f"MIN({expression}) AS __min", f"MAX({expression}) AS __max"])
+        value_row = self._query_items(
+            f"SELECT {', '.join(selects)} {path.from_and_joins} "
+            f"WHERE {expression} IS NOT NULL"
+        )[0]
+        non_null = value_row["__nn"]
+        column: dict[str, Any] = {
+            "property": property,
+            "type": path.column.type,
+            "rows": root_rows,
+            "non_null": non_null,
+            "distinct": value_row["__di"] if distinct else None,
+            "null_rate": round((root_rows - non_null) / root_rows, 4) if root_rows else None,
+        }
+        if orderable:
+            column["min"] = value_row["__min"]
+            column["max"] = value_row["__max"]
+        if numeric:
+            column["avg"] = float(value_row["__avg"]) if value_row["__avg"] is not None else None
+        return {"concept": concept, "property": property, **column}
 
     def profile_property_values(
         self, concept: str, property: Optional[str] = None, limit: Optional[int] = None

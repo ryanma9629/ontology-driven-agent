@@ -5,8 +5,10 @@ from __future__ import annotations
 from decimal import Decimal
 import json
 
+import pytest
 import sqlalchemy as sa
 
+from oda.errors import OdaError
 from oda.abox.modeled_sql.execute import ExecutedModeledQuery
 from oda.application.service import OdaService
 from oda.tbox.loader import parse_tbox
@@ -166,6 +168,19 @@ def test_optional_direct_link_stats_preserve_root_rows() -> None:
     assert stats["null_rate"] == 0.6667
 
 
+@pytest.mark.parametrize(
+    "expression",
+    (
+        "COUNT(DISTINCT i.__oda_id)",
+        "COUNT(DISTINCT (i.__oda_id))",
+    ),
+)
+def test_public_query_rejects_hidden_root_key_count_variants(expression: str) -> None:
+    """Exploration-only root keys must not become a public query escape hatch."""
+    with pytest.raises(OdaError, match="internal semantic key"):
+        _v4_service().query(f"SELECT {expression} AS leaked FROM Item AS i", {}, digest=False)
+
+
 def test_optional_through_link_stats_preserve_root_rows() -> None:
     """Both hops of an optional through Link must retain an unmatched root row."""
     engine = sa.create_engine("sqlite://")
@@ -174,8 +189,8 @@ def test_optional_through_link_stats_preserve_root_rows() -> None:
         connection.execute(sa.text("CREATE TABLE physical_groups (group_pk INTEGER PRIMARY KEY, label TEXT)"))
         connection.execute(sa.text("CREATE TABLE private_membership (user_fk INTEGER, group_fk INTEGER)"))
         connection.execute(sa.text("INSERT INTO physical_users (user_pk, label) VALUES (1, 'Ada'), (2, 'Bea')"))
-        connection.execute(sa.text("INSERT INTO physical_groups (group_pk, label) VALUES (10, 'Core')"))
-        connection.execute(sa.text("INSERT INTO private_membership (user_fk, group_fk) VALUES (1, 10)"))
+        connection.execute(sa.text("INSERT INTO physical_groups (group_pk, label) VALUES (10, 'Core'), (11, 'Platform'), (12, 'Data')"))
+        connection.execute(sa.text("INSERT INTO private_membership (user_fk, group_fk) VALUES (1, 10), (1, 11), (1, 12)"))
     service = OdaService(parse_tbox({
         "version": 4,
         "object_types": {
@@ -201,6 +216,50 @@ def test_optional_through_link_stats_preserve_root_rows() -> None:
     assert stats["rows"] == 2
     assert stats["non_null"] == 1
     assert stats["null_rate"] == 0.5
+    assert stats["distinct"] == 3
+
+
+def test_optional_direct_to_many_stats_use_root_grain_for_null_rate() -> None:
+    """A fan-out must not let child values exceed the number of root Users."""
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE users (id INTEGER PRIMARY KEY, label TEXT)"))
+        connection.execute(sa.text("CREATE TABLE groups (id INTEGER PRIMARY KEY, user_id INTEGER, label TEXT)"))
+        connection.execute(sa.text("INSERT INTO users (id, label) VALUES (1, 'Ada'), (2, 'Bea')"))
+        connection.execute(sa.text("INSERT INTO groups (id, user_id, label) VALUES (10, 1, 'Core'), (11, 1, 'Platform')"))
+    service = OdaService(parse_tbox({
+        "version": 4,
+        "object_types": {
+            "Group": {
+                "description": "A group.", "source": "groups", "key": {"parts": ["id"]}, "title": "label",
+                "properties": {
+                    "id": {"type": "int", "visibility": "internal", "description": "Identity."},
+                    "user_id": {"type": "int", "visibility": "internal", "description": "User binding."},
+                    "label": {"type": "string", "description": "Label."},
+                },
+            },
+            "User": {
+                "description": "A user.", "source": "users", "key": {"parts": ["id"]}, "title": "label",
+                "properties": {
+                    "id": {"type": "int", "visibility": "internal", "description": "Identity."},
+                    "label": {"type": "string", "description": "Label."},
+                },
+                "links": {"groups": {
+                    "target": "Group", "description": "User groups.",
+                    "multiplicity": {"targets_per_source": "zero_or_many", "sources_per_target": "zero_or_one"},
+                    "inverse": {"name": "user", "description": "Owning user."},
+                    "binding": {"direct": {"pairs": [{"source_property": "id", "target_property": "user_id"}]}},
+                }},
+            },
+        },
+    }), engine)
+
+    stats = service.profile_property_stats("User", "groups.label")
+
+    assert stats["rows"] == 2
+    assert stats["non_null"] == 1
+    assert stats["null_rate"] == 0.5
+    assert stats["distinct"] == 2
 
 
 def test_stats_omit_unsupported_boolean_and_json_extrema() -> None:

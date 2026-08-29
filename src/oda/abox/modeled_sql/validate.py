@@ -46,6 +46,7 @@ class ValidatedModeledQuery:
     max_rows: int
     model_aliases: dict[str, str]
     validated_joins: tuple[ValidatedJoin, ...]
+    allows_internal_exploration_keys: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class _ValidationState:
     parameter_enum_values: dict[str, tuple[str, ...]] = field(default_factory=dict)
     model_aliases: dict[str, str] = field(default_factory=dict)
     joins: list[ValidatedJoin] = field(default_factory=list)
+    allows_internal_exploration_keys: bool = False
 
     def new_scope(self, outer_aliases: Mapping[str, _ScopedRelation]) -> _Scope:
         scope = _Scope(self.next_scope_number, outer_aliases)
@@ -1155,10 +1157,11 @@ def _validate_select(
     if require_canonical_correlation:
         allowed_internal_columns.update(_canonical_exists_correlation(statement, scope, catalog, state))
 
-    for aggregate in _nodes_in_scope(statement, exp.AggFunc, excluded):
-        for column in _count_distinct_root_key_columns(aggregate, root):
-            if _column_name_key(column).startswith("__oda_"):
-                allowed_internal_columns.add(id(column))
+    if state.allows_internal_exploration_keys:
+        for aggregate in _nodes_in_scope(statement, exp.AggFunc, excluded):
+            for column in _count_distinct_root_key_columns(aggregate, root):
+                if _column_name_key(column).startswith("__oda_"):
+                    allowed_internal_columns.add(id(column))
 
     for column in _nodes_in_scope(statement, exp.Column, excluded):
         _resolve_column(column, scope, output_labels, frozenset(allowed_internal_columns))
@@ -1313,6 +1316,8 @@ def parse_and_validate_modeled_sql(
     parameters: Mapping[str, object],
     catalog: SemanticCatalog,
     query_config: QueryConfig,
+    *,
+    _allows_internal_exploration_keys: bool = False,
 ) -> ValidatedModeledQuery:
     """Parse exactly one semantic read statement against a pinned catalog."""
     if not isinstance(sql, str) or not sql.strip():
@@ -1330,7 +1335,9 @@ def parse_and_validate_modeled_sql(
     for placeholder in statement.find_all(exp.Placeholder):
         _parameter_name(placeholder)
 
-    state = _ValidationState()
+    state = _ValidationState(
+        allows_internal_exploration_keys=_allows_internal_exploration_keys,
+    )
     relation = _validate_query(statement, {}, {}, catalog, state, query_config)
     placeholders = {_parameter_name(item) for item in statement.find_all(exp.Placeholder)}
     unresolved = placeholders - set(state.parameter_types)
@@ -1354,4 +1361,5 @@ def parse_and_validate_modeled_sql(
         max_rows=query_config.max_rows,
         model_aliases=state.model_aliases,
         validated_joins=tuple(state.joins),
+        allows_internal_exploration_keys=state.allows_internal_exploration_keys,
     )

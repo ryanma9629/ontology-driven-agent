@@ -115,10 +115,14 @@ class OdaService:
             ContextVar("oda_scoped_listener", default=None)
         )
         self._init_lock = threading.Lock()  # parallel tool calls share init paths
+        # This identity token is never accepted by the public ``query`` API.
+        # Only the fixed exploration callback below can opt into the narrowly
+        # scoped root-key aggregate capability.
+        self._exploration_query_token = object()
         self._exploration = ExplorationOperations(
             tbox=self.tbox,
             catalog=self.semantic_catalog,
-            query_modeled_sql=self._execute_modeled_sql,
+            query_modeled_sql=self._execute_exploration_modeled_sql,
             config=self._config,
             emit=self._emit,
         )
@@ -385,6 +389,8 @@ class OdaService:
         self,
         sql: str,
         parameters: Mapping[str, object] | None = None,
+        *,
+        _exploration_token: object | None = None,
     ) -> tuple[str, str, ExecutedModeledQuery]:
         """Run only caller text through the catalog-pinned SQL safety pipeline."""
         values: Mapping[str, object] = {} if parameters is None else parameters
@@ -393,6 +399,9 @@ class OdaService:
             values,
             self.semantic_catalog,
             self._config.query,
+            _allows_internal_exploration_keys=(
+                _exploration_token is self._exploration_query_token
+            ),
         )
         physical = rewrite_modeled_sql(validated, self.semantic_catalog)
         result = self._modeled_sql_executor.execute(
@@ -401,6 +410,18 @@ class OdaService:
             self._config.query,
         )
         return validated.ast.sql(dialect="", pretty=False), physical.sql, result
+
+    def _execute_exploration_modeled_sql(
+        self,
+        sql: str,
+        parameters: Mapping[str, object] | None = None,
+    ) -> tuple[str, str, ExecutedModeledQuery]:
+        """Run catalog-generated exploration SQL with its private capability."""
+        return self._execute_modeled_sql(
+            sql,
+            parameters,
+            _exploration_token=self._exploration_query_token,
+        )
 
     def query(
         self,
