@@ -52,6 +52,12 @@ over business model and Property names derived from the T-Box, rather than a
 custom query language or physical database SQL.
 _Avoid_: custom query language, physical SQL
 
+**Derived Relation**:
+The typed, explicitly labelled result of a Modeled SQL CTE or subquery. It is
+not an Object Type or Link; two Derived Relations may be compared by compatible
+output columns without inferring a business relationship.
+_Avoid_: inferred link, identity link, temporary object type
+
 **Key**:
 The ordered local Properties that identify a single A-Box instance of an Object Type. Every v4 key part is a declared Property, so semantic identity is distinct from its physical PostgreSQL mapping; a key may be composite or natural.
 _Avoid_: id, identifier, primary key

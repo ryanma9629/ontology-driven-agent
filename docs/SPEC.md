@@ -277,7 +277,11 @@ It rejects `SELECT *`, DML, DDL, commands, external sources, table-valued
 functions, multiple statements, physical identifiers, unqualified columns,
 internal Properties, and noncanonical join predicates. `__oda_*` keys may
 appear only in the exact `JOIN ... ON` fragment supplied for a canonical Link;
-they cannot be projected, filtered, grouped, or ordered.
+they cannot be projected, filtered, grouped, or ordered. Model-to-Model
+navigation always uses a canonical Link. A **Derived Relation** is the typed,
+explicitly labelled result of a CTE or subquery, not an Object Type or Link;
+two Derived Relations may use a constrained compatible-output-column equality
+join for analytical comparison without creating or inferring a business Link.
 
 Expression validation is fail-closed. Numeric `int`/`float`/`decimal` values
 may widen together and `string`/`enum` form the text family; any other

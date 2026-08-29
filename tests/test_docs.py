@@ -96,6 +96,17 @@ def test_modeled_sql_authoring_and_metrics_docs_match_the_runtime_contract() -> 
     assert "Rule evaluation" not in metrics
 
 
+def test_spec_distinguishes_canonical_links_from_derived_relations() -> None:
+    spec = Path("docs/SPEC.md").read_text(encoding="utf-8")
+    context = Path("CONTEXT.md").read_text(encoding="utf-8")
+    adr = Path("docs/adr/0011-derived-relations-in-modeled-sql.md")
+
+    assert "Derived Relation" in spec
+    assert "Model-to-Model" in spec and "canonical Link" in spec
+    assert "Derived Relation" in context
+    assert adr.exists()
+
+
 def test_external_agent_skills_are_documented_and_rules_remain_semantic() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
     configuration = Path("docs/CONFIGURATION.md").read_text(encoding="utf-8")
