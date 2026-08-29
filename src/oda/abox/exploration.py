@@ -281,7 +281,7 @@ class ExplorationOperations:
             )
         expression = _column(resolved.alias, resolved.column.name)
         sql = (
-            f"SELECT {expression} AS value, COUNT({expression}) AS count "
+            f"SELECT {expression} AS value, COUNT(1) AS count "
             f"{resolved.from_and_joins} GROUP BY {expression} ORDER BY count DESC LIMIT {limit}"
         )
         return self._query_items(sql)

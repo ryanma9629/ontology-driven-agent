@@ -130,9 +130,27 @@ def _property_column(name: str, prop: PropertyDef) -> SemanticColumn:
     )
 
 
-def _legacy_via_property(via: str, target_property: PropertyDef) -> SemanticColumn:
+def _legacy_via_property(
+    via: str,
+    target_property: PropertyDef,
+    *,
+    referenced_model: str,
+    role: str,
+    inverse_role: str | None,
+    cardinality: str | None,
+) -> SemanticColumn:
+    """Make a legacy FK private behind a semantic, collision-safe key name.
+
+    ``via`` is trusted authoring metadata and may name any physical column.  It
+    must therefore never influence a Model column name that can be rendered in
+    public Modeled SQL guidance.  The role from the FK-owning Model is stable
+    across reciprocal 1:N declarations, while distinct semantic roles (for
+    example ``customer`` and ``shipping_customer``) receive distinct keys.
+    """
+    foreign_role = inverse_role if cardinality == "1:N" and inverse_role else role
+    semantic_name = referenced_model.lower() if foreign_role == referenced_model.lower() else foreign_role
     return SemanticColumn(
-        name=_hidden_name(via.removesuffix("_id") + "_key"),
+        name=_hidden_name(semantic_name + "_key"),
         type=target_property.type,
         source=via,
         description="Generated internal key for a legacy Link binding.",
@@ -411,7 +429,14 @@ def compile_semantic_catalog(tbox: TBox, snapshot_hash: str) -> SemanticCatalog:
             referenced_name,
             f"{source_name}.{role}",
         )
-        foreign_column = _legacy_via_property(source.via, referenced_property)
+        foreign_column = _legacy_via_property(
+            source.via,
+            referenced_property,
+            referenced_model=referenced_name,
+            role=role,
+            inverse_role=link.inverse if isinstance(link.inverse, str) else None,
+            cardinality=link.cardinality,
+        )
 
         if link.cardinality == "1:N":
             foreign_key = _canonical_hidden(hidden, foreign_model, foreign_column)

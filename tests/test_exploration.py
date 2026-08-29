@@ -150,6 +150,50 @@ def test_expand_returns_only_semantic_metadata() -> None:
     }
 
 
+def test_legacy_expand_hides_via_mapping_and_still_navigates() -> None:
+    """A legacy FK is trusted for rewrite but never becomes public metadata."""
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE private_item_table_917 (id INTEGER PRIMARY KEY, label TEXT, raw_fk_9381 INTEGER)"))
+        connection.execute(sa.text("CREATE TABLE private_owner_table_829 (id INTEGER PRIMARY KEY, name TEXT)"))
+        connection.execute(sa.text("INSERT INTO private_owner_table_829 (id, name) VALUES (1, 'Ada')"))
+        connection.execute(sa.text("INSERT INTO private_item_table_917 (id, label, raw_fk_9381) VALUES (10, 'shown', 1)"))
+    service = OdaService(parse_tbox({
+        "version": 3,
+        "object_types": {
+            "Owner": {
+                "description": "An owner.", "source": "private_owner_table_829", "key": {"parts": ["id"]}, "title": "name",
+                "properties": {"id": {"type": "int", "description": "Identity."}, "name": {"type": "string", "description": "Name."}},
+            },
+            "Item": {
+                "description": "An item.", "source": "private_item_table_917", "key": {"parts": ["id"]}, "title": "label",
+                "properties": {"id": {"type": "int", "description": "Identity."}, "label": {"type": "string", "description": "Label."}},
+                "links": {"owner": {"target": "Owner", "cardinality": "N:1", "description": "The owner.", "source": {"via": "raw_fk_9381"}}},
+            },
+        },
+    }), engine)
+
+    serialized = json.dumps(service.expand("Item"), sort_keys=True)
+
+    for physical_mapping in ("private_item_table_917", "private_owner_table_829", "raw_fk_9381"):
+        assert physical_mapping not in serialized
+    assert service.profile_property_values("Item", "owner.name")["values"] == [{"value": "Ada", "count": 1}]
+
+
+def test_values_count_nullable_root_property_rows() -> None:
+    """Grouping a NULL property must count root rows rather than non-NULL values."""
+    values = _v4_service().profile_property_values("Item", "label")["values"]
+
+    assert values == [{"value": None, "count": 2}, {"value": "shown", "count": 1}]
+
+
+def test_values_count_unmatched_optional_direct_link_rows() -> None:
+    """An optional direct Link retains unmatched roots in the NULL value bucket."""
+    values = _v4_service().profile_property_values("Item", "owner.name")["values"]
+
+    assert values == [{"value": None, "count": 2}, {"value": "Ada", "count": 1}]
+
+
 def test_stats_count_all_rows_when_public_columns_are_nullable() -> None:
     """Replacing COUNT(1) with a public field would undercount internal-key Models."""
     stats = _v4_service().profile_property_stats("Item", "label")
@@ -217,6 +261,12 @@ def test_optional_through_link_stats_preserve_root_rows() -> None:
     assert stats["non_null"] == 1
     assert stats["null_rate"] == 0.5
     assert stats["distinct"] == 3
+    assert service.profile_property_values("User", "groups.label")["values"] == [
+        {"value": "Platform", "count": 1},
+        {"value": "Data", "count": 1},
+        {"value": "Core", "count": 1},
+        {"value": None, "count": 1},
+    ]
 
 
 def test_optional_direct_to_many_stats_use_root_grain_for_null_rate() -> None:
