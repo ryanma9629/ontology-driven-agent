@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 
 from oda.tbox.lint import lint_tbox
@@ -153,3 +154,37 @@ def test_lint_accepts_semantic_rules_without_execution_analysis() -> None:
     }
     findings = lint_tbox(TBox.model_validate(raw))
     assert all(not finding.code.startswith("rule_") for finding in findings)
+
+
+def test_lint_reports_v4_migration_findings_for_legacy_links_and_internal_properties() -> None:
+    raw = deepcopy(LINT_TARGET)
+    raw["object_types"]["Customer"]["properties"]["orphan_key"] = {
+        "type": "int",
+        "visibility": "internal",
+        "description": "A source key that does not participate in a semantic binding.",
+    }
+    raw["object_types"]["Customer"]["links"] = {
+        "orders": {
+            "target": "Order",
+            "cardinality": "1:N",
+            "source": {"via": "customer_id"},
+            "inverse": "customer_id",
+            "description": "Orders placed by this customer.",
+        }
+    }
+    raw["object_types"]["Order"]["links"]["customer_id"]["inverse"] = "orders"
+    raw["object_types"]["Order"]["links"]["legacy_match"] = {
+        "target": "Customer",
+        "cardinality": "N:1",
+        "source": {"condition": "orders.customer_id = customer.customer_id"},
+        "description": "A legacy raw condition relationship.",
+    }
+
+    codes = {finding.code for finding in lint_tbox(TBox.model_validate(raw))}
+
+    assert {
+        "link.legacy_source",
+        "link.raw_condition",
+        "link.duplicate_inverse",
+        "property.unused_internal",
+    } <= codes

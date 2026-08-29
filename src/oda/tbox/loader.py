@@ -117,8 +117,8 @@ def _strict_errors(tbox: TBox) -> list[str]:
     future lint command, not in strict validation.
     """
     errors: list[str] = []
-    if tbox.version not in (2, 3):
-        errors.append("strict mode requires version: 2 or 3")
+    if tbox.version not in (2, 3, 4):
+        errors.append("strict mode requires version: 2, 3, or 4")
 
     for warning in tbox.warnings:
         errors.append(warning)

@@ -77,6 +77,7 @@ def lint_tbox(tbox: TBox) -> list[TBoxLintFinding]:
     """Return non-blocking ontology quality findings for a valid T-Box."""
     findings: list[TBoxLintFinding] = []
     incoming = _incoming_link_counts(tbox)
+    binding_properties: dict[str, set[str]] = {name: set() for name in tbox.object_types}
 
     for object_name, object_type in tbox.object_types.items():
         object_path = f"object_types.{object_name}"
@@ -121,7 +122,7 @@ def lint_tbox(tbox: TBox) -> list[TBoxLintFinding]:
                 )
             )
 
-        for property_name in object_type.properties:
+        for property_name, property_def in object_type.properties.items():
             property_path = f"{object_path}.properties.{property_name}"
             if property_name in _TECHNICAL_PROPERTY_NAMES:
                 findings.append(
@@ -133,8 +134,18 @@ def lint_tbox(tbox: TBox) -> list[TBoxLintFinding]:
                     )
                 )
 
+
         for link_name, link in object_type.links.items():
             link_path = f"{object_path}.links.{link_name}"
+            if tbox.version < 4 and link.source is not None:
+                findings.append(
+                    _warning(
+                        "link.legacy_source",
+                        f"{link_path}.source",
+                        f"Link {object_name}.{link_name} uses the legacy v1-v3 Link source form.",
+                        "Migrate it to one v4 canonical binding with a generated inverse role.",
+                    )
+                )
             if _is_technical_link_name(link_name):
                 findings.append(
                     _warning(
@@ -153,13 +164,39 @@ def lint_tbox(tbox: TBox) -> list[TBoxLintFinding]:
                         "Define an inverse when users naturally ask questions in both directions.",
                     )
                 )
-            if link.source.condition is not None:
+            if link.source is not None and link.source.condition is not None:
                 findings.append(
                     _warning(
-                        "link.condition_source",
+                        "link.raw_condition",
                         f"{link_path}.source.condition",
                         f"Link {object_name}.{link_name} uses a raw condition source.",
                         "Prefer via, join_table, or property pairs when the relationship can be modeled explicitly.",
+                    )
+                )
+
+            if link.source is not None and link.source.pairs is not None:
+                for pair in link.source.pairs:
+                    binding_properties[object_name].add(pair.source_property)
+                    binding_properties[link.target].add(pair.target_property)
+            if link.binding is not None and link.binding.direct is not None:
+                for pair in link.binding.direct.pairs:
+                    binding_properties[object_name].add(pair.source_property)
+                    binding_properties[link.target].add(pair.target_property)
+
+            if (
+                isinstance(link.inverse, str)
+                and link.target in tbox.object_types
+                and link.inverse in tbox.object_types[link.target].links
+                and tbox.object_types[link.target].links[link.inverse].inverse == link_name
+                and (object_name, link_name) < (link.target, link.inverse)
+            ):
+                findings.append(
+                    _warning(
+                        "link.duplicate_inverse",
+                        link_path,
+                        f"Legacy reciprocal Links {object_name}.{link_name} and "
+                        f"{link.target}.{link.inverse} duplicate one relationship declaration.",
+                        "Choose one canonical v4 Link owner and declare the reverse role in inverse.",
                     )
                 )
 
@@ -174,6 +211,23 @@ def lint_tbox(tbox: TBox) -> list[TBoxLintFinding]:
                         "Keep non-idempotent writes rare and ensure approval and user-facing wording are clear.",
                     )
                 )
+
+    for object_name, object_type in tbox.object_types.items():
+        for property_name, property_def in object_type.properties.items():
+            if (
+                property_def.visibility != "internal"
+                or property_name in object_type.key_parts
+                or property_name in binding_properties[object_name]
+            ):
+                continue
+            findings.append(
+                _warning(
+                    "property.unused_internal",
+                    f"object_types.{object_name}.properties.{property_name}",
+                    f"Internal Property {object_name}.{property_name} is not used by a key or direct Link binding.",
+                    "Use it in a typed Link binding, add it to the Object Type key, or make it public.",
+                )
+            )
 
     return findings
 

@@ -26,6 +26,8 @@ ScalarType = Literal[
     "json",
 ]
 Cardinality = Literal["1:1", "1:N", "N:1", "M:N"]
+PropertyVisibility = Literal["public", "internal"]
+LinkCount = Literal["exactly_one", "zero_or_one", "one_or_many", "zero_or_many"]
 
 _INVERSE_CARDINALITY: dict[Cardinality, Cardinality] = {
     "1:1": "1:1",
@@ -85,6 +87,7 @@ class PropertyDef(BaseModel):
     type: ScalarType
     source: Optional[str] = None
     description: str
+    visibility: PropertyVisibility = "public"
     aliases: list[str] = Field(default_factory=list)
     values: Optional[list[EnumValueDef]] = None
 
@@ -129,6 +132,74 @@ class LinkPair(BaseModel):
     target_property: str
 
 
+class LinkMultiplicity(BaseModel):
+    """The participation counts of one canonical v4 Link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    targets_per_source: LinkCount
+    sources_per_target: LinkCount
+
+
+class InverseNavigationDef(BaseModel):
+    """The generated reverse navigation for one canonical v4 Link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    description: str
+    aliases: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_snake_case(cls, value: str) -> str:
+        _check_snake(value, "inverse navigation")
+        return value
+
+
+class DirectLinkBinding(BaseModel):
+    """Typed Property equalities for a direct canonical v4 Link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pairs: list[LinkPair] = Field(min_length=1)
+
+
+class ThroughLinkBinding(BaseModel):
+    """A pure association-table binding for a canonical v4 Link.
+
+    The columns are ordered to match the source and target Object Type keys.
+    They remain mapping metadata and are never part of Modeled SQL input.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    join_table: str
+    source_columns: list[str] = Field(min_length=1)
+    target_columns: list[str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _matching_column_counts(self) -> "ThroughLinkBinding":
+        if len(self.source_columns) != len(self.target_columns):
+            raise ValueError("through binding source_columns and target_columns must have equal lengths")
+        return self
+
+
+class LinkBinding(BaseModel):
+    """Exactly one v4 Link materialization strategy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    direct: DirectLinkBinding | None = None
+    through: ThroughLinkBinding | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "LinkBinding":
+        if (self.direct is None) == (self.through is None):
+            raise ValueError("link binding must be exactly one of: direct, through")
+        return self
+
+
 class LinkSource(BaseModel):
     """The physical binding of a Link (SPEC §5) — exactly one form."""
 
@@ -163,11 +234,16 @@ class LinkDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target: str
-    cardinality: Cardinality
-    source: LinkSource
-    inverse: Optional[str] = None
     description: str
     aliases: list[str] = Field(default_factory=list)
+    # v1-v3 authoring fields. They remain optional here so TBox can choose the
+    # required shape based on its version without changing legacy field types.
+    cardinality: Optional[Cardinality] = None
+    source: Optional[LinkSource] = None
+    inverse: Optional[str | InverseNavigationDef] = None
+    # v4 canonical authoring fields.
+    multiplicity: Optional[LinkMultiplicity] = None
+    binding: Optional[LinkBinding] = None
 
 
 class SqlEffect(BaseModel):
@@ -283,7 +359,7 @@ class TBox(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[1, 2, 3] = 1
+    version: Literal[1, 2, 3, 4] = 1
     domains: dict[str, str] = Field(default_factory=dict)
     object_types: dict[str, ObjectType]
     rules: dict[str, RuleDef] = Field(default_factory=dict)
@@ -310,6 +386,11 @@ class TBox(BaseModel):
         if len(rule_codes) != len(set(rule_codes)):
             raise ValueError("duplicate rule code")
 
+        internal_binding_properties: dict[str, set[str]] = {
+            name: set() for name in self.object_types
+        }
+        generated_inverse_roles: dict[tuple[str, str], tuple[str, str]] = {}
+
         for name, ot in self.object_types.items():
             if ot.domain and ot.domain not in self.domains:
                 self._warnings.append(
@@ -321,6 +402,54 @@ class TBox(BaseModel):
                         f"object_types.{name}.links.{lname}: unknown target object type {link.target!r}"
                     )
                 target = self.object_types[link.target]
+                link_path = f"object_types.{name}.links.{lname}"
+
+                if self.version == 4:
+                    if (
+                        link.cardinality is not None
+                        or link.source is not None
+                        or isinstance(link.inverse, str)
+                        or link.multiplicity is None
+                        or link.binding is None
+                        or not isinstance(link.inverse, InverseNavigationDef)
+                    ):
+                        raise ValueError(
+                            f"{link_path}: version 4 links require multiplicity, binding, and an "
+                            "object-form inverse; cardinality and source are legacy-only"
+                        )
+
+                    inverse_key = (link.target, link.inverse.name)
+                    prior = generated_inverse_roles.get(inverse_key)
+                    if prior is not None:
+                        raise ValueError(
+                            f"{link_path}: duplicate inverse role {link.inverse.name!r} for "
+                            f"target {link.target!r}; already generated by {prior[0]}.{prior[1]}"
+                        )
+                    generated_inverse_roles[inverse_key] = (name, lname)
+                    if link.inverse.name in target.links:
+                        raise ValueError(
+                            f"{link_path}: duplicate inverse role {link.inverse.name!r} is "
+                            f"declared on target {link.target!r}; declare the relationship once"
+                        )
+
+                    if link.binding.direct is not None:
+                        for pair in link.binding.direct.pairs:
+                            self._validate_link_pair(name, lname, ot, link.target, target, pair)
+                            internal_binding_properties[name].add(pair.source_property)
+                            internal_binding_properties[link.target].add(pair.target_property)
+                    continue
+
+                if (
+                    link.cardinality is None
+                    or link.source is None
+                    or isinstance(link.inverse, InverseNavigationDef)
+                    or link.multiplicity is not None
+                    or link.binding is not None
+                ):
+                    raise ValueError(
+                        f"{link_path}: versions 1-3 links require cardinality and source; "
+                        "v4 binding fields are not supported"
+                    )
                 if link.inverse is not None:
                     if link.inverse not in target.links:
                         raise ValueError(
@@ -348,23 +477,7 @@ class TBox(BaseModel):
                         )
                 if link.source.pairs is not None:
                     for pair in link.source.pairs:
-                        source_prop = ot.properties.get(pair.source_property)
-                        target_prop = target.properties.get(pair.target_property)
-                        if source_prop is None:
-                            raise ValueError(
-                                f"object_types.{name}.links.{lname}: source property "
-                                f"{pair.source_property!r} is not declared"
-                            )
-                        if target_prop is None:
-                            raise ValueError(
-                                f"object_types.{name}.links.{lname}: target property "
-                                f"{pair.target_property!r} is not declared on {link.target!r}"
-                            )
-                        if source_prop.type != target_prop.type:
-                            raise ValueError(
-                                f"object_types.{name}.links.{lname}: property pair "
-                                f"{pair.source_property!r}/{pair.target_property!r} has incompatible types"
-                            )
+                        self._validate_link_pair(name, lname, ot, link.target, target, pair)
 
             if self.version < 2:
                 continue
@@ -392,4 +505,44 @@ class TBox(BaseModel):
                                 f"object_types.{name}.properties.{pname}: version 2 enum value "
                                 f"{value.value!r} requires a description"
                             )
+
+            if self.version == 4:
+                key_parts = set(ot.key_parts)
+                for pname, prop in ot.properties.items():
+                    if (
+                        prop.visibility == "internal"
+                        and pname not in key_parts
+                        and pname not in internal_binding_properties[name]
+                    ):
+                        raise ValueError(
+                            f"object_types.{name}.properties.{pname}: internal properties must "
+                            "participate in a direct Link binding or key"
+                        )
         return self
+
+    @staticmethod
+    def _validate_link_pair(
+        object_name: str,
+        link_name: str,
+        object_type: ObjectType,
+        target_name: str,
+        target: ObjectType,
+        pair: LinkPair,
+    ) -> None:
+        """Validate the typed semantic Property equality shared by v1-v4 Links."""
+        source_prop = object_type.properties.get(pair.source_property)
+        target_prop = target.properties.get(pair.target_property)
+        path = f"object_types.{object_name}.links.{link_name}"
+        if source_prop is None:
+            raise ValueError(
+                f"{path}: source property {pair.source_property!r} is not declared"
+            )
+        if target_prop is None:
+            raise ValueError(
+                f"{path}: target property {pair.target_property!r} is not declared on {target_name!r}"
+            )
+        if source_prop.type != target_prop.type:
+            raise ValueError(
+                f"{path}: property pair {pair.source_property!r}/{pair.target_property!r} "
+                "has incompatible types"
+            )
