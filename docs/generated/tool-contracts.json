@@ -190,6 +190,7 @@
         "validation_error",
         "unknown_concept",
         "query_too_expensive",
+        "query_execution_error",
         "schema_drift",
         "timeout",
         "db_error"

@@ -51,6 +51,16 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     assert set(query_schema["properties"]) == {"sql", "parameters", "digest", "include_refs"}
 
 
+def test_query_contract_documents_retained_modeled_sql_execution_errors() -> None:
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
+
+    query = next(contract for contract in TOOL_CONTRACTS if contract.name == "query_abox")
+
+    assert {"query_execution_error", "schema_drift", "timeout", "db_error"} <= set(
+        query.error_codes
+    )
+
+
 def test_rule_evaluation_is_not_a_public_tool() -> None:
     from oda.transport.rest.contracts import TOOL_CONTRACTS
 

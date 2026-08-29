@@ -65,7 +65,7 @@ Read A-Box instances with validated read-only Modeled SQL grounded in the active
 
 **Successful result:** Flat rows by explicit SQL projection alias, optional digest, and optional attribution references.
 
-**Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `schema_drift`, `timeout`, `db_error`.
+**Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `query_execution_error`, `schema_drift`, `timeout`, `db_error`.
 
 **Examples**
 
