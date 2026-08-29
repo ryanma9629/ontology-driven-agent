@@ -141,6 +141,7 @@ _TYPE_ADAPTERS: dict[str, TypeAdapter[Any]] = {
 }
 
 _NAMED_PARAMETER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RESERVED_ROW_REFERENCE_PREFIX = "__oda_ref_"
 
 
 def _error(message: str, hint: str) -> OdaError:
@@ -174,7 +175,13 @@ def _projection_label(projection: exp.Expression) -> str:
             "Write each projection as expression AS unique_output_label.",
         )
     alias = projection.args.get("alias")
-    return _identifier_key(alias if isinstance(alias, exp.Identifier) else None, projection.alias)
+    label = _identifier_key(alias if isinstance(alias, exp.Identifier) else None, projection.alias)
+    if projection.alias.casefold().startswith(_RESERVED_ROW_REFERENCE_PREFIX):
+        raise _error(
+            "uses the reserved __oda_ref_* projection alias namespace for internal row references.",
+            "Choose an output alias outside the reserved __oda_ref_* namespace.",
+        )
+    return label
 
 
 def _projection_label_key(projection: exp.Expression) -> str:

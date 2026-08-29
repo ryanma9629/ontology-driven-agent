@@ -418,6 +418,15 @@ def _render_bound_sql(statement: exp.Expression, dialect: str) -> str:
     temporary placeholder names after rendering avoids touching lookalike text
     in a user string literal.
     """
+    # ``identify=True`` quotes every identifier for deterministic physical SQL.
+    # PostgreSQL folds an unquoted projection alias before that render, so carry
+    # the same folding into the copied AST first; a quoted alias intentionally
+    # retains its author-provided case.
+    for alias in statement.find_all(exp.Alias):
+        identifier = alias.args.get("alias")
+        if isinstance(identifier, exp.Identifier) and not identifier.args.get("quoted"):
+            identifier.set("this", str(identifier.this).lower())
+
     marker = f"__oda_bind_{uuid4().hex}"
     original_names: list[str] = []
     for index, placeholder in enumerate(statement.find_all(exp.Placeholder)):

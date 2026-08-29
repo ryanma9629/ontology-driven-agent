@@ -562,6 +562,52 @@ def test_folds_unquoted_aliases_but_preserves_quoted_alias_case(catalog, query_c
     assert query.output_labels == ("ID", "id")
 
 
+@pytest.fixture()
+def composite_key_catalog():
+    return compile_semantic_catalog(
+        parse_tbox(
+            {
+                "version": 4,
+                "object_types": {
+                    "Customer": {
+                        "description": "A customer with a tenant-scoped key.",
+                        "source": "customer",
+                        "key": {"parts": ["tenant_id", "customer_id"]},
+                        "title": "customer_id",
+                        "properties": {
+                            "tenant_id": {"type": "string", "description": "Tenant."},
+                            "customer_id": {"type": "int", "description": "Identity."},
+                        },
+                    }
+                },
+            }
+        ),
+        "composite-key-snapshot",
+    )
+
+
+@pytest.mark.parametrize(
+    ("catalog_fixture", "alias"),
+    [
+        ("catalog", "__oda_ref_0"),
+        ("catalog", '"__ODA_REF_0"'),
+        ("composite_key_catalog", "__oda_ref_1"),
+        ("composite_key_catalog", '"__ODA_REF_1"'),
+    ],
+)
+def test_rejects_reserved_row_reference_output_aliases(
+    request, catalog_fixture, query_config, alias
+) -> None:
+    """A visible alias must not capture generated root-reference key columns."""
+    with pytest.raises(OdaError, match="reserved"):
+        parse_and_validate_modeled_sql(
+            f"SELECT c.customer_id AS {alias} FROM Customer AS c",
+            {},
+            request.getfixturevalue(catalog_fixture),
+            query_config,
+        )
+
+
 def test_normalizes_unquoted_identifiers_in_relation_schemas_and_metadata(catalog, query_config) -> None:
     """Validated identifiers must match the PostgreSQL-visible schema and aliases."""
     joined = parse_and_validate_modeled_sql(

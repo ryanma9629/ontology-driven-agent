@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 import sqlalchemy as sa
 import pytest
 
 from oda.abox.modeled_sql.catalog import compile_semantic_catalog
-from oda.abox.modeled_sql.execute import execute_modeled_sql
+from oda.abox.modeled_sql.execute import ModeledSqlExecutor, execute_modeled_sql
+from oda.abox.modeled_sql.rewrite import PhysicalOutputColumn, PhysicalQuery
 from oda.errors import OdaError
 from oda.runtime.config import QueryConfig
 from oda.tbox.loader import parse_tbox
@@ -141,6 +144,51 @@ def test_executor_preserves_distinct_result_grain(engine, catalog, query_config)
     assert result.keys is None
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected_items", "expected_keys"),
+    [
+        (
+            "SELECT c.country AS Country FROM Customer AS c ORDER BY c.customer_id",
+            [{"country": "US"}, {"country": "CA"}],
+            [1, 2],
+        ),
+        (
+            'SELECT c.country AS "Country" FROM Customer AS c ORDER BY c.customer_id',
+            [{"Country": "US"}, {"Country": "CA"}],
+            [1, 2],
+        ),
+        (
+            "SELECT DISTINCT c.customer_id AS Customer_ID FROM Customer AS c ORDER BY c.customer_id",
+            [{"customer_id": 1}, {"customer_id": 2}],
+            [1, 2],
+        ),
+    ],
+)
+def test_executor_preserves_sql_alias_case_semantics_through_result_shaping(
+    engine, catalog, query_config, sql, expected_items, expected_keys
+) -> None:
+    """Quote-rendering an unquoted alias must not make it case-sensitive."""
+    result = execute_modeled_sql(sql, {}, catalog, engine, query_config)
+
+    assert result.items == expected_items
+    assert result.keys == expected_keys
+
+
+def test_executor_sanitizes_result_shaping_errors(engine, query_config) -> None:
+    """A physical result-key mismatch must not expose a SQLAlchemy exception."""
+    physical = PhysicalQuery(
+        sql="SELECT 'US' AS country",
+        output_columns=(PhysicalOutputColumn("missing"),),
+        effective_limit=1,
+    )
+
+    with pytest.raises(OdaError) as raised:
+        ModeledSqlExecutor(engine).execute(physical, {}, query_config)
+
+    assert raised.value.code == "query_execution_error"
+    assert "missing" not in raised.value.message
+
+
 def test_executor_binds_only_validated_named_parameters(engine, catalog, query_config) -> None:
     result = execute_modeled_sql(
         "SELECT c.country AS country FROM Customer AS c "
@@ -161,10 +209,50 @@ def test_executor_enforces_response_byte_budget(engine, catalog) -> None:
         {},
         catalog,
         engine,
-        QueryConfig(max_rows=3, max_response_bytes=20),
+        QueryConfig(max_rows=3, max_response_bytes=40),
     )
 
     assert result.items == [{"country": "US"}]
+    assert result.truncated is True
+    assert result.truncation_reasons == ("response_bytes",)
+
+
+@pytest.mark.parametrize(
+    ("sql", "parameters", "key_columns"),
+    [
+        (
+            'SELECT :country AS country, :first_key AS "__oda_ref_0"',
+            {"country": "US", "first_key": "x" * 500},
+            ("__oda_ref_0",),
+        ),
+        (
+            'SELECT :country AS country, :first_key AS "__oda_ref_0", :second_key AS "__oda_ref_1"',
+            {"country": "US", "first_key": "x" * 500, "second_key": "y" * 500},
+            ("__oda_ref_0", "__oda_ref_1"),
+        ),
+    ],
+)
+def test_executor_counts_scalar_and_composite_row_keys_inside_the_response_byte_budget(
+    engine, sql, parameters, key_columns
+) -> None:
+    """Truncating items without their nested row keys would exceed the advertised cap."""
+    physical = PhysicalQuery(
+        sql=sql,
+        output_columns=(PhysicalOutputColumn("country"),),
+        effective_limit=1,
+        key_columns=key_columns,
+    )
+
+    result = ModeledSqlExecutor(engine).execute(
+        physical,
+        parameters,
+        QueryConfig(max_rows=1, max_response_bytes=100),
+    )
+
+    encoded = json.dumps({"items": result.items, "keys": result.keys}, ensure_ascii=False, separators=(",", ":")).encode()
+    assert len(encoded) <= 100
+    assert result.items == []
+    assert result.keys == []
     assert result.truncated is True
     assert result.truncation_reasons == ("response_bytes",)
 

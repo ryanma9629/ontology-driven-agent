@@ -46,6 +46,15 @@ class ModeledSqlExecutor:
         try:
             with self._engine.connect() as connection:
                 rows = connection.execute(sa.text(physical.sql), dict(parameters)).mappings().all()
+            reasons: list[str] = []
+            if len(rows) > physical.effective_limit:
+                rows = rows[: physical.effective_limit]
+                reasons.append("row_limit")
+            items = [
+                {column.name: row[column.name] for column in physical.output_columns}
+                for row in rows
+            ]
+            keys = _result_keys(rows, physical.key_columns)
         except sa.exc.SQLAlchemyError:
             raise OdaError(
                 "query_execution_error",
@@ -53,34 +62,35 @@ class ModeledSqlExecutor:
                 "Check the semantic Model and parameter values, then retry the read-only query.",
             ) from None
 
-        reasons: list[str] = []
-        if len(rows) > physical.effective_limit:
-            rows = rows[: physical.effective_limit]
-            reasons.append("row_limit")
-        items = [
-            {column.name: row[column.name] for column in physical.output_columns}
-            for row in rows
-        ]
-        items, response_truncated = _truncate_response(items, query_config.max_response_bytes)
+        items, keys, response_truncated = _truncate_response(
+            items,
+            keys,
+            query_config.max_response_bytes,
+        )
         if response_truncated:
             reasons.append("response_bytes")
-        keys = _result_keys(rows[: len(items)], physical.key_columns)
         return ExecutedModeledQuery(items, bool(reasons), tuple(reasons), keys)
 
 
-def _truncate_response(items: list[dict[str, Any]], max_bytes: int | None) -> tuple[list[dict[str, Any]], bool]:
+def _truncate_response(
+    items: list[dict[str, Any]],
+    keys: list[Any] | None,
+    max_bytes: int | None,
+) -> tuple[list[dict[str, Any]], list[Any] | None, bool]:
     if max_bytes is None:
-        return items, False
-    size = 2  # JSON array delimiters
-    kept: list[dict[str, Any]] = []
-    for item in items:
-        encoded = json.dumps(item, default=str, ensure_ascii=False, separators=(",", ":")).encode()
-        additional = len(encoded) + (1 if kept else 0)
-        if size + additional > max_bytes:
+        return items, keys, False
+    kept_count = 0
+    for next_count in range(1, len(items) + 1):
+        payload = {"items": items[:next_count], "keys": None if keys is None else keys[:next_count]}
+        encoded = json.dumps(payload, default=str, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(encoded) > max_bytes:
             break
-        kept.append(item)
-        size += additional
-    return kept, len(kept) != len(items)
+        kept_count = next_count
+    return (
+        items[:kept_count],
+        None if keys is None else keys[:kept_count],
+        kept_count != len(items),
+    )
 
 
 def _result_keys(rows: list[Mapping[str, Any]], key_columns: tuple[str, ...]) -> list[Any] | None:
