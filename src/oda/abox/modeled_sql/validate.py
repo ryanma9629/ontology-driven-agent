@@ -42,6 +42,7 @@ class ValidatedModeledQuery:
     snapshot_hash: str
     output_labels: tuple[str, ...]
     parameter_types: dict[str, str]
+    bound_parameters: dict[str, object]
     outer_limit: int | None
     max_rows: int
     model_aliases: dict[str, str]
@@ -2190,7 +2191,7 @@ def _validate_parameters(
     parameters: Mapping[str, object],
     parameter_types: Mapping[str, str],
     parameter_enum_values: Mapping[str, tuple[str, ...]],
-) -> None:
+) -> dict[str, object]:
     expected = set(parameter_types)
     supplied = set(parameters)
     missing = expected - supplied
@@ -2201,7 +2202,20 @@ def _validate_parameters(
     if surplus:
         names = ", ".join(sorted(surplus))
         raise _error(f"has unknown parameter(s): {names}.", "Remove parameters that are not referenced by this Modeled SQL query.")
+    bound_parameters: dict[str, object] = {}
     for name, semantic_type in parameter_types.items():
+        canonical_type = _canonical_type(semantic_type)
+        raw_value = parameters[name]
+        if canonical_type == "bool" and not isinstance(raw_value, bool):
+            raise _error(
+                f"has invalid value for parameter :{name}; expected {semantic_type}.",
+                "Pass a JSON boolean for a boolean semantic Property; numeric values are not interchangeable.",
+            )
+        if canonical_type in _NUMERIC_TYPES and isinstance(raw_value, bool):
+            raise _error(
+                f"has invalid value for parameter :{name}; expected {semantic_type}.",
+                "Pass a numeric value for a numeric semantic Property; JSON booleans are not interchangeable.",
+            )
         adapter = _TYPE_ADAPTERS.get(semantic_type.lower())
         if adapter is None:
             raise _error(
@@ -2227,6 +2241,8 @@ def _validate_parameters(
                     f"has invalid value for parameter :{name}; expected one of the declared enum values.",
                     f"Pass one of: {', '.join(allowed_values)}.",
                 )
+        bound_parameters[name] = value
+    return bound_parameters
 
 
 def parse_and_validate_modeled_sql(
@@ -2265,7 +2281,7 @@ def parse_and_validate_modeled_sql(
             f"cannot infer a semantic type for parameter(s): {names}.",
             "Compare each named parameter directly with one qualified public Property.",
         )
-    _validate_parameters(parameters, state.parameter_types, state.parameter_enum_values)
+    bound_parameters = _validate_parameters(parameters, state.parameter_types, state.parameter_enum_values)
     outer_limit = _literal_integer(
         statement.args["limit"].expression if isinstance(statement.args.get("limit"), exp.Limit) else None,
         "LIMIT",
@@ -2275,6 +2291,7 @@ def parse_and_validate_modeled_sql(
         snapshot_hash=catalog.snapshot_hash,
         output_labels=tuple(relation.columns),
         parameter_types=state.parameter_types,
+        bound_parameters=bound_parameters,
         outer_limit=outer_limit,
         max_rows=query_config.max_rows,
         model_aliases=state.model_aliases,

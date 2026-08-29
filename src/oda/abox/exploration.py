@@ -97,7 +97,7 @@ class ExplorationOperations:
         concepts = []
         for name, object_type in self._tbox.object_types.items():
             prop = object_type.properties.get(property)
-            if prop is not None:
+            if prop is not None and prop.visibility == "public":
                 concepts.append(
                     {
                         "concept": name,
@@ -400,6 +400,11 @@ class ExplorationOperations:
                 "direction": "inverse" if navigation.is_inverse else "forward",
                 "join": self._join_definition(template),
             }
+            if template.kind == "through":
+                # This generated relation name and its keys are semantic query
+                # vocabulary.  The underlying association table and column
+                # bindings deliberately remain catalog-private.
+                links[navigation.name]["bridge"] = {"model": template.bridge_model}
         return {
             "model": model.name,
             "columns": [

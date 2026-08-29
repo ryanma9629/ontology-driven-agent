@@ -328,6 +328,46 @@ def test_accepts_documented_substring_signature(catalog, query_config) -> None:
     assert query.output_labels == ("country_prefix",)
 
 
+def test_accepts_functions_wrapping_parameterized_portable_casts(catalog, query_config) -> None:
+    """CAST type dimensions are not function calls in the source token stream."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT ROUND(CAST(i.total AS DECIMAL(12, 2)), 1) AS rounded, "
+        "LENGTH(CAST(c.country AS VARCHAR(20))) AS country_length "
+        "FROM Invoice AS i JOIN Customer AS c "
+        "ON i.__oda_customer_key = c.__oda_customer_id",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("rounded", "country_length")
+
+
+@pytest.mark.parametrize(
+    ("sql", "message"),
+    [
+        (
+            "SELECT DISTINCT ON (i.invoice_id) i.invoice_id AS invoice_id FROM Invoice AS i",
+            "DISTINCT ON",
+        ),
+        (
+            "WITH recent AS MATERIALIZED (SELECT i.invoice_id AS invoice_id FROM Invoice AS i) "
+            "SELECT r.invoice_id AS invoice_id FROM recent AS r",
+            "MATERIALIZED",
+        ),
+        (
+            "WITH recent AS NOT MATERIALIZED (SELECT i.invoice_id AS invoice_id FROM Invoice AS i) "
+            "SELECT r.invoice_id AS invoice_id FROM recent AS r",
+            "MATERIALIZED",
+        ),
+    ],
+)
+def test_rejects_postgres_only_distinct_and_cte_materialization(sql, message, catalog, query_config) -> None:
+    """Portable Modeled SQL must not inherit PostgreSQL SELECT/CTE modifiers."""
+    with pytest.raises(OdaError, match=message):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
 @pytest.mark.parametrize(
     "sql",
     [

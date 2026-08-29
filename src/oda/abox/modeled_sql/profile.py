@@ -312,8 +312,14 @@ def _source_function_spellings(statement: exp.Expression, source_sql: str) -> di
     tokens = sqlglot.Tokenizer().tokenize(source_sql)
     token_spellings = [
         token.text.upper()
-        for token, following in zip(tokens, tokens[1:])
-        if following.token_type == TokenType.L_PAREN and token.text.upper() not in _NON_FUNCTION_CALL_WORDS
+        for index, (token, following) in enumerate(zip(tokens, tokens[1:]))
+        if following.token_type == TokenType.L_PAREN
+        and token.text.upper() not in _NON_FUNCTION_CALL_WORDS
+        # ``AS DECIMAL(12, 2)`` and ``AS VARCHAR(20)`` are CAST type
+        # parameters, not function calls.  SQLGlot's tokenizer represents
+        # both with a following parenthesis, so exclude the type token before
+        # pairing source spellings with actual function nodes.
+        and not (index > 0 and tokens[index - 1].token_type == TokenType.ALIAS)
     ]
     function_nodes = [
         node
@@ -344,6 +350,11 @@ def validate_read_profile(statement: exp.Expression, *, source_sql: str | None =
             )
         if isinstance(node, exp.Union):
             _validate_union_arguments(node)
+        if isinstance(node, exp.Distinct) and node.args.get("on") is not None:
+            raise _profile_error(
+                "does not allow PostgreSQL DISTINCT ON.",
+                "Use portable DISTINCT or GROUP BY with explicit projected expressions.",
+            )
         if node_name not in _ALLOWED_NODE_NAMES:
             raise _profile_error(
                 f"does not allow AST node {node_name}.",
@@ -385,4 +396,9 @@ def validate_read_profile(statement: exp.Expression, *, source_sql: str | None =
             raise _profile_error(
                 "does not allow recursive CTEs.",
                 "Use a bounded non-recursive CTE or issue separate read queries.",
+            )
+        if isinstance(node, exp.CTE) and node.args.get("materialized") is not None:
+            raise _profile_error(
+                "does not allow PostgreSQL MATERIALIZED or NOT MATERIALIZED CTEs.",
+                "Use a portable non-recursive CTE without a materialization modifier.",
             )

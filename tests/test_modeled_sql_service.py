@@ -93,6 +93,17 @@ def test_expand_exposes_model_not_physical_mapping(service: OdaService) -> None:
     assert "chinook" not in json.dumps(model).lower()
 
 
+def test_service_fingerprints_canonical_validated_parameter_values(service: OdaService) -> None:
+    """Equivalent typed binds have one stable answer-attribution fingerprint."""
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE i.invoice_id >= :first_id"
+
+    from_string = service.query(sql, {"first_id": "10"}, digest=False, include_refs=True)
+    from_integer = service.query(sql, {"first_id": 10}, digest=False, include_refs=True)
+
+    assert from_string["items"] == from_integer["items"]
+    assert from_string["items"][0]["ref"]["fingerprint"] == from_integer["items"][0]["ref"]["fingerprint"]
+
+
 def test_service_listener_receives_only_modeled_and_trusted_physical_sql(
     service: OdaService,
 ) -> None:

@@ -129,4 +129,4 @@ def execute_modeled_sql(
     """Test-only composition helper for parse, validate, rewrite, and execute."""
     validated = parse_and_validate_modeled_sql(sql, parameters, catalog, query_config)
     physical = rewrite_modeled_sql(validated, catalog)
-    return ModeledSqlExecutor(engine).execute(physical, parameters, query_config)
+    return ModeledSqlExecutor(engine).execute(physical, validated.bound_parameters, query_config)

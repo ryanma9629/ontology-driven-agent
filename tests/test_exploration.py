@@ -150,6 +150,17 @@ def test_expand_returns_only_semantic_metadata() -> None:
     }
 
 
+def test_public_discovery_excludes_internal_properties() -> None:
+    """Internal key and binding Properties are never agent discovery vocabulary."""
+    service = _v4_service()
+
+    assert service.find_properties("id") == {"concepts": []}
+    assert service.find_properties("owner_key") == {"concepts": []}
+    card = service._recall._card(service.tbox, "object_type", "Item", 1.0)
+    assert card.payload["properties"] == {"label": "string"}
+    assert "owner_key" not in service._recall._blob("Item", service.tbox.object_types["Item"], "object_type")
+
+
 def test_legacy_expand_hides_via_mapping_and_still_navigates() -> None:
     """A legacy FK is trusted for rewrite but never becomes public metadata."""
     engine = sa.create_engine("sqlite://")
@@ -267,6 +278,44 @@ def test_optional_through_link_stats_preserve_root_rows() -> None:
         {"value": "Core", "count": 1},
         {"value": None, "count": 1},
     ]
+
+
+def test_expand_discloses_the_semantic_bridge_model_for_a_through_link() -> None:
+    """An M:N canonical join must be authorable from expansion without physical mappings."""
+    engine = sa.create_engine("sqlite://")
+    service = OdaService(parse_tbox({
+        "version": 4,
+        "object_types": {
+            "Group": {
+                "description": "A group.", "source": "private_groups_732", "key": {"parts": ["id"]}, "title": "label",
+                "properties": {
+                    "id": {"type": "int", "source": "group_pk", "visibility": "internal", "description": "Identity."},
+                    "label": {"type": "string", "source": "group_label", "description": "Label."},
+                },
+            },
+            "User": {
+                "description": "A user.", "source": "private_users_917", "key": {"parts": ["id"]}, "title": "label",
+                "properties": {
+                    "id": {"type": "int", "source": "user_pk", "visibility": "internal", "description": "Identity."},
+                    "label": {"type": "string", "source": "user_label", "description": "Label."},
+                },
+                "links": {"groups": {
+                    "target": "Group", "description": "User groups.",
+                    "multiplicity": {"targets_per_source": "zero_or_many", "sources_per_target": "zero_or_many"},
+                    "inverse": {"name": "users", "description": "Group users."},
+                    "binding": {"through": {"join_table": "private_membership_440", "source_columns": ["member_user_fk"], "target_columns": ["member_group_fk"]}},
+                }},
+            },
+        },
+    }), engine)
+
+    modeled_link = service.expand("User")["concept"]["modeled_sql"]["links"]["groups"]
+    serialized = json.dumps(modeled_link, sort_keys=True)
+
+    assert modeled_link["bridge"] == {"model": "__oda_bridge_user_groups"}
+    assert "bridge.__oda_bridge_source_id" in modeled_link["join"]["on"][0]
+    for physical_mapping in ("private_users_917", "private_groups_732", "private_membership_440", "member_user_fk", "member_group_fk"):
+        assert physical_mapping not in serialized
 
 
 def test_optional_direct_to_many_stats_use_root_grain_for_null_rate() -> None:

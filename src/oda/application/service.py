@@ -385,7 +385,7 @@ class OdaService:
         parameters: Mapping[str, object] | None = None,
         *,
         _exploration_token: object | None = None,
-    ) -> tuple[str, str, ExecutedModeledQuery]:
+    ) -> tuple[str, str, ExecutedModeledQuery, Mapping[str, object]]:
         """Run only caller text through the catalog-pinned SQL safety pipeline."""
         values: Mapping[str, object] = {} if parameters is None else parameters
         validated = parse_and_validate_modeled_sql(
@@ -400,10 +400,10 @@ class OdaService:
         physical = rewrite_modeled_sql(validated, self.semantic_catalog)
         result = self._modeled_sql_executor.execute(
             physical,
-            values,
+            validated.bound_parameters,
             self._config.query,
         )
-        return validated.ast.sql(dialect="", pretty=False), physical.sql, result
+        return validated.ast.sql(dialect="", pretty=False), physical.sql, result, validated.bound_parameters
 
     def _execute_exploration_modeled_sql(
         self,
@@ -411,11 +411,12 @@ class OdaService:
         parameters: Mapping[str, object] | None = None,
     ) -> tuple[str, str, ExecutedModeledQuery]:
         """Run catalog-generated exploration SQL with its private capability."""
-        return self._execute_modeled_sql(
+        canonical_sql, physical_sql, result, _ = self._execute_modeled_sql(
             sql,
             parameters,
             _exploration_token=self._exploration_query_token,
         )
+        return canonical_sql, physical_sql, result
 
     def query(
         self,
@@ -432,7 +433,7 @@ class OdaService:
         service so callers cannot bypass the semantic read profile.
         """
         values: dict[str, Any] = {} if parameters is None else parameters
-        canonical_sql, physical_sql, result = self._execute_modeled_sql(sql, values)
+        canonical_sql, physical_sql, result, bound_parameters = self._execute_modeled_sql(sql, values)
         from ..runtime.metrics import get_metrics
         from ..runtime.tracing import get_tracer
 
@@ -465,7 +466,7 @@ class OdaService:
                 # answer-level attribution: query fingerprint + schema version,
                 # with per-row instance keys for row-level results
                 ref = {
-                    "fingerprint": _query_fingerprint(canonical_sql, values, self.snapshot_hash),
+                    "fingerprint": _query_fingerprint(canonical_sql, bound_parameters, self.snapshot_hash),
                     "schema_ver": self.snapshot_hash,
                 }
                 if result.keys is not None:

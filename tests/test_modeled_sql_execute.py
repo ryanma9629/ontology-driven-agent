@@ -203,6 +203,42 @@ def test_executor_binds_only_validated_named_parameters(engine, catalog, query_c
     assert result.truncated is False
 
 
+def test_executor_uses_the_validator_canonical_parameter_values(engine, catalog, query_config) -> None:
+    """Pydantic-coerced semantic inputs must be the values actually sent to SQLAlchemy."""
+    seen_parameters: list[object] = []
+
+    def capture_bind(_connection, _cursor, _statement, parameters, _context, _executemany) -> None:
+        seen_parameters.append(parameters)
+
+    sa.event.listen(engine, "before_cursor_execute", capture_bind)
+    try:
+        result = execute_modeled_sql(
+            "SELECT c.country AS country FROM Customer AS c "
+            "WHERE c.customer_id >= :first_id ORDER BY c.customer_id",
+            {"first_id": "2"},
+            catalog,
+            engine,
+            query_config,
+        )
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", capture_bind)
+
+    assert result.items == [{"country": "CA"}, {"country": "GB"}]
+    assert any(2 in values for values in seen_parameters if isinstance(values, tuple))
+
+
+def test_executor_rejects_boolean_for_an_integer_parameter(engine, catalog, query_config) -> None:
+    """Python bool is not an interchangeable semantic integer bind value."""
+    with pytest.raises(OdaError, match="invalid value"):
+        execute_modeled_sql(
+            "SELECT c.country AS country FROM Customer AS c WHERE c.customer_id >= :first_id",
+            {"first_id": True},
+            catalog,
+            engine,
+            query_config,
+        )
+
+
 def test_executor_enforces_response_byte_budget(engine, catalog) -> None:
     result = execute_modeled_sql(
         "SELECT c.country AS country FROM Customer AS c ORDER BY c.customer_id",
