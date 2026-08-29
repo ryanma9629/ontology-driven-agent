@@ -79,6 +79,20 @@ def _truncate_response(
 ) -> tuple[list[dict[str, Any]], list[Any] | None, bool]:
     if max_bytes is None:
         return items, keys, False
+    empty_keys: list[Any] | None = None if keys is None else []
+    empty_payload = {"items": [], "keys": empty_keys}
+    empty_encoded = json.dumps(
+        empty_payload,
+        default=str,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode()
+    if len(empty_encoded) > max_bytes:
+        raise OdaError(
+            "query_execution_error",
+            "Modeled SQL response exceeds the configured byte budget.",
+            "Increase the response byte budget, then retry the read-only query.",
+        )
     kept_count = 0
     for next_count in range(1, len(items) + 1):
         payload = {"items": items[:next_count], "keys": None if keys is None else keys[:next_count]}

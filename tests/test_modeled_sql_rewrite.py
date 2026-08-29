@@ -244,7 +244,7 @@ def test_rewrite_keeps_a_model_named_cte_in_its_consumer_scope(catalog, query_co
     physical = rewrite_modeled_sql(validated, catalog)
 
     assert 'FROM "__oda_model_customer" AS "source"' in physical.sql
-    assert 'FROM "Customer" AS "c"' in physical.sql
+    assert 'FROM "customer" AS "c"' in physical.sql
     assert "__oda_ref_" not in physical.sql
 
 
@@ -265,7 +265,7 @@ def test_rewrite_keeps_nested_cte_shadowing_local_to_its_subquery(catalog, query
 
     assert 'FROM "__oda_model_customer" AS "c"' in physical.sql
     assert 'FROM "__oda_model_customer" AS "source"' in physical.sql
-    assert 'FROM "Customer" AS "inner_customer"' in physical.sql
+    assert 'FROM "customer" AS "inner_customer"' in physical.sql
 
 
 def test_rewrite_distinct_non_key_projection_does_not_add_a_row_key(catalog, query_config) -> None:
@@ -312,6 +312,47 @@ def test_rewrite_retains_zero_as_a_semantic_limit(catalog, query_config) -> None
 
     assert physical.effective_limit == 0
     assert physical.sql.endswith("LIMIT 1")
+
+
+def test_rewrite_folds_all_unquoted_semantic_identifiers_before_quote_rendering(
+    catalog, query_config
+) -> None:
+    """PostgreSQL folding must survive deterministic identifier quoting."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT C.Country AS Country FROM Customer AS C "
+        "GROUP BY c.Country ORDER BY Country",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "__oda_model_customer" AS "c"' in physical.sql
+    assert '"c"."country" AS "country"' in physical.sql
+    assert 'GROUP BY "c"."country"' in physical.sql
+    assert 'ORDER BY "country"' in physical.sql
+
+
+def test_rewrite_preserves_quoted_identifiers_and_literals_while_folding_unquoted_ones(
+    catalog, query_config
+) -> None:
+    """Explicit quotes, literals, and named parameter spelling are semantic input."""
+    validated = parse_and_validate_modeled_sql(
+        'SELECT "C".Country AS "Country" FROM Customer AS "C" '
+        "WHERE \"C\".country = :Country AND 'MiXeD' = 'MiXeD' "
+        'ORDER BY "Country"',
+        {"Country": "US"},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "__oda_model_customer" AS "C"' in physical.sql
+    assert '"C"."country" AS "Country"' in physical.sql
+    assert 'WHERE "C"."country" = :Country AND \'MiXeD\' = \'MiXeD\'' in physical.sql
+    assert 'ORDER BY "Country"' in physical.sql
 
 
 def test_rewrite_rejects_a_catalog_different_from_the_validated_snapshot(catalog, query_config) -> None:

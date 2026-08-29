@@ -419,12 +419,13 @@ def _render_bound_sql(statement: exp.Expression, dialect: str) -> str:
     in a user string literal.
     """
     # ``identify=True`` quotes every identifier for deterministic physical SQL.
-    # PostgreSQL folds an unquoted projection alias before that render, so carry
-    # the same folding into the copied AST first; a quoted alias intentionally
-    # retains its author-provided case.
-    for alias in statement.find_all(exp.Alias):
-        identifier = alias.args.get("alias")
-        if isinstance(identifier, exp.Identifier) and not identifier.args.get("quoted"):
+    # PostgreSQL folds *every* unquoted identifier before lookup, not only
+    # projection aliases.  Apply that folding to the copied AST first so quoted
+    # rendering preserves validation semantics for Model aliases, columns, and
+    # ORDER/GROUP references.  Explicitly quoted identifiers, literals, and
+    # placeholders deliberately remain untouched.
+    for identifier in statement.find_all(exp.Identifier):
+        if not identifier.args.get("quoted"):
             identifier.set("this", str(identifier.this).lower())
 
     marker = f"__oda_bind_{uuid4().hex}"

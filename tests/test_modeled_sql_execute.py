@@ -148,9 +148,9 @@ def test_executor_preserves_distinct_result_grain(engine, catalog, query_config)
     ("sql", "expected_items", "expected_keys"),
     [
         (
-            "SELECT c.country AS Country FROM Customer AS c ORDER BY c.customer_id",
-            [{"country": "US"}, {"country": "CA"}],
-            [1, 2],
+            "SELECT C.Country AS Country FROM Customer AS C ORDER BY Country",
+            [{"country": "CA"}, {"country": "GB"}],
+            [2, 3],
         ),
         (
             'SELECT c.country AS "Country" FROM Customer AS c ORDER BY c.customer_id',
@@ -215,6 +215,67 @@ def test_executor_enforces_response_byte_budget(engine, catalog) -> None:
     assert result.items == [{"country": "US"}]
     assert result.truncated is True
     assert result.truncation_reasons == ("response_bytes",)
+
+
+@pytest.mark.parametrize(
+    ("physical", "minimum_payload", "below_minimum"),
+    [
+        (
+            PhysicalQuery(
+                sql="SELECT 'US' AS country WHERE 0",
+                output_columns=(PhysicalOutputColumn("country"),),
+                effective_limit=1,
+            ),
+            {"items": [], "keys": None},
+            23,
+        ),
+        (
+            PhysicalQuery(
+                sql="SELECT 'US' AS country, 1 AS __oda_ref_0 WHERE 0",
+                output_columns=(PhysicalOutputColumn("country"),),
+                effective_limit=1,
+                key_columns=("__oda_ref_0",),
+            ),
+            {"items": [], "keys": []},
+            21,
+        ),
+        (
+            PhysicalQuery(
+                sql="SELECT 'US' AS country, 1 AS __oda_ref_0, 2 AS __oda_ref_1 WHERE 0",
+                output_columns=(PhysicalOutputColumn("country"),),
+                effective_limit=1,
+                key_columns=("__oda_ref_0", "__oda_ref_1"),
+            ),
+            {"items": [], "keys": []},
+            21,
+        ),
+    ],
+)
+def test_executor_fails_closed_when_even_its_empty_response_exceeds_the_byte_budget(
+    engine, physical, minimum_payload, below_minimum
+) -> None:
+    """A configured cap must never claim an oversized empty result is within budget."""
+    minimum_bytes = len(
+        json.dumps(minimum_payload, ensure_ascii=False, separators=(",", ":")).encode()
+    )
+
+    at_minimum = ModeledSqlExecutor(engine).execute(
+        physical,
+        {},
+        QueryConfig(max_rows=1, max_response_bytes=minimum_bytes),
+    )
+    assert {"items": at_minimum.items, "keys": at_minimum.keys} == minimum_payload
+
+    with pytest.raises(OdaError) as raised:
+        ModeledSqlExecutor(engine).execute(
+            physical,
+            {},
+            QueryConfig(max_rows=1, max_response_bytes=below_minimum),
+        )
+
+    assert raised.value.code == "query_execution_error"
+    assert "budget" in raised.value.message.lower()
+    assert "country" not in raised.value.message.lower()
 
 
 @pytest.mark.parametrize(
