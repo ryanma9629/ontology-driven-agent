@@ -30,3 +30,6 @@ examples/chinook/**/*.py[oc]
 # editor swap files
 *.swp
 *~
+
+# local linked worktrees
+.worktrees/
