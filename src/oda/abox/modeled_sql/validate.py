@@ -148,6 +148,11 @@ _RESERVED_ROW_REFERENCE_PREFIX = "__oda_ref_"
 _NUMERIC_TYPES = frozenset({"int", "float", "decimal"})
 _STRING_TYPES = frozenset({"string", "enum"})
 _ORDERABLE_TYPES = frozenset({"int", "float", "decimal", "string", "enum", "date", "datetime", "time", "uuid"})
+_EXTRACT_FIELDS_BY_TEMPORAL_TYPE = {
+    "date": frozenset({"YEAR", "MONTH", "DAY"}),
+    "time": frozenset({"HOUR", "MINUTE", "SECOND"}),
+    "datetime": frozenset({"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"}),
+}
 _CAST_TYPES = {
     "BOOLEAN": "bool",
     "SMALLINT": "int",
@@ -1004,6 +1009,34 @@ def _expression_type(
             source_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
             _validate_cast_compatibility(source_type, target_type)
         return target_type
+    if isinstance(expression, exp.Extract):
+        field = expression.this
+        value = expression.expression
+        if not isinstance(field, exp.Var) or not isinstance(value, exp.Expression):
+            raise _error(
+                "requires EXTRACT(field FROM temporal_expression).",
+                "Use EXTRACT(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND FROM a date, time, or timestamp expression).",
+            )
+        field_name = field.sql(dialect="").upper()
+        allowed_fields = frozenset().union(*_EXTRACT_FIELDS_BY_TEMPORAL_TYPE.values())
+        if field_name not in allowed_fields:
+            raise _error(
+                f"does not allow EXTRACT field {field_name!r}.",
+                "Use YEAR, MONTH, DAY, HOUR, MINUTE, or SECOND in portable EXTRACT.",
+            )
+        value_type = _expression_type(value, scope, output_labels, state, allowed_internal_columns)
+        supported_fields = _EXTRACT_FIELDS_BY_TEMPORAL_TYPE.get(value_type)
+        if supported_fields is None:
+            raise _error(
+                f"EXTRACT requires temporal input, not {_type_name(value_type)}.",
+                "Use EXTRACT only with a date, time, or timestamp semantic expression.",
+            )
+        if field_name not in supported_fields:
+            raise _error(
+                f"does not allow EXTRACT {field_name} from {value_type} input.",
+                "Use date parts with DATE, time parts with TIME, or either with TIMESTAMP.",
+            )
+        return "int"
     if isinstance(expression, (exp.And, exp.Or)):
         left_type, right_type = _binary_expression_types(
             expression.this, expression.expression, scope, output_labels, state, allowed_internal_columns

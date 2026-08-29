@@ -340,6 +340,42 @@ def test_accepts_documented_substring_signature(catalog, query_config) -> None:
     assert query.output_labels == ("country_prefix",)
 
 
+def test_accepts_portable_extract_with_typed_temporal_input(catalog, query_config) -> None:
+    """EXTRACT is an ANSI-style typed expression, including in GROUP BY."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT EXTRACT(YEAR FROM i.invoice_date) AS invoice_year, SUM(i.total) AS revenue "
+        "FROM Invoice AS i GROUP BY EXTRACT(YEAR FROM i.invoice_date)",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("invoice_year", "revenue")
+
+
+@pytest.mark.parametrize(
+    ("sql", "message"),
+    [
+        (
+            "SELECT EXTRACT(EPOCH FROM i.invoice_date) AS value FROM Invoice AS i",
+            "does not allow EXTRACT field",
+        ),
+        (
+            "SELECT EXTRACT(YEAR FROM i.total) AS value FROM Invoice AS i",
+            "EXTRACT requires temporal input",
+        ),
+        (
+            "SELECT EXTRACT(HOUR FROM i.invoice_date) AS value FROM Invoice AS i",
+            "does not allow EXTRACT HOUR from date input",
+        ),
+    ],
+)
+def test_rejects_nonportable_or_type_invalid_extract_forms(sql, message, catalog, query_config) -> None:
+    """EXTRACT stays portable and only accepts supported temporal parts."""
+    with pytest.raises(OdaError, match=message):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
 def test_accepts_functions_wrapping_parameterized_portable_casts(catalog, query_config) -> None:
     """CAST type dimensions are not function calls in the source token stream."""
     query = parse_and_validate_modeled_sql(

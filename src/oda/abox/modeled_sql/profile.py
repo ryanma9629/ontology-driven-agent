@@ -34,6 +34,7 @@ _ALLOWED_NODE_NAMES = frozenset(
         "Div",
         "EQ",
         "Exists",
+        "Extract",
         "From",
         "FirstValue",
         "Floor",
@@ -281,6 +282,7 @@ _NON_FUNCTION_CALL_WORDS = frozenset(
         "CAST",
         "DISTINCT",
         "ELSE",
+        "EXTRACT",
         "EXISTS",
         "FROM",
         "GROUP",
@@ -357,7 +359,8 @@ def validate_read_profile(statement: exp.Expression, *, source_sql: str | None =
                 "Use portable DISTINCT or GROUP BY with explicit projected expressions.",
             )
         if node_name not in _ALLOWED_NODE_NAMES and not (
-            isinstance(node, exp.Star) and isinstance(node.parent, exp.Count)
+            (isinstance(node, exp.Star) and isinstance(node.parent, exp.Count))
+            or (isinstance(node, exp.Var) and isinstance(node.parent, exp.Extract))
         ):
             raise _profile_error(
                 f"does not allow AST node {node_name}.",

@@ -286,6 +286,9 @@ join for analytical comparison without creating or inferring a business Link.
 Expression validation is fail-closed. Numeric `int`/`float`/`decimal` values
 may widen together and `string`/`enum` form the text family; any other
 cross-type comparison or branch requires an explicit portable `CAST`.
+Portable temporal bucketing uses `EXTRACT(YEAR|MONTH|DAY FROM date_or_timestamp)`
+and `EXTRACT(HOUR|MINUTE|SECOND FROM time_or_timestamp)`; it returns an integer
+and rejects dialect-specific fields such as `EPOCH`.
 Portable casts are limited to a scalar compatibility matrix: numeric values
 may cast among numeric types or to text; text may cast to the documented
 scalar families; enums may cast to text; temporal values may cast only within
