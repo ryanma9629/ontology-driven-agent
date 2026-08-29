@@ -190,6 +190,68 @@ _CAST_TARGETS_BY_SOURCE = {
 }
 
 
+@dataclass(frozen=True)
+class _FunctionSignature:
+    """One portable function's complete SQLGlot argument surface.
+
+    SQLGlot distributes function arguments between ``this``, ``expressions``,
+    and function-specific fields.  Keeping those fields in one explicit table
+    prevents a new or overlooked field from silently widening Modeled SQL.
+    """
+
+    name: str
+    argument_fields: tuple[str, ...]
+    min_arguments: int
+    max_arguments: int | None
+    allowed_metadata: Mapping[str, frozenset[object]] = field(default_factory=dict)
+
+
+_FUNCTION_SIGNATURES: dict[type[exp.Expression], _FunctionSignature] = {
+    exp.Abs: _FunctionSignature("ABS", ("this",), 1, 1),
+    exp.Avg: _FunctionSignature("AVG", ("this", "expressions"), 1, 1),
+    exp.Ceil: _FunctionSignature("CEIL", ("this",), 1, 1),
+    exp.Coalesce: _FunctionSignature("COALESCE", ("this", "expressions"), 2, None),
+    exp.Concat: _FunctionSignature(
+        "CONCAT",
+        ("this", "expressions"),
+        2,
+        None,
+        {"safe": frozenset({True}), "coalesce": frozenset({False, None})},
+    ),
+    exp.Count: _FunctionSignature(
+        "COUNT",
+        ("this", "expressions"),
+        1,
+        1,
+        {"big_int": frozenset({True, False, None})},
+    ),
+    exp.DenseRank: _FunctionSignature("DENSE_RANK", ("this", "expressions"), 0, 0),
+    exp.FirstValue: _FunctionSignature("FIRST_VALUE", ("this",), 1, 1),
+    exp.Floor: _FunctionSignature("FLOOR", ("this",), 1, 1),
+    exp.Lag: _FunctionSignature("LAG", ("this", "offset", "default"), 1, 3),
+    exp.LastValue: _FunctionSignature("LAST_VALUE", ("this",), 1, 1),
+    exp.Lead: _FunctionSignature("LEAD", ("this", "offset", "default"), 1, 3),
+    exp.Length: _FunctionSignature("LENGTH", ("this",), 1, 1),
+    exp.Lower: _FunctionSignature("LOWER", ("this",), 1, 1),
+    exp.Max: _FunctionSignature("MAX", ("this", "expressions"), 1, 1),
+    exp.Min: _FunctionSignature("MIN", ("this", "expressions"), 1, 1),
+    exp.Nullif: _FunctionSignature("NULLIF", ("this", "expression"), 2, 2),
+    exp.Rank: _FunctionSignature("RANK", ("this", "expressions"), 0, 0),
+    exp.Round: _FunctionSignature("ROUND", ("this", "decimals"), 1, 2),
+    exp.RowNumber: _FunctionSignature("ROW_NUMBER", ("this", "expressions"), 0, 0),
+    exp.Substring: _FunctionSignature("SUBSTRING", ("this", "start", "length"), 2, 3),
+    exp.Sum: _FunctionSignature("SUM", ("this", "expressions"), 1, 1),
+    exp.Trim: _FunctionSignature(
+        "TRIM",
+        ("this", "expression"),
+        1,
+        2,
+        {"position": frozenset({None, "LEADING", "TRAILING", "BOTH"})},
+    ),
+    exp.Upper: _FunctionSignature("UPPER", ("this",), 1, 1),
+}
+
+
 def _error(message: str, hint: str) -> OdaError:
     return OdaError("validation_error", f"Modeled SQL {message}", hint)
 
@@ -587,6 +649,14 @@ def _require_numeric(semantic_type: str, function_name: str) -> None:
         )
 
 
+def _require_integer(semantic_type: str, function_name: str) -> None:
+    if _canonical_type(semantic_type) != "int":
+        raise _error(
+            f"{function_name} requires integer input, not {_type_name(semantic_type)}.",
+            "Use an integer literal or int Property, or make a portable explicit CAST to INTEGER.",
+        )
+
+
 def _require_string(semantic_type: str, function_name: str) -> None:
     if not _is_string(semantic_type):
         raise _error(
@@ -691,14 +761,86 @@ def _ensure_compatible(left: str, right: str, context: str) -> str:
     return _common_type((left, right), context)
 
 
+def _function_field_expressions(value: object) -> tuple[exp.Expression, ...]:
+    """Return every expression stored in one SQLGlot function argument field."""
+    if isinstance(value, exp.Expression):
+        return (value,)
+    if isinstance(value, (list, tuple)):
+        return tuple(item for item in value if isinstance(item, exp.Expression))
+    return ()
+
+
+def _function_field_is_present(value: object) -> bool:
+    """Treat SQLGlot's unset scalar/list defaults as absent, everything else as input."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, (list, tuple)):
+        return bool(value)
+    return True
+
+
+def _function_signature(expression: exp.Expression) -> _FunctionSignature | None:
+    return _FUNCTION_SIGNATURES.get(type(expression))
+
+
 def _function_arguments(expression: exp.Expression) -> tuple[exp.Expression, ...]:
-    """Return SQLGlot's positional arguments across built-in function nodes."""
-    arguments: list[exp.Expression] = []
-    this = expression.args.get("this")
-    if isinstance(this, exp.Expression):
-        arguments.append(this)
-    arguments.extend(item for item in expression.args.get("expressions") or [] if isinstance(item, exp.Expression))
-    return tuple(arguments)
+    """Return the declared positional arguments for one allowlisted function."""
+    signature = _function_signature(expression)
+    fields = signature.argument_fields if signature is not None else ("this", "expressions")
+    return tuple(
+        argument
+        for field_name in fields
+        for argument in _function_field_expressions(expression.args.get(field_name))
+    )
+
+
+def _function_arity_error(signature: _FunctionSignature) -> OdaError:
+    words = {0: "zero", 1: "one", 2: "two", 3: "three"}
+
+    def count_name(value: int) -> str:
+        return words.get(value, str(value))
+
+    if signature.min_arguments == signature.max_arguments:
+        qualifier = count_name(signature.min_arguments)
+        return _error(
+            f"{signature.name} requires exactly {qualifier} argument{'s' if signature.min_arguments != 1 else ''}.",
+            "Use the documented portable function signature without dialect-specific arguments.",
+        )
+    if signature.max_arguments is None:
+        return _error(
+            f"{signature.name} requires at least {count_name(signature.min_arguments)} arguments.",
+            "Use the documented portable function signature.",
+        )
+    return _error(
+        f"{signature.name} requires {count_name(signature.min_arguments)} or {count_name(signature.max_arguments)} arguments.",
+        "Use the documented portable function signature without dialect-specific arguments.",
+    )
+
+
+def _validate_function_signature(expression: exp.Expression) -> None:
+    """Fail closed over every populated SQLGlot field for an allowlisted function."""
+    signature = _function_signature(expression)
+    if signature is None:
+        return
+
+    allowed_fields = set(signature.argument_fields) | set(signature.allowed_metadata)
+    unexpected = [
+        field_name
+        for field_name, value in expression.args.items()
+        if field_name not in allowed_fields and _function_field_is_present(value)
+    ]
+    for field_name, allowed_values in signature.allowed_metadata.items():
+        value = expression.args.get(field_name)
+        if value not in allowed_values:
+            unexpected.append(field_name)
+
+    arguments = _function_arguments(expression)
+    if (
+        unexpected
+        or len(arguments) < signature.min_arguments
+        or (signature.max_arguments is not None and len(arguments) > signature.max_arguments)
+    ):
+        raise _function_arity_error(signature)
 
 
 def _aggregate_arguments(expression: exp.AggFunc) -> tuple[exp.Expression, ...]:
@@ -821,6 +963,7 @@ def _expression_type(
             expected_type,
             expected_expression,
         )
+    _validate_function_signature(expression)
     if isinstance(expression, exp.Column):
         return _canonical_type(_resolve_column(expression, scope, output_labels, allowed_internal_columns))
     if isinstance(expression, exp.Placeholder):
@@ -942,12 +1085,15 @@ def _expression_type(
         return "string"
     if isinstance(expression, (exp.Upper, exp.Lower, exp.Trim)):
         arguments = _function_arguments(expression)
-        if len(arguments) != 1:
-            raise _error(
-                f"{expression.sql_name().upper()} requires exactly one argument.",
-                "Pass one string or enum expression to this function.",
+        _require_string(
+            _expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns),
+            expression.sql_name().upper(),
+        )
+        if isinstance(expression, exp.Trim) and len(arguments) == 2:
+            _require_string(
+                _expression_type(arguments[1], scope, output_labels, state, allowed_internal_columns),
+                "TRIM character",
             )
-        _require_string(_expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns), expression.sql_name().upper())
         return "string"
     if isinstance(expression, exp.Length):
         arguments = _function_arguments(expression)
@@ -956,15 +1102,18 @@ def _expression_type(
         _require_string(_expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns), "LENGTH")
         return "int"
     if isinstance(expression, exp.Substring):
-        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        arguments = _function_arguments(expression)
+        value_type = _expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns)
         _require_string(value_type, "SUBSTRING")
-        start = expression.args.get("start")
-        length = expression.args.get("length")
-        if not isinstance(start, exp.Expression):
-            raise _error("SUBSTRING requires a start position.", "Use SUBSTRING(string FROM integer [FOR integer]).")
-        _require_numeric(_expression_type(start, scope, output_labels, state, allowed_internal_columns), "SUBSTRING start")
-        if isinstance(length, exp.Expression):
-            _require_numeric(_expression_type(length, scope, output_labels, state, allowed_internal_columns), "SUBSTRING length")
+        _require_integer(
+            _expression_type(arguments[1], scope, output_labels, state, allowed_internal_columns),
+            "SUBSTRING start",
+        )
+        if len(arguments) == 3:
+            _require_integer(
+                _expression_type(arguments[2], scope, output_labels, state, allowed_internal_columns),
+                "SUBSTRING length",
+            )
         return "string"
     if isinstance(expression, (exp.Abs, exp.Ceil, exp.Floor)):
         arguments = _function_arguments(expression)
@@ -977,11 +1126,14 @@ def _expression_type(
         _require_numeric(value_type, expression.sql_name().upper())
         return value_type
     if isinstance(expression, exp.Round):
-        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        arguments = _function_arguments(expression)
+        value_type = _expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns)
         _require_numeric(value_type, "ROUND")
-        decimals = expression.args.get("decimals")
-        if isinstance(decimals, exp.Expression):
-            _require_numeric(_expression_type(decimals, scope, output_labels, state, allowed_internal_columns), "ROUND precision")
+        if len(arguments) == 2:
+            _require_integer(
+                _expression_type(arguments[1], scope, output_labels, state, allowed_internal_columns),
+                "ROUND precision",
+            )
         return value_type
     if isinstance(expression, exp.Coalesce):
         arguments = _function_arguments(expression)
@@ -1091,15 +1243,19 @@ def _expression_type(
         _require_orderable(value_type, expression.sql_name().upper())
         return value_type
     if isinstance(expression, (exp.FirstValue, exp.LastValue, exp.Lag, exp.Lead)):
-        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
-        offset = expression.args.get("offset")
-        if isinstance(offset, exp.Expression):
-            _require_numeric(_expression_type(offset, scope, output_labels, state, allowed_internal_columns), "window offset")
-        default = expression.args.get("default")
-        if isinstance(default, exp.Expression):
+        arguments = _function_arguments(expression)
+        value_type = _expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns)
+        if isinstance(expression, (exp.Lag, exp.Lead)) and len(arguments) >= 2:
+            _require_integer(
+                _expression_type(arguments[1], scope, output_labels, state, allowed_internal_columns),
+                "window offset",
+            )
+        if isinstance(expression, (exp.Lag, exp.Lead)) and len(arguments) == 3:
             _ensure_compatible(
                 value_type,
-                _expression_type(default, scope, output_labels, state, allowed_internal_columns, value_type, expression.this),
+                _expression_type(
+                    arguments[2], scope, output_labels, state, allowed_internal_columns, value_type, arguments[0]
+                ),
                 expression.sql_name().upper(),
             )
         return value_type
@@ -2089,7 +2245,7 @@ def parse_and_validate_modeled_sql(
     if len(statements) != 1:
         raise _error("accepts exactly one statement.", "Send one SELECT or UNION query; do not separate statements with semicolons.")
     statement = statements[0]
-    validate_read_profile(statement)
+    validate_read_profile(statement, source_sql=sql)
     for placeholder in statement.find_all(exp.Placeholder):
         _parameter_name(placeholder)
 

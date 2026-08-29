@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlglot
 from sqlglot import exp
+from sqlglot.tokens import TokenType
 
 from ...errors import OdaError
 
@@ -89,6 +91,7 @@ _ALLOWED_NODE_NAMES = frozenset(
     }
 )
 
+# These are source-level spellings, not SQLGlot's canonicalized node names.
 _ALLOWED_FUNCTION_NAMES = frozenset(
     {
         "ABS",
@@ -270,13 +273,67 @@ def _validate_cast_type(data_type: exp.DataType) -> None:
     )
 
 
-def validate_read_profile(statement: exp.Expression) -> None:
+_NON_FUNCTION_CALL_WORDS = frozenset(
+    {
+        "AS",
+        "BY",
+        "CASE",
+        "CAST",
+        "DISTINCT",
+        "ELSE",
+        "EXISTS",
+        "FROM",
+        "GROUP",
+        "HAVING",
+        "IN",
+        "JOIN",
+        "LIMIT",
+        "ON",
+        "ORDER",
+        "OVER",
+        "PARTITION",
+        "SELECT",
+        "THEN",
+        "UNION",
+        "WHEN",
+        "WHERE",
+    }
+)
+
+
+def _source_function_spellings(statement: exp.Expression, source_sql: str) -> dict[int, str]:
+    """Pair source function tokens with function AST nodes in lexical order.
+
+    SQLGlot deliberately canonicalizes aliases and only some built-in nodes keep
+    their original token metadata.  Its tree walk and tokenizer both retain
+    source order, so pairing them restores the exact public spelling without
+    trying to reconstruct SQL from canonical nodes.
+    """
+    tokens = sqlglot.Tokenizer().tokenize(source_sql)
+    token_spellings = [
+        token.text.upper()
+        for token, following in zip(tokens, tokens[1:])
+        if following.token_type == TokenType.L_PAREN and token.text.upper() not in _NON_FUNCTION_CALL_WORDS
+    ]
+    function_nodes = [
+        node
+        for node in statement.walk()
+        if type(node).__name__ in _FUNCTION_NODE_NAMES or isinstance(node, exp.Anonymous)
+    ]
+    if len(token_spellings) != len(function_nodes):
+        return {}
+    return {id(node): spelling for node, spelling in zip(function_nodes, token_spellings)}
+
+
+def validate_read_profile(statement: exp.Expression, *, source_sql: str | None = None) -> None:
     """Reject AST forms outside the portable, read-only Modeled SQL subset."""
     if not isinstance(statement, (exp.Select, exp.Union)):
         raise _profile_error(
             "accepts exactly one SELECT or UNION read query.",
             "Use one SELECT (optionally with non-recursive CTEs), never DDL, DML, or commands.",
         )
+
+    source_function_spellings = _source_function_spellings(statement, source_sql) if source_sql is not None else {}
 
     for node in statement.walk():
         node_name = type(node).__name__
@@ -297,11 +354,21 @@ def validate_read_profile(statement: exp.Expression) -> None:
                 f"does not allow function {node.name!r}.",
                 "Use a documented portable scalar or aggregate function instead of a database-specific function.",
             )
-        if type(node).__name__ in _FUNCTION_NODE_NAMES and node.sql_name().upper() not in _ALLOWED_FUNCTION_NAMES:
-            raise _profile_error(
-                f"does not allow function {node.sql_name()!r}.",
-                "Use a documented portable scalar or aggregate function instead of a database-specific function.",
-            )
+        if type(node).__name__ in _FUNCTION_NODE_NAMES:
+            function_name = node.sql_name().upper()
+            if source_sql is not None:
+                source_name = source_function_spellings.get(id(node))
+                if source_name is None:
+                    raise _profile_error(
+                        f"cannot verify source spelling for function {function_name!r}.",
+                        "Use a documented portable function spelling in the Modeled SQL source.",
+                    )
+                function_name = source_name
+            if function_name not in _ALLOWED_FUNCTION_NAMES:
+                raise _profile_error(
+                    f"does not allow function {function_name!r}.",
+                    "Use a documented portable scalar or aggregate function instead of a database-specific function.",
+                )
         if isinstance(node, exp.DataType):
             _validate_cast_type(node)
         if isinstance(node, exp.Table) and (node.args.get("db") or node.args.get("catalog")):

@@ -328,6 +328,104 @@ def test_accepts_documented_substring_signature(catalog, query_config) -> None:
     assert query.output_labels == ("country_prefix",)
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ABS(i.total) AS result FROM Invoice AS i",
+        "SELECT AVG(i.total) AS result FROM Invoice AS i",
+        "SELECT CEIL(i.total) AS result FROM Invoice AS i",
+        "SELECT CEILING(i.total) AS result FROM Invoice AS i",
+        "SELECT CHAR_LENGTH(c.country) AS result FROM Customer AS c",
+        "SELECT COALESCE(i.total, 0) AS result FROM Invoice AS i",
+        "SELECT CONCAT(c.country, '!') AS result FROM Customer AS c",
+        "SELECT COUNT(DISTINCT i.invoice_id) AS result FROM Invoice AS i",
+        "SELECT DENSE_RANK() OVER () AS result FROM Invoice AS i",
+        "SELECT FLOOR(i.total) AS result FROM Invoice AS i",
+        "SELECT FIRST_VALUE(i.total) OVER () AS result FROM Invoice AS i",
+        "SELECT LAG(i.total, i.invoice_id, 0) OVER () AS result FROM Invoice AS i",
+        "SELECT LAST_VALUE(i.total) OVER () AS result FROM Invoice AS i",
+        "SELECT LEAD(i.total, i.invoice_id, 0) OVER () AS result FROM Invoice AS i",
+        "SELECT LENGTH(c.country) AS result FROM Customer AS c",
+        "SELECT LOWER(c.country) AS result FROM Customer AS c",
+        "SELECT MAX(i.total) AS result FROM Invoice AS i",
+        "SELECT MIN(i.total) AS result FROM Invoice AS i",
+        "SELECT NULLIF(i.total, 0) AS result FROM Invoice AS i",
+        "SELECT RANK() OVER () AS result FROM Invoice AS i",
+        "SELECT ROUND(i.total, i.invoice_id) AS result FROM Invoice AS i",
+        "SELECT ROW_NUMBER() OVER () AS result FROM Invoice AS i",
+        "SELECT SUBSTRING(c.country FROM c.customer_id FOR 2) AS result FROM Customer AS c",
+        "SELECT SUM(i.total) AS result FROM Invoice AS i",
+        "SELECT TRIM(c.country) AS result FROM Customer AS c",
+        "SELECT TRIM('x' FROM c.country) AS result FROM Customer AS c",
+        "SELECT TRIM(LEADING 'x' FROM c.country) AS result FROM Customer AS c",
+        "SELECT UPPER(c.country) AS result FROM Customer AS c",
+    ],
+)
+def test_accepts_every_documented_function_signature(sql, catalog, query_config) -> None:
+    """The published function surface must remain usable with its exact portable signature."""
+    query = parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+    assert query.output_labels == ("result",)
+
+
+@pytest.mark.parametrize(
+    ("sql", "message"),
+    [
+        ("SELECT ROUND(i.total, 1.5) AS result FROM Invoice AS i", "ROUND precision requires integer input"),
+        ("SELECT ROUND(i.total, i.total) AS result FROM Invoice AS i", "ROUND precision requires integer input"),
+        (
+            "SELECT SUBSTRING(c.country FROM 1.5 FOR 2.5) AS result FROM Customer AS c",
+            "SUBSTRING start requires integer input",
+        ),
+        ("SELECT LAG(i.total, 1.5) OVER () AS result FROM Invoice AS i", "window offset requires integer input"),
+        ("SELECT LEAD(i.total, 1.5) OVER () AS result FROM Invoice AS i", "window offset requires integer input"),
+        ("SELECT ROW_NUMBER(i.total) OVER () AS result FROM Invoice AS i", "ROW_NUMBER requires exactly zero arguments"),
+        ("SELECT RANK(i.total) OVER () AS result FROM Invoice AS i", "RANK requires exactly zero arguments"),
+        (
+            "SELECT DENSE_RANK(i.total) OVER () AS result FROM Invoice AS i",
+            "DENSE_RANK requires exactly zero arguments",
+        ),
+        ("SELECT CEIL(i.total, 'x') AS result FROM Invoice AS i", "CEIL requires exactly one argument"),
+        ("SELECT CEILING(i.total, 'x') AS result FROM Invoice AS i", "CEIL requires exactly one argument"),
+        ("SELECT FLOOR(i.total, 'x') AS result FROM Invoice AS i", "FLOOR requires exactly one argument"),
+        ("SELECT LENGTH('x', 'bad') AS result FROM Invoice AS i", "LENGTH requires exactly one argument"),
+        ("SELECT ROUND(i.total, 1, 2) AS result FROM Invoice AS i", "ROUND requires one or two arguments"),
+        ("SELECT ROUND(i.total, 1, 'bad') AS result FROM Invoice AS i", "ROUND requires one or two arguments"),
+        ("SELECT TRIM(1 FROM c.country) AS result FROM Customer AS c", "TRIM character requires string input"),
+        ("SELECT CEIL(c.country) AS result FROM Customer AS c", "CEIL requires numeric input"),
+        ("SELECT CONCAT(i.total, '!') AS result FROM Invoice AS i", "CONCAT requires string input"),
+    ],
+)
+def test_rejects_nonportable_function_signatures_and_input_categories(
+    sql, message, catalog, query_config
+) -> None:
+    """Every SQLGlot storage field in the function profile must be validated fail-closed."""
+    with pytest.raises(OdaError, match=message):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+@pytest.mark.parametrize("function_name", ["IFNULL", "NVL", "LEN", "LCASE", "UCASE", "SUBSTR"])
+def test_rejects_function_aliases_outside_the_published_lexical_surface(function_name, catalog, query_config) -> None:
+    """SQLGlot canonicalization must not silently expand the ANSI-like public contract."""
+    calls = {
+        "IFNULL": "IFNULL(i.total, 0)",
+        "NVL": "NVL(i.total, 0)",
+        "LEN": "LEN(c.country)",
+        "LCASE": "LCASE(c.country)",
+        "UCASE": "UCASE(c.country)",
+        "SUBSTR": "SUBSTR(c.country, 1, 2)",
+    }
+
+    with pytest.raises(OdaError, match="does not allow function"):
+        parse_and_validate_modeled_sql(
+            f"SELECT {calls[function_name]} AS result FROM "
+            f"{'Invoice AS i' if function_name in {'IFNULL', 'NVL'} else 'Customer AS c'}",
+            {},
+            catalog,
+            query_config,
+        )
+
+
 def test_preserves_expression_types_for_cte_and_rejects_incompatible_union_outputs(catalog, query_config) -> None:
     """Derived scopes must retain semantic types instead of widening them to unknown."""
     query = parse_and_validate_modeled_sql(
