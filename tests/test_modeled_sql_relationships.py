@@ -242,14 +242,26 @@ def test_root_measure_after_to_many_join_is_rejected_but_child_measure_is_safe(r
     assert query.output_labels == ("line_revenue",)
 
 
-def test_root_measure_preaggregated_by_root_key_is_safe(relationship_catalog, query_config) -> None:
-    """Rejecting a root-key grouped CTE would forbid a grain-safe repair."""
+def test_grouping_by_root_key_does_not_repair_a_root_measure_fanout(relationship_catalog, query_config) -> None:
+    """Grouping after expansion must not hide a duplicated root measure."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS invoice_id, SUM(i.total) AS revenue "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key "
+            "GROUP BY i.invoice_id",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_root_measure_preaggregated_before_expansion_is_safe(relationship_catalog, query_config) -> None:
+    """A CTE that establishes invoice grain before joining remains safe."""
     query = parse_and_validate_modeled_sql(
         "WITH per_invoice AS ("
         "SELECT i.invoice_id AS invoice_id, SUM(i.total) AS invoice_total "
-        "FROM Invoice AS i JOIN InvoiceLine AS line "
-        "ON i.__oda_invoice_id = line.__oda_invoice_key "
-        "GROUP BY i.invoice_id"
+        "FROM Invoice AS i GROUP BY i.invoice_id"
         ") SELECT p.invoice_total AS invoice_total FROM per_invoice AS p",
         {},
         relationship_catalog,
@@ -386,3 +398,251 @@ def test_through_link_rejects_a_direct_endpoint_join(query_config) -> None:
             catalog,
             query_config,
         )
+
+
+def test_through_link_requires_and_records_the_complete_generated_bridge(query_config) -> None:
+    """Pure M:N navigation is exactly two catalog-owned hidden-key hops."""
+    catalog = compile_semantic_catalog(
+        parse_tbox(
+            {
+                "version": 4,
+                "object_types": {
+                    "User": {
+                        "description": "A user.",
+                        "source": "app_user",
+                        "key": {"parts": ["user_id"]},
+                        "title": "user_id",
+                        "properties": {"user_id": {"type": "int", "description": "Identity."}},
+                        "links": {
+                            "accounts": {
+                                "target": "Account",
+                                "description": "Associated accounts.",
+                                "multiplicity": {
+                                    "targets_per_source": "zero_or_many",
+                                    "sources_per_target": "zero_or_many",
+                                },
+                                "inverse": {"name": "users", "description": "Associated users."},
+                                "binding": {
+                                    "through": {
+                                        "join_table": "user_account",
+                                        "source_columns": ["user_id"],
+                                        "target_columns": ["account_id"],
+                                    }
+                                },
+                            }
+                        },
+                    },
+                    "Account": {
+                        "description": "An account.",
+                        "source": "account",
+                        "key": {"parts": ["account_id"]},
+                        "title": "account_id",
+                        "properties": {"account_id": {"type": "int", "description": "Identity."}},
+                    },
+                },
+            }
+        ),
+        "through-link",
+    )
+
+    forward = parse_and_validate_modeled_sql(
+        "SELECT u.user_id AS user_id, a.account_id AS account_id "
+        "FROM User AS u "
+        "JOIN __oda_bridge_user_accounts AS ua "
+        "ON u.__oda_user_id = ua.__oda_bridge_source_user_id "
+        "JOIN Account AS a "
+        "ON ua.__oda_bridge_target_account_id = a.__oda_account_id",
+        {},
+        catalog,
+        query_config,
+    )
+    inverse = parse_and_validate_modeled_sql(
+        "SELECT a.account_id AS account_id, u.user_id AS user_id "
+        "FROM Account AS a "
+        "JOIN __oda_bridge_account_users AS au "
+        "ON a.__oda_account_id = au.__oda_bridge_source_account_id "
+        "JOIN User AS u "
+        "ON au.__oda_bridge_target_user_id = u.__oda_user_id",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert [(join.source_alias, join.target_alias, join.template.navigation_name) for join in forward.validated_joins] == [
+        ("u", "a", "accounts")
+    ]
+    assert [(join.source_alias, join.target_alias, join.template.navigation_name) for join in inverse.validated_joins] == [
+        ("a", "u", "users")
+    ]
+
+    with pytest.raises(OdaError, match="full canonical Link bridge"):
+        parse_and_validate_modeled_sql(
+            "SELECT u.user_id AS user_id FROM User AS u "
+            "JOIN __oda_bridge_user_accounts AS ua "
+            "ON u.__oda_user_id = ua.__oda_bridge_source_user_id",
+            {},
+            catalog,
+            query_config,
+        )
+
+    with pytest.raises(OdaError, match="full canonical Link bridge"):
+        parse_and_validate_modeled_sql(
+            "SELECT COUNT(1) AS bridge_count "
+            "FROM __oda_bridge_user_accounts AS ua",
+            {},
+            catalog,
+            query_config,
+        )
+
+
+def test_through_link_requires_every_composite_key_pair(query_config) -> None:
+    """A bridge must not accept one half of either composite endpoint key."""
+    catalog = compile_semantic_catalog(
+        parse_tbox(
+            {
+                "version": 4,
+                "object_types": {
+                    "User": {
+                        "description": "A tenant-scoped user.",
+                        "source": "app_user",
+                        "key": {"parts": ["tenant_id", "user_id"]},
+                        "title": "user_id",
+                        "properties": {
+                            "tenant_id": {"type": "int", "description": "Tenant identity."},
+                            "user_id": {"type": "int", "description": "User identity."},
+                        },
+                        "links": {
+                            "accounts": {
+                                "target": "Account",
+                                "description": "Associated accounts.",
+                                "multiplicity": {
+                                    "targets_per_source": "zero_or_many",
+                                    "sources_per_target": "zero_or_many",
+                                },
+                                "inverse": {"name": "users", "description": "Associated users."},
+                                "binding": {
+                                    "through": {
+                                        "join_table": "user_account",
+                                        "source_columns": ["tenant_id", "user_id"],
+                                        "target_columns": ["region_id", "account_id"],
+                                    }
+                                },
+                            }
+                        },
+                    },
+                    "Account": {
+                        "description": "A region-scoped account.",
+                        "source": "account",
+                        "key": {"parts": ["region_id", "account_id"]},
+                        "title": "account_id",
+                        "properties": {
+                            "region_id": {"type": "int", "description": "Region identity."},
+                            "account_id": {"type": "int", "description": "Account identity."},
+                        },
+                    },
+                },
+            }
+        ),
+        "composite-through-link",
+    )
+
+    query = parse_and_validate_modeled_sql(
+        "SELECT u.user_id AS user_id, a.account_id AS account_id "
+        "FROM User AS u "
+        "JOIN __oda_bridge_user_accounts AS ua "
+        "ON ua.__oda_bridge_source_user_id = u.__oda_user_id "
+        "AND u.__oda_tenant_id = ua.__oda_bridge_source_tenant_id "
+        "JOIN Account AS a "
+        "ON a.__oda_region_id = ua.__oda_bridge_target_region_id "
+        "AND ua.__oda_bridge_target_account_id = a.__oda_account_id",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert [(join.source_alias, join.target_alias, join.template.navigation_name) for join in query.validated_joins] == [
+        ("u", "a", "accounts")
+    ]
+
+    with pytest.raises(OdaError, match="full canonical Link bridge"):
+        parse_and_validate_modeled_sql(
+            "SELECT u.user_id AS user_id FROM User AS u "
+            "JOIN __oda_bridge_user_accounts AS ua "
+            "ON u.__oda_tenant_id = ua.__oda_bridge_source_tenant_id "
+            "JOIN Account AS a "
+            "ON ua.__oda_bridge_target_region_id = a.__oda_region_id "
+            "AND ua.__oda_bridge_target_account_id = a.__oda_account_id",
+            {},
+            catalog,
+            query_config,
+        )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS ("
+            "SELECT c.customer_id AS customer_id FROM Customer AS c "
+            "WHERE i.__oda_customer_key = c.__oda_customer_id "
+            "AND i.total > c.customer_id)"
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS ("
+            "SELECT c.customer_id AS customer_id FROM Customer AS c "
+            "WHERE i.__oda_customer_key = c.__oda_customer_id "
+            "AND i.total + 1 = c.customer_id)"
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS ("
+            "SELECT c.customer_id AS customer_id FROM Customer AS c "
+            "WHERE i.__oda_customer_key = c.__oda_customer_id "
+            "AND CASE WHEN i.total > 0 THEN c.customer_id ELSE 0 END = c.customer_id)"
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS ("
+            "SELECT c.customer_id AS customer_id FROM Customer AS c "
+            "WHERE i.__oda_customer_key = c.__oda_customer_id "
+            "AND (i.total > c.customer_id OR c.country = 'US'))"
+        ),
+    ],
+)
+def test_exists_rejects_every_extra_outer_local_predicate(sql, relationship_catalog, query_config) -> None:
+    """Only the one canonical correlation may cross an EXISTS scope."""
+    with pytest.raises(OdaError, match="canonical Link"):
+        parse_and_validate_modeled_sql(sql, {}, relationship_catalog, query_config)
+
+
+@pytest.mark.parametrize("kind", ["RIGHT", "FULL OUTER"])
+def test_relationship_joins_allow_only_inner_or_left(kind, relationship_catalog, query_config) -> None:
+    """Root grain has no interpretation for right/full relationship joins."""
+    with pytest.raises(OdaError, match="INNER or LEFT"):
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            f"{kind} JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_parenthesized_canonical_join_and_exists_correlation_are_equivalent(relationship_catalog, query_config) -> None:
+    """Parentheses normalize away without widening canonical matching."""
+    joined = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "JOIN Customer AS c ON (i.__oda_customer_key = c.__oda_customer_id)",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+    exists = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS ("
+        "SELECT c.customer_id AS customer_id FROM Customer AS c "
+        "WHERE (i.__oda_customer_key = c.__oda_customer_id))",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert joined.validated_joins[0].template.navigation_name == "customer"
+    assert exists.output_labels == ("invoice_id",)

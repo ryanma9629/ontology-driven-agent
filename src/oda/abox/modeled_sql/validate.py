@@ -52,6 +52,8 @@ class _Relation:
     model: SemanticModel | None = None
     enum_values: dict[str, tuple[str, ...]] = field(default_factory=dict)
     output_label_keys: frozenset[str] = frozenset()
+    hidden: dict[str, str] = field(default_factory=dict)
+    bridge_template: JoinTemplate | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,16 @@ class _ScopedRelation:
     @property
     def relation_id(self) -> str:
         return f"{self.scope_id}.{self.alias}"
+
+
+@dataclass(frozen=True)
+class _PendingThroughJoin:
+    """The first, source-to-bridge hop of one generated through Navigation."""
+
+    source: _ScopedRelation
+    bridge: _ScopedRelation
+    template: JoinTemplate
+    navigation: Navigation
 
 
 @dataclass
@@ -219,11 +231,37 @@ def _table_relation(table: exp.Table, ctes: Mapping[str, _Relation], catalog: Se
         return ctes[cte_key]
     try:
         model = catalog.model(name)
-    except OdaError as exc:
-        raise _error(
-            f"references unknown semantic Model {name!r}.",
-            "Use an exact Model name returned by T-Box recall or get_ontology_entity; never use a physical table name.",
-        ) from exc
+    except OdaError:
+        try:
+            bridge = catalog.bridge_template(name)
+        except OdaError as bridge_error:
+            raise _error(
+                f"references unknown semantic Model {name!r}.",
+                "Use an exact Model name returned by T-Box recall or get_ontology_entity; never use a physical table name.",
+            ) from bridge_error
+
+        source_model = catalog.model(bridge.source_model)
+        target_model = catalog.model(bridge.target_model)
+        source_hidden = {column.name: column.type for column in source_model.hidden}
+        target_hidden = {column.name: column.type for column in target_model.hidden}
+        return _Relation(
+            {},
+            hidden={
+                **{
+                    bridge_key: source_hidden[source_key]
+                    for bridge_key, source_key in zip(
+                        bridge.bridge_source_keys, bridge.source_keys, strict=True
+                    )
+                },
+                **{
+                    bridge_key: target_hidden[target_key]
+                    for bridge_key, target_key in zip(
+                        bridge.bridge_target_keys, bridge.target_keys, strict=True
+                    )
+                },
+            },
+            bridge_template=bridge,
+        )
     return _Relation(
         {column.name: column.type for column in model.columns},
         model,
@@ -232,6 +270,7 @@ def _table_relation(table: exp.Table, ctes: Mapping[str, _Relation], catalog: Se
             for column in model.columns
             if column.enum_values is not None
         },
+        hidden={column.name: column.type for column in model.hidden},
     )
 
 
@@ -310,10 +349,8 @@ def _resolve_column(
     if scoped_relation is None:
         raise _error(f"references unknown alias {alias!r}.", "Declare the Model or CTE in this query scope first.")
     if name.startswith("__oda_"):
-        if id(column) in allowed_internal_columns and scoped_relation.relation.model is not None:
-            for hidden in scoped_relation.relation.model.hidden:
-                if hidden.name == name:
-                    return hidden.type
+        if id(column) in allowed_internal_columns and name in scoped_relation.relation.hidden:
+            return scoped_relation.relation.hidden[name]
         raise _error(
             f"does not allow internal semantic key {alias}.{name} outside canonical Link joins.",
             "Project, filter, group, and order only public Properties; use a catalog-provided Link join template for navigation.",
@@ -499,9 +536,94 @@ def _parameter_types_in_comparisons(
 
 def _and_terms(expression: exp.Expression) -> tuple[exp.Expression, ...]:
     """Return the exact conjunction terms without accepting another Boolean form."""
+    if isinstance(expression, exp.Paren):
+        return _and_terms(expression.this)
     if isinstance(expression, exp.And):
         return (*_and_terms(expression.this), *_and_terms(expression.expression))
     return (expression,)
+
+
+def _term_aliases(term: exp.Expression) -> frozenset[str]:
+    return frozenset(
+        _column_table_key(column)
+        for column in _nodes_in_scope(term, exp.Column, set())
+        if _column_table_key(column)
+    )
+
+
+def _spans_relations(term: exp.Expression, left: _ScopedRelation, right: _ScopedRelation) -> bool:
+    aliases = _term_aliases(term)
+    return left.alias in aliases and right.alias in aliases
+
+
+def _has_noncanonical_cross_scope_term(
+    terms: tuple[exp.Expression, ...],
+    outer_aliases: frozenset[str],
+    local_aliases: frozenset[str],
+    allowed_columns: frozenset[int],
+) -> bool:
+    """Return whether an EXISTS WHERE term crosses scopes beyond its Link keys."""
+    for term in terms:
+        aliases = _term_aliases(term)
+        if not (aliases & outer_aliases and aliases & local_aliases):
+            continue
+        if (
+            isinstance(term, exp.EQ)
+            and isinstance(term.this, exp.Column)
+            and isinstance(term.expression, exp.Column)
+            and id(term.this) in allowed_columns
+            and id(term.expression) in allowed_columns
+        ):
+            continue
+        return True
+    return False
+
+
+def _template_pairs(
+    terms: tuple[exp.Expression, ...],
+    left_relation: _ScopedRelation,
+    right_relation: _ScopedRelation,
+    left_keys: tuple[str, ...],
+    right_keys: tuple[str, ...],
+    *,
+    allow_non_key_terms: bool,
+) -> frozenset[int] | None:
+    """Match one complete equality set, accepting only operand reversal."""
+    expected = set(zip(left_keys, right_keys, strict=True))
+    matched: set[tuple[str, str]] = set()
+    allowed: set[int] = set()
+    key_term_count = 0
+
+    for term in terms:
+        if not isinstance(term, exp.EQ) or not isinstance(term.this, exp.Column) or not isinstance(term.expression, exp.Column):
+            if allow_non_key_terms and not _spans_relations(term, left_relation, right_relation):
+                continue
+            return None
+        left, right = term.this, term.expression
+        left_alias, right_alias = _column_table_key(left), _column_table_key(right)
+        left_name, right_name = _column_name_key(left), _column_name_key(right)
+        if left_name.startswith("__oda_") or right_name.startswith("__oda_"):
+            key_term_count += 1
+            if left_alias == left_relation.alias and right_alias == right_relation.alias:
+                pair = (left_name, right_name)
+            elif right_alias == left_relation.alias and left_alias == right_relation.alias:
+                pair = (right_name, left_name)
+            else:
+                return None
+            if pair not in expected or pair in matched:
+                return None
+            matched.add(pair)
+            allowed.update({id(left), id(right)})
+        elif not allow_non_key_terms:
+            return None
+        elif _spans_relations(term, left_relation, right_relation):
+            # An EXISTS may add predicates on its local target, but a second
+            # outer/local comparison would be another relationship binding.
+            return None
+
+    if key_term_count != len(expected) or matched != expected:
+        return None
+    return frozenset(allowed)
 
 
 def _direct_template_pairs(
@@ -512,47 +634,17 @@ def _direct_template_pairs(
     *,
     allow_non_key_terms: bool,
 ) -> frozenset[int] | None:
-    """Match Link key equalities, accepting only equality operand reversal."""
+    """Match the direct key equalities of one Link template."""
     if template.kind != "direct":
         return None
-    expected = set(zip(template.source_keys, template.target_keys, strict=True))
-    matched: set[tuple[str, str]] = set()
-    allowed: set[int] = set()
-    key_term_count = 0
-
-    for term in terms:
-        if not isinstance(term, exp.EQ) or not isinstance(term.this, exp.Column) or not isinstance(term.expression, exp.Column):
-            if allow_non_key_terms:
-                continue
-            return None
-        left, right = term.this, term.expression
-        left_alias, right_alias = _column_table_key(left), _column_table_key(right)
-        left_name, right_name = _column_name_key(left), _column_name_key(right)
-        if left_name.startswith("__oda_") or right_name.startswith("__oda_"):
-            key_term_count += 1
-            if left_alias == source.alias and right_alias == target.alias:
-                pair = (left_name, right_name)
-            elif right_alias == source.alias and left_alias == target.alias:
-                pair = (right_name, left_name)
-            else:
-                return None
-            if pair not in expected or pair in matched:
-                return None
-            matched.add(pair)
-            allowed.update({id(left), id(right)})
-        elif not allow_non_key_terms:
-            return None
-        elif (
-            (left_alias == source.alias and right_alias == target.alias)
-            or (right_alias == source.alias and left_alias == target.alias)
-        ):
-            # An EXISTS may add predicates on its local target, but a second
-            # outer/local comparison would be another relationship binding.
-            return None
-
-    if key_term_count != len(expected) or matched != expected:
-        return None
-    return frozenset(allowed)
+    return _template_pairs(
+        terms,
+        source,
+        target,
+        template.source_keys,
+        template.target_keys,
+        allow_non_key_terms=allow_non_key_terms,
+    )
 
 
 def _template_candidates(
@@ -607,12 +699,11 @@ def _canonical_match(
     return None
 
 
-def _canonical_join(
+def _join_source(
     join: exp.Join,
     target: _ScopedRelation,
     scope: _Scope,
-    catalog: SemanticCatalog,
-) -> tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation, frozenset[int]]:
+) -> tuple[_ScopedRelation, tuple[exp.Expression, ...]]:
     on = join.args.get("on")
     if not isinstance(on, exp.Expression):
         raise _error("requires every JOIN to have an ON predicate.", "Use JOIN Model AS alias ON an explicit relationship predicate.")
@@ -631,6 +722,30 @@ def _canonical_join(
             "Use exactly the generated hidden-key equality predicate for one named Link role.",
         )
     query_source = next(relation for relation in aliases if relation != target)
+    return query_source, terms
+
+
+def _join_kind(join: exp.Join) -> str:
+    """Accept only join operators with a defined root-retention contract."""
+    side = join.args.get("side")
+    kind = join.args.get("kind")
+    method = join.args.get("method")
+    join_kind = str(side or kind or "INNER").upper()
+    if method is not None or join_kind not in {"INNER", "LEFT"}:
+        raise _error(
+            "allows only INNER or LEFT relationship joins.",
+            "Use INNER JOIN to require a related row or LEFT JOIN to retain the root row.",
+        )
+    return join_kind
+
+
+def _canonical_join(
+    join: exp.Join,
+    target: _ScopedRelation,
+    scope: _Scope,
+    catalog: SemanticCatalog,
+) -> tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation, frozenset[int]]:
+    query_source, terms = _join_source(join, target, scope)
     match = _canonical_match(terms, query_source, target, catalog, allow_non_key_terms=False)
     if match is not None:
         template, navigation, allowed = match
@@ -641,15 +756,123 @@ def _canonical_join(
     )
 
 
+def _through_start(
+    source: _ScopedRelation,
+    bridge: _ScopedRelation,
+    catalog: SemanticCatalog,
+    terms: tuple[exp.Expression, ...],
+) -> tuple[_PendingThroughJoin, frozenset[int]]:
+    template = bridge.relation.bridge_template
+    assert template is not None
+    if source.relation.model is None or source.relation.model.name != template.source_model:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Start the generated bridge from its declared source Model and complete its target hop.",
+        )
+    allowed = _template_pairs(
+        terms,
+        source,
+        bridge,
+        template.source_keys,
+        template.bridge_source_keys,
+        allow_non_key_terms=False,
+    )
+    if allowed is None:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Use every generated source-to-bridge equality and no additional ON predicate.",
+        )
+    return (
+        _PendingThroughJoin(
+            source=source,
+            bridge=bridge,
+            template=template,
+            navigation=catalog.navigation(template.source_model, template.navigation_name),
+        ),
+        allowed,
+    )
+
+
+def _through_finish(
+    source: _ScopedRelation,
+    target: _ScopedRelation,
+    terms: tuple[exp.Expression, ...],
+    pending: _PendingThroughJoin,
+    scope: _Scope,
+    state: _ValidationState,
+    join_kind: str,
+) -> frozenset[int]:
+    if source != pending.bridge or target.relation.model is None or target.relation.model.name != pending.template.target_model:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Complete the generated bridge with its declared target Model and all target-key equalities.",
+        )
+    allowed = _template_pairs(
+        terms,
+        source,
+        target,
+        pending.template.bridge_target_keys,
+        pending.template.target_keys,
+        allow_non_key_terms=False,
+    )
+    if allowed is None:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Use every generated bridge-to-target equality and no additional ON predicate.",
+        )
+    state.joins.append(
+        ValidatedJoin(
+            scope_id=scope.scope_id,
+            source_alias=pending.source.alias,
+            target_alias=target.alias,
+            source_relation_id=pending.source.relation_id,
+            target_relation_id=target.relation_id,
+            predicate_relation_ids=(
+                pending.source.relation_id,
+                source.relation_id,
+                target.relation_id,
+            ),
+            join_kind=join_kind,
+            template=pending.template,
+            navigation=pending.navigation,
+        )
+    )
+    return allowed
+
+
 def _validate_join_metadata(
     join: exp.Join,
     target: _ScopedRelation,
     scope: _Scope,
     state: _ValidationState,
     catalog: SemanticCatalog,
-) -> frozenset[int]:
+    pending: _PendingThroughJoin | None,
+) -> tuple[frozenset[int], _PendingThroughJoin | None]:
+    join_kind = _join_kind(join)
+    source, terms = _join_source(join, target, scope)
+    if target.relation.bridge_template is not None:
+        if pending is not None or source.relation.bridge_template is not None:
+            raise _error(
+                "requires the full canonical Link bridge template for a through relationship.",
+                "A generated bridge must start from its declared source Model.",
+            )
+        pending, allowed = _through_start(source, target, catalog, terms)
+        return allowed, pending
+
+    if source.relation.bridge_template is not None:
+        if pending is None:
+            raise _error(
+                "requires the full canonical Link bridge template for a through relationship.",
+                "Join the generated bridge only as the complete two-hop Link fragment.",
+        )
+        return _through_finish(source, target, terms, pending, scope, state, join_kind), None
+
+    if pending is not None:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Complete the generated bridge before joining another relation.",
+        )
     source, canonical_target, template, navigation, allowed = _canonical_join(join, target, scope, catalog)
-    join_kind = str(join.args.get("side") or join.args.get("kind") or "INNER").upper()
     state.joins.append(
         ValidatedJoin(
             scope_id=scope.scope_id,
@@ -663,7 +886,7 @@ def _validate_join_metadata(
             navigation=navigation,
         )
     )
-    return allowed
+    return allowed, None
 
 
 def _canonical_exists_correlation(
@@ -693,6 +916,13 @@ def _canonical_exists_correlation(
             match = _canonical_match(terms, source, target, catalog, allow_non_key_terms=True)
             if match is not None:
                 matches.append(match)
+    outer_aliases = frozenset(relation.alias for relation in outer)
+    local_aliases = frozenset(relation.alias for relation in local)
+    matches = [
+        match
+        for match in matches
+        if not _has_noncanonical_cross_scope_term(terms, outer_aliases, local_aliases, match[2])
+    ]
     if len(matches) == 1:
         return matches[0][2]
     if len(matches) > 1:
@@ -716,22 +946,6 @@ def _root_key_property_names(root: _ScopedRelation) -> frozenset[str]:
     if root.relation.model is None:
         return frozenset()
     return frozenset(key.removeprefix("__oda_") for key in root.relation.model.key_columns)
-
-
-def _is_root_key_grouped(statement: exp.Select, root: _ScopedRelation) -> bool:
-    group = statement.args.get("group")
-    if not isinstance(group, exp.Group):
-        return False
-    needed = _root_key_property_names(root)
-    if not needed:
-        return False
-    grouped = {
-        _column_name_key(column)
-        for expression in group.expressions
-        for column in expression.find_all(exp.Column)
-        if _column_table_key(column) == root.alias
-    }
-    return needed <= grouped
 
 
 def _count_distinct_root_key(aggregate: exp.Expression, root: _ScopedRelation) -> bool:
@@ -765,7 +979,7 @@ def _validate_aggregate_grain(
         if additions <= reachable:
             break
         reachable.update(additions)
-    if not fanout or _is_root_key_grouped(statement, root):
+    if not fanout:
         return
 
     excluded = _excluded_scope_children(statement)
@@ -834,8 +1048,14 @@ def _validate_select(
         raise _error("requires unique projection aliases.", "Give every projected expression a distinct AS alias.")
     output_labels = set(output_label_keys)
     root = _add_source(from_expression.this, ctes, catalog, scope, state, query_config)
+    if root.relation.bridge_template is not None:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Use a generated bridge only between its declared source and target Model joins.",
+        )
     join_start = len(state.joins)
     allowed_internal_columns: set[int] = set()
+    pending_through: _PendingThroughJoin | None = None
 
     for join in statement.args.get("joins") or []:
         if not isinstance(join, exp.Join) or join.this is None:
@@ -853,7 +1073,20 @@ def _validate_select(
                     query_config,
                     require_canonical_correlation=_is_exists_query(nested),
                 )
-        allowed_internal_columns.update(_validate_join_metadata(join, target, scope, state, catalog))
+        allowed, pending_through = _validate_join_metadata(
+            join,
+            target,
+            scope,
+            state,
+            catalog,
+            pending_through,
+        )
+        allowed_internal_columns.update(allowed)
+    if pending_through is not None:
+        raise _error(
+            "requires the full canonical Link bridge template for a through relationship.",
+            "Complete the generated bridge with its declared target Model and all target-key equalities.",
+        )
     excluded = _excluded_scope_children(statement)
     if require_canonical_correlation:
         allowed_internal_columns.update(_canonical_exists_correlation(statement, scope, catalog))

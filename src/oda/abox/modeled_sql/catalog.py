@@ -76,6 +76,9 @@ class JoinTemplate:
     bridge_name: str | None = None
     bridge_source_columns: tuple[str, ...] = ()
     bridge_target_columns: tuple[str, ...] = ()
+    bridge_model: str | None = None
+    bridge_source_keys: tuple[str, ...] = ()
+    bridge_target_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,6 +107,13 @@ class SemanticCatalog:
             if template.source_model == source_model and template.navigation_name == role:
                 return template
         raise OdaError("unknown_concept", f"unknown semantic Link {source_model}.{role}")
+
+    def bridge_template(self, name: str) -> JoinTemplate:
+        """Return one generated-only semantic bridge template by its safe name."""
+        for template in self.join_templates:
+            if template.kind == "through" and template.bridge_model == name:
+                return template
+        raise OdaError("unknown_concept", f"unknown semantic Link bridge {name!r}")
 
 
 def _hidden_name(property_name: str) -> str:
@@ -343,6 +353,13 @@ def compile_semantic_catalog(tbox: TBox, snapshot_hash: str) -> SemanticCatalog:
             _add_property_hidden(hidden, target_name, part, target_object)
             for part in target_object.key_parts
         )
+        bridge_model = f"__oda_bridge_{source_name.lower()}_{role}"
+        bridge_source_keys = tuple(
+            f"__oda_bridge_source_{part}" for part in source_object.key_parts
+        )
+        bridge_target_keys = tuple(
+            f"__oda_bridge_target_{part}" for part in target_object.key_parts
+        )
         return JoinTemplate(
             role,
             source_name,
@@ -353,6 +370,9 @@ def compile_semantic_catalog(tbox: TBox, snapshot_hash: str) -> SemanticCatalog:
             bridge_name=join_table,
             bridge_source_columns=source_columns,
             bridge_target_columns=target_columns,
+            bridge_model=bridge_model,
+            bridge_source_keys=bridge_source_keys,
+            bridge_target_keys=bridge_target_keys,
         )
 
     def legacy_template(source_name: str, role: str, link: LinkDef) -> JoinTemplate:
