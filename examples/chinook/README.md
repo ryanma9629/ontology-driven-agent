@@ -116,12 +116,20 @@ Available regions are `objective` (default), `analysis`, and `boundary`; select
 one with `--suite <region>`. Use `--questions <path>` only when you want to run
 a custom flat questions YAML instead of a bundled region.
 
+The bundled objective questions follow the loaded Chinook fixture: invoice
+dates span 2021 through 2025, so the annual-sales question uses that window
+rather than the dates used by older Chinook distributions.
+
 The report includes a record for every question (including its answer, tool
 attempts, and structured failures), plus a summary for every public ODA tool —
 including tools called zero times. The summary records calls, failures, and
 repairs. A repair means that, after a failed call, a later call to the same
 tool succeeded within the same question; an answer produced after a failure is
-not counted as a repair by itself.
+not counted as a repair by itself. The summary also identifies questions with
+unrepaired calls, `wound_down` outcomes, per-question failure modes, and any
+of three high-value objective traces that miss their required `answer` outcome
+or have an unrepaired tool call. These are trace-quality signals, not a judge
+of natural-language answer correctness.
 
 ## Mount Oda from an external MCP client
 

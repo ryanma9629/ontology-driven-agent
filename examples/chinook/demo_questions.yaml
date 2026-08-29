@@ -7,8 +7,8 @@ regions:
         question: "Which customer has spent the most in total, and how much did they spend?"
       - id: customer_count_and_sales_by_country
         question: "What are the customer count and total sales for each country?"
-      - id: annual_sales_2010_2013
-        question: "How did annual sales change from 2010 to 2013?"
+      - id: annual_sales_2021_2025
+        question: "How did annual sales change from 2021 to 2025?"
       - id: highest_sales_month
         question: "Which month had the highest sales?"
       - id: average_invoice_total

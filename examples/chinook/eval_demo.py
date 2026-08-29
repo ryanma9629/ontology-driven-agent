@@ -35,6 +35,14 @@ QUESTION_REGIONS = ("objective", "analysis", "boundary")
 
 PUBLIC_TOOL_NAMES = tuple(contract.name for contract in TOOL_CONTRACTS)
 
+# These are trace-quality requirements, not an LLM answer-correctness judge.
+# They make the high-value objective questions observable in a live report.
+OBJECTIVE_TERMINAL_QUALITY_REQUIREMENTS: dict[str, dict[str, int | str]] = {
+    "highest_sales_month": {"required_outcome": "answer", "max_unrepaired_tool_calls": 0},
+    "best_selling_track": {"required_outcome": "answer", "max_unrepaired_tool_calls": 0},
+    "employees_also_customers": {"required_outcome": "answer", "max_unrepaired_tool_calls": 0},
+}
+
 
 @dataclass(frozen=True)
 class TraceQuestion:
@@ -325,11 +333,38 @@ def write_json_report(path: str | Path, report: dict) -> None:
 def summarize_records(records: Sequence[dict]) -> dict:
     """Return aggregate counts for terminal display."""
     modes: dict[tuple[str, str], int] = {}
+    unrepaired_question_ids: list[str] = []
+    wound_down_question_ids: list[str] = []
+    question_failure_modes: list[dict[str, Any]] = []
+    terminal_quality_risk_ids: list[str] = []
     tool_counts: dict[str, dict[str, int | str]] = {
         name: {"tool": name, "calls": 0, "failures": 0, "repairs": 0}
         for name in PUBLIC_TOOL_NAMES
     }
     for record in records:
+        question_id = str(record.get("id"))
+        failures = record.get("failures") or []
+        unrepaired = [failure for failure in failures if not failure.get("repaired")]
+        if unrepaired:
+            unrepaired_question_ids.append(question_id)
+        if record.get("outcome") == "wound_down":
+            wound_down_question_ids.append(question_id)
+        failure_modes: list[dict[str, str]] = []
+        seen_failure_modes: set[tuple[str, str]] = set()
+        for failure in failures:
+            mode = (str(failure.get("tool")), str(failure.get("error_code")))
+            if mode not in seen_failure_modes:
+                seen_failure_modes.add(mode)
+                failure_modes.append({"tool": mode[0], "error_code": mode[1]})
+        if failure_modes:
+            question_failure_modes.append({"id": question_id, "failure_modes": failure_modes})
+
+        requirement = OBJECTIVE_TERMINAL_QUALITY_REQUIREMENTS.get(question_id)
+        if requirement is not None and (
+            record.get("outcome") != requirement["required_outcome"]
+            or len(unrepaired) > requirement["max_unrepaired_tool_calls"]
+        ):
+            terminal_quality_risk_ids.append(question_id)
         for attempt in record.get("attempts") or []:
             name = str(attempt.get("tool"))
             if name not in tool_counts:
@@ -351,6 +386,14 @@ def summarize_records(records: Sequence[dict]) -> dict:
         "tool_calls": sum(int(item["calls"]) for item in tools),
         "failed_tool_calls": sum(int(item["failures"]) for item in tools),
         "repaired_tool_calls": sum(int(item["repairs"]) for item in tools),
+        "unrepaired_question_ids": unrepaired_question_ids,
+        "wound_down_question_ids": wound_down_question_ids,
+        "question_failure_modes": question_failure_modes,
+        "terminal_quality_requirements": [
+            {"id": question_id, **requirement}
+            for question_id, requirement in OBJECTIVE_TERMINAL_QUALITY_REQUIREMENTS.items()
+        ],
+        "terminal_quality_risk_ids": terminal_quality_risk_ids,
         "tools": tools,
         "top_failure_modes": [
             {"tool": tool, "error_code": error_code, "count": count}
