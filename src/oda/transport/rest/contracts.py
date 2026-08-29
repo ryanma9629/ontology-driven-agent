@@ -65,6 +65,26 @@ def _tool(
 
 _QUERY_ONTOLOGY_EXAMPLES: tuple[dict[str, Any], ...] = (
     {
+        "title": "Portable row count",
+        "input": {
+            "sql": "SELECT COUNT(*) AS customer_count FROM Customer AS c",
+            "parameters": {},
+        },
+        "notes": "COUNT(*) counts rows; SELECT * remains forbidden because every public projection needs an explicit alias.",
+    },
+    {
+        "title": "Annual sales with portable temporal bucketing",
+        "input": {
+            "sql": (
+                "SELECT EXTRACT(YEAR FROM i.invoice_date) AS year, SUM(i.total) AS sales "
+                "FROM Invoice AS i GROUP BY EXTRACT(YEAR FROM i.invoice_date) "
+                "ORDER BY year LIMIT 10"
+            ),
+            "parameters": {},
+        },
+        "notes": "Use EXTRACT(YEAR FROM timestamp), not database-specific date functions.",
+    },
+    {
         "title": "Filtered instance retrieval with a named parameter",
         "input": {
             "sql": (
@@ -104,6 +124,20 @@ _QUERY_ONTOLOGY_EXAMPLES: tuple[dict[str, Any], ...] = (
         },
         "notes": "Use non-recursive CTEs or subqueries when a later analytical step depends on an earlier result.",
     },
+    {
+        "title": "Comparison between two Derived Relations",
+        "input": {
+            "sql": (
+                "WITH listed_prices AS (SELECT t.unit_price AS unit_price FROM Track AS t), "
+                "charged_prices AS (SELECT line.unit_price AS unit_price FROM InvoiceLine AS line) "
+                "SELECT listed_prices.unit_price AS unit_price FROM listed_prices AS listed_prices "
+                "JOIN charged_prices AS charged_prices "
+                "ON listed_prices.unit_price = charged_prices.unit_price LIMIT 20"
+            ),
+            "parameters": {},
+        },
+        "notes": "Only two typed CTE/subquery Derived Relations may use a direct compatible output-column equality; Model-to-Model joins still require a catalog Link.",
+    },
 )
 
 
@@ -127,7 +161,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "query_abox",
         "Read A-Box instances with validated read-only Modeled SQL grounded in the active T-Box.",
-        "Use after identifying Models and public Properties. Write one SELECT or UNION query with explicit projection aliases, Model aliases, and named parameters; use only exact Link join fragments returned by get_ontology_entity. Enable refs when the answer needs data attribution.",
+        "Use after identifying Models and public Properties. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; use only exact Link join fragments returned by get_ontology_entity for Model joins. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution.",
         QueryRequest,
         "Flat rows by explicit SQL projection alias, optional digest, and optional attribution references.",
         "validation_error", "unknown_concept", "query_too_expensive", "query_execution_error", "schema_drift", "timeout", "db_error",

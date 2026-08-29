@@ -128,6 +128,22 @@ def test_query_contract_contains_agent_facing_modeled_sql_examples() -> None:
         assert snippet in markdown
 
 
+def test_query_contract_documents_portable_modeled_sql_repair_recipes() -> None:
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
+
+    query = next(contract for contract in TOOL_CONTRACTS if contract.name == "query_abox")
+    guidance = query.when_to_use
+
+    for snippet in (
+        "COUNT(*)",
+        "EXTRACT(YEAR FROM",
+        "CTE-to-CTE Derived Relation",
+        "CAST('2025-01-01' AS DATE)",
+        "LIMIT <= 100",
+    ):
+        assert snippet in guidance
+
+
 def test_modeled_sql_contract_examples_validate_against_chinook_catalog() -> None:
     from oda.abox.modeled_sql.catalog import compile_semantic_catalog
     from oda.abox.modeled_sql.validate import parse_and_validate_modeled_sql

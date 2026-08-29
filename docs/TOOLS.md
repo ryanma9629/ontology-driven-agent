@@ -50,7 +50,7 @@ Return the complete definition of one object type or Rule [experimental].
 
 Read A-Box instances with validated read-only Modeled SQL grounded in the active T-Box.
 
-**When to use:** Use after identifying Models and public Properties. Write one SELECT or UNION query with explicit projection aliases, Model aliases, and named parameters; use only exact Link join fragments returned by get_ontology_entity. Enable refs when the answer needs data attribution.
+**When to use:** Use after identifying Models and public Properties. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; use only exact Link join fragments returned by get_ontology_entity for Model joins. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution.
 
 **Available through:** REST `/tools/query_abox`, MCP, Demo Agent.
 
@@ -68,6 +68,28 @@ Read A-Box instances with validated read-only Modeled SQL grounded in the active
 **Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `query_execution_error`, `schema_drift`, `timeout`, `db_error`.
 
 **Examples**
+
+### Portable row count
+
+COUNT(*) counts rows; SELECT * remains forbidden because every public projection needs an explicit alias.
+
+```json
+{
+  "sql": "SELECT COUNT(*) AS customer_count FROM Customer AS c",
+  "parameters": {}
+}
+```
+
+### Annual sales with portable temporal bucketing
+
+Use EXTRACT(YEAR FROM timestamp), not database-specific date functions.
+
+```json
+{
+  "sql": "SELECT EXTRACT(YEAR FROM i.invoice_date) AS year, SUM(i.total) AS sales FROM Invoice AS i GROUP BY EXTRACT(YEAR FROM i.invoice_date) ORDER BY year LIMIT 10",
+  "parameters": {}
+}
+```
 
 ### Filtered instance retrieval with a named parameter
 
@@ -103,6 +125,17 @@ Use non-recursive CTEs or subqueries when a later analytical step depends on an 
 ```json
 {
   "sql": "WITH totals AS (SELECT i.billing_country AS billing_country, SUM(i.total) AS revenue FROM Invoice AS i GROUP BY i.billing_country) SELECT totals.billing_country AS billing_country, totals.revenue AS revenue FROM totals AS totals ORDER BY totals.revenue DESC LIMIT 5",
+  "parameters": {}
+}
+```
+
+### Comparison between two Derived Relations
+
+Only two typed CTE/subquery Derived Relations may use a direct compatible output-column equality; Model-to-Model joins still require a catalog Link.
+
+```json
+{
+  "sql": "WITH listed_prices AS (SELECT t.unit_price AS unit_price FROM Track AS t), charged_prices AS (SELECT line.unit_price AS unit_price FROM InvoiceLine AS line) SELECT listed_prices.unit_price AS unit_price FROM listed_prices AS listed_prices JOIN charged_prices AS charged_prices ON listed_prices.unit_price = charged_prices.unit_price LIMIT 20",
   "parameters": {}
 }
 ```

@@ -135,6 +135,13 @@ def test_prompt_guides_modeled_sql_after_semantic_discovery() -> None:
     assert "non-recursive CTE" in SYSTEM_PROMPT
 
 
+def test_prompt_names_portable_aggregate_temporal_and_dialect_repair_forms() -> None:
+    from oda.agent.prompts import SYSTEM_PROMPT
+
+    for snippet in ("COUNT(*)", "EXTRACT(YEAR FROM", "SUBSTRING", "SUBSTR", "VARCHAR"):
+        assert snippet in SYSTEM_PROMPT
+
+
 def test_prompt_guides_rule_discovery_and_semantic_context() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
 
