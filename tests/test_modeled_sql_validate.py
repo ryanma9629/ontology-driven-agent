@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from sqlglot import exp
 
 from oda.abox.modeled_sql.catalog import compile_semantic_catalog
+from oda.abox.modeled_sql.profile import validate_read_profile
 from oda.abox.modeled_sql.validate import parse_and_validate_modeled_sql
 from oda.errors import OdaError
 from oda.runtime.config import QueryConfig
@@ -561,3 +563,78 @@ def test_folds_unquoted_aliases_but_preserves_quoted_alias_case(catalog, query_c
     )
 
     assert query.output_labels == ("ID", "id")
+
+
+def test_normalizes_unquoted_identifiers_in_relation_schemas_and_metadata(catalog, query_config) -> None:
+    """Validated identifiers must match the PostgreSQL-visible schema and aliases."""
+    joined = parse_and_validate_modeled_sql(
+        "SELECT I.invoice_id AS ID FROM Invoice AS I "
+        "JOIN Customer AS C ON I.invoice_id = C.customer_id",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert joined.output_labels == ("id",)
+    assert joined.model_aliases == {"scope_0.i": "Invoice", "scope_0.c": "Customer"}
+    assert [(join.source_alias, join.target_alias, join.source_relation_id, join.target_relation_id) for join in joined.validated_joins] == [
+        ("i", "c", "scope_0.i", "scope_0.c")
+    ]
+
+    cte = parse_and_validate_modeled_sql(
+        "WITH Q AS (SELECT I.invoice_id AS ID FROM Invoice AS I) "
+        "SELECT Q.id AS RESULT FROM Q AS Q",
+        {},
+        catalog,
+        query_config,
+    )
+    assert cte.output_labels == ("result",)
+    assert cte.model_aliases == {"scope_1.i": "Invoice"}
+
+    derived = parse_and_validate_modeled_sql(
+        "SELECT D.id AS RESULT FROM (SELECT I.invoice_id AS ID FROM Invoice AS I) AS D",
+        {},
+        catalog,
+        query_config,
+    )
+    assert derived.output_labels == ("result",)
+    assert derived.model_aliases == {"scope_1.i": "Invoice"}
+
+    with pytest.raises(OdaError, match="unknown property"):
+        parse_and_validate_modeled_sql(
+            'WITH Q AS (SELECT I.invoice_id AS ID FROM Invoice AS I) '
+            'SELECT Q."ID" AS result FROM Q AS Q',
+            {},
+            catalog,
+            query_config,
+        )
+
+    quoted = parse_and_validate_modeled_sql(
+        'SELECT "I".invoice_id AS "ID" FROM Invoice AS "I"',
+        {},
+        catalog,
+        query_config,
+    )
+    assert quoted.output_labels == ("ID",)
+    assert quoted.model_aliases == {"scope_0.I": "Invoice"}
+
+
+def test_rejects_union_by_name_and_unknown_union_flags(catalog, query_config) -> None:
+    """Union modifiers must be explicitly allowed by the portable read profile."""
+    with pytest.raises(OdaError, match="UNION modifier"):
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS id FROM Invoice AS i "
+            "UNION BY NAME "
+            "SELECT c.customer_id AS id FROM Customer AS c",
+            {},
+            catalog,
+            query_config,
+        )
+
+    statement = exp.Union(
+        this=exp.Select(),
+        expression=exp.Select(),
+        kind="CORRESPONDING",
+    )
+    with pytest.raises(OdaError, match="UNION modifier"):
+        validate_read_profile(statement)

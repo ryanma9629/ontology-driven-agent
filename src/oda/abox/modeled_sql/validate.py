@@ -161,7 +161,8 @@ def _projection_label(projection: exp.Expression) -> str:
             "requires every projection to use an explicit AS alias.",
             "Write each projection as expression AS unique_output_label.",
         )
-    return projection.alias
+    alias = projection.args.get("alias")
+    return _identifier_key(alias if isinstance(alias, exp.Identifier) else None, projection.alias)
 
 
 def _projection_label_key(projection: exp.Expression) -> str:
@@ -258,17 +259,18 @@ def _add_source(
         if not isinstance(explicit_alias, exp.TableAlias):
             raise _error("requires an explicit alias for every Model or CTE.", "Write FROM Model AS alias.")
         _reject_alias_column_list(explicit_alias)
-        alias = source.alias
-        alias_key = _alias_key(explicit_alias, alias)
+        alias = _alias_key(explicit_alias, source.alias)
+        alias_key = alias
         relation = _table_relation(source, ctes, catalog)
     elif isinstance(source, exp.Subquery):
         explicit_alias = source.args.get("alias")
         if isinstance(explicit_alias, exp.TableAlias):
             _reject_alias_column_list(explicit_alias)
-        alias = source.alias
-        if not alias:
+        raw_alias = source.alias
+        if not raw_alias:
             raise _error("requires an alias for every subquery.", "Write FROM (SELECT ...) AS alias.")
-        alias_key = _alias_key(explicit_alias, alias) if isinstance(explicit_alias, exp.TableAlias) else alias.lower()
+        alias = _alias_key(explicit_alias, raw_alias) if isinstance(explicit_alias, exp.TableAlias) else raw_alias.lower()
+        alias_key = alias
         inner = source.this
         if not isinstance(inner, (exp.Select, exp.Union)):
             raise _error("allows only SELECT or UNION subqueries.", "Use a read-only SELECT subquery.")

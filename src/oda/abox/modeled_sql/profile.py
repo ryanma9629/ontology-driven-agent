@@ -169,9 +169,35 @@ _MAX_CAST_PRECISION = 38
 _MAX_CAST_SCALE = 38
 _MAX_CAST_CHARACTER_LENGTH = 4096
 
+_ALLOWED_UNION_ARGUMENTS = frozenset(
+    {
+        "with_",
+        "this",
+        "expression",
+        "distinct",
+        "order",
+        "limit",
+        "offset",
+    }
+)
+
 
 def _profile_error(message: str, hint: str) -> OdaError:
     return OdaError("validation_error", f"Modeled SQL {message}", hint)
+
+
+def _validate_union_arguments(union: exp.Union) -> None:
+    """Fail closed for SQLGlot UNION modifiers outside the portable subset."""
+    unsupported = sorted(
+        name
+        for name, value in union.args.items()
+        if name not in _ALLOWED_UNION_ARGUMENTS and value not in (None, False, [], ())
+    )
+    if unsupported:
+        raise _profile_error(
+            f"does not allow UNION modifier(s): {', '.join(unsupported)}.",
+            "Use UNION or UNION ALL without dialect-specific modifiers such as BY NAME.",
+        )
 
 
 def _integer_type_parameter(parameter: exp.Expression) -> int | None:
@@ -256,6 +282,8 @@ def validate_read_profile(statement: exp.Expression) -> None:
                 "does not allow SELECT *.",
                 "Project each public Property explicitly and give every projection a unique AS alias.",
             )
+        if isinstance(node, exp.Union):
+            _validate_union_arguments(node)
         if node_name not in _ALLOWED_NODE_NAMES:
             raise _profile_error(
                 f"does not allow AST node {node_name}.",
