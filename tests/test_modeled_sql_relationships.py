@@ -491,9 +491,9 @@ def test_through_link_requires_and_records_the_complete_generated_bridge(query_c
     inverse_left = parse_and_validate_modeled_sql(
         "SELECT a.account_id AS account_id, u.user_id AS user_id "
         "FROM Account AS a "
-        "LEFT JOIN __oda_bridge_account_users AS au "
+        "LEFT OUTER JOIN __oda_bridge_account_users AS au "
         "ON a.__oda_account_id = au.__oda_bridge_source_account_id "
-        "LEFT JOIN User AS u "
+        "LEFT OUTER JOIN User AS u "
         "ON au.__oda_bridge_target_user_id = u.__oda_user_id",
         {},
         catalog,
@@ -501,6 +501,20 @@ def test_through_link_requires_and_records_the_complete_generated_bridge(query_c
     )
     assert forward_left.validated_joins[0].join_kind == "LEFT"
     assert inverse_left.validated_joins[0].join_kind == "LEFT"
+
+    for join_operator in ("LEFT SEMI JOIN", "LEFT ANTI JOIN"):
+        with pytest.raises(OdaError, match="INNER or LEFT"):
+            parse_and_validate_modeled_sql(
+                "SELECT u.user_id AS user_id, a.account_id AS account_id "
+                "FROM User AS u "
+                f"{join_operator} __oda_bridge_user_accounts AS ua "
+                "ON u.__oda_user_id = ua.__oda_bridge_source_user_id "
+                f"{join_operator} Account AS a "
+                "ON ua.__oda_bridge_target_account_id = a.__oda_account_id",
+                {},
+                catalog,
+                query_config,
+            )
 
     with pytest.raises(OdaError, match="same JOIN kind"):
         parse_and_validate_modeled_sql(
@@ -666,13 +680,37 @@ def test_exists_rejects_every_extra_outer_local_predicate(sql, relationship_cata
         parse_and_validate_modeled_sql(sql, {}, relationship_catalog, query_config)
 
 
-@pytest.mark.parametrize("kind", ["RIGHT", "FULL OUTER"])
-def test_relationship_joins_allow_only_inner_or_left(kind, relationship_catalog, query_config) -> None:
-    """Root grain has no interpretation for right/full relationship joins."""
+@pytest.mark.parametrize(
+    ("join_operator", "expected_kind"),
+    [("JOIN", "INNER"), ("INNER JOIN", "INNER"), ("LEFT JOIN", "LEFT"), ("LEFT OUTER JOIN", "LEFT")],
+)
+def test_direct_relationship_joins_accept_only_supported_plain_kinds(
+    join_operator, expected_kind, relationship_catalog, query_config
+) -> None:
+    """The catalog records the only join operators with a root-grain contract."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        f"{join_operator} Customer AS c ON i.__oda_customer_key = c.__oda_customer_id",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.validated_joins[0].join_kind == expected_kind
+
+
+@pytest.mark.parametrize(
+    "join_operator",
+    ["LEFT SEMI JOIN", "LEFT ANTI JOIN", "RIGHT JOIN", "FULL OUTER JOIN", "CROSS JOIN", "NATURAL JOIN", "ASOF JOIN"],
+)
+def test_direct_relationship_joins_reject_every_unsupported_modifier(
+    join_operator, relationship_catalog, query_config
+) -> None:
+    """Side, kind, and method must combine to ordinary INNER or LEFT only."""
     with pytest.raises(OdaError, match="INNER or LEFT"):
         parse_and_validate_modeled_sql(
             "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
-            f"{kind} JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id",
+            f"{join_operator} Customer AS c ON i.__oda_customer_key = c.__oda_customer_id",
             {},
             relationship_catalog,
             query_config,

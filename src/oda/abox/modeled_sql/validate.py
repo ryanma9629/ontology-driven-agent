@@ -731,13 +731,20 @@ def _join_kind(join: exp.Join) -> str:
     side = join.args.get("side")
     kind = join.args.get("kind")
     method = join.args.get("method")
-    join_kind = str(side or kind or "INNER").upper()
-    if method is not None or join_kind not in {"INNER", "LEFT"}:
+    side_token = str(side).upper() if side is not None else None
+    kind_token = str(kind).upper() if kind is not None else None
+    method_token = str(method).upper() if method is not None else None
+    if method_token is not None or (side_token, kind_token) not in {
+        (None, None),
+        (None, "INNER"),
+        ("LEFT", None),
+        ("LEFT", "OUTER"),
+    }:
         raise _error(
             "allows only INNER or LEFT relationship joins.",
             "Use INNER JOIN to require a related row or LEFT JOIN to retain the root row.",
         )
-    return join_kind
+    return "LEFT" if side_token == "LEFT" else "INNER"
 
 
 def _canonical_join(
