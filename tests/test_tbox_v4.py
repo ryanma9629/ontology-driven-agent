@@ -119,5 +119,95 @@ def test_v4_direct_pairs_must_reference_compatible_declared_properties() -> None
         TBox.model_validate(raw)
 
 
+def test_v4_internal_target_binding_property_is_valid_regardless_of_declaration_order() -> None:
+    raw = deepcopy(V4_INVOICE_CUSTOMER)
+    raw["object_types"]["Customer"]["properties"]["relationship_key"] = {
+        "type": "int",
+        "visibility": "internal",
+        "description": "Internal relationship key supplied by the invoice binding.",
+    }
+    raw["object_types"]["Invoice"]["links"]["customer"]["binding"]["direct"]["pairs"][0][
+        "target_property"
+    ] = "relationship_key"
+
+    tbox = TBox.model_validate(raw)
+
+    assert tbox.object_types["Customer"].properties["relationship_key"].visibility == "internal"
+
+
+V4_SCALAR_TO_COMPOSITE_THROUGH = {
+    "version": 4,
+    "object_types": {
+        "User": {
+            "description": "A user with a scalar identity.",
+            "source": "app_user",
+            "key": {"parts": ["user_id"]},
+            "title": "user_id",
+            "properties": {
+                "user_id": {"type": "int", "description": "Stable user identity."},
+            },
+            "links": {
+                "accounts": {
+                    "target": "Account",
+                    "description": "Accounts associated with this user.",
+                    "multiplicity": {
+                        "targets_per_source": "zero_or_many",
+                        "sources_per_target": "zero_or_many",
+                    },
+                    "inverse": {
+                        "name": "users",
+                        "description": "Users associated with this account.",
+                    },
+                    "binding": {
+                        "through": {
+                            "join_table": "user_account",
+                            "source_columns": ["user_id"],
+                            "target_columns": ["account_region", "account_id"],
+                        }
+                    },
+                }
+            },
+        },
+        "Account": {
+            "description": "An account identified within a region.",
+            "source": "account",
+            "key": {"parts": ["region_id", "account_id"]},
+            "title": "account_id",
+            "properties": {
+                "region_id": {"type": "int", "description": "Owning region identity."},
+                "account_id": {"type": "int", "description": "Stable account identity."},
+            },
+        },
+    },
+}
+
+
+def test_v4_through_allows_scalar_source_and_composite_target_keys() -> None:
+    tbox = TBox.model_validate(V4_SCALAR_TO_COMPOSITE_THROUGH)
+
+    binding = tbox.object_types["User"].links["accounts"].binding.through
+    assert binding.source_columns == ["user_id"]
+    assert binding.target_columns == ["account_region", "account_id"]
+
+
+@pytest.mark.parametrize(
+    ("source_columns", "target_columns", "message"),
+    [
+        (["user_id", "user_scope"], ["account_region", "account_id"], "source_columns.*source key"),
+        (["user_id"], ["account_region"], "target_columns.*target key"),
+    ],
+)
+def test_v4_rejects_through_columns_that_do_not_match_each_key_arity(
+    source_columns: list[str], target_columns: list[str], message: str
+) -> None:
+    raw = deepcopy(V4_SCALAR_TO_COMPOSITE_THROUGH)
+    through = raw["object_types"]["User"]["links"]["accounts"]["binding"]["through"]
+    through["source_columns"] = source_columns
+    through["target_columns"] = target_columns
+
+    with pytest.raises(ValidationError, match=message):
+        TBox.model_validate(raw)
+
+
 def test_strict_loader_accepts_v4_canonical_links() -> None:
     assert parse_tbox(V4_INVOICE_CUSTOMER, strict=True).version == 4

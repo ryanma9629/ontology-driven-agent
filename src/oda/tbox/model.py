@@ -178,12 +178,6 @@ class ThroughLinkBinding(BaseModel):
     source_columns: list[str] = Field(min_length=1)
     target_columns: list[str] = Field(min_length=1)
 
-    @model_validator(mode="after")
-    def _matching_column_counts(self) -> "ThroughLinkBinding":
-        if len(self.source_columns) != len(self.target_columns):
-            raise ValueError("through binding source_columns and target_columns must have equal lengths")
-        return self
-
 
 class LinkBinding(BaseModel):
     """Exactly one v4 Link materialization strategy."""
@@ -437,6 +431,20 @@ class TBox(BaseModel):
                             self._validate_link_pair(name, lname, ot, link.target, target, pair)
                             internal_binding_properties[name].add(pair.source_property)
                             internal_binding_properties[link.target].add(pair.target_property)
+                    else:
+                        assert link.binding.through is not None
+                        source_columns = link.binding.through.source_columns
+                        target_columns = link.binding.through.target_columns
+                        if len(source_columns) != len(ot.key_parts):
+                            raise ValueError(
+                                f"{link_path}: through binding source_columns must match source key "
+                                f"arity ({len(ot.key_parts)})"
+                            )
+                        if len(target_columns) != len(target.key_parts):
+                            raise ValueError(
+                                f"{link_path}: through binding target_columns must match target key "
+                                f"arity ({len(target.key_parts)})"
+                            )
                     continue
 
                 if (
@@ -506,7 +514,8 @@ class TBox(BaseModel):
                                 f"{value.value!r} requires a description"
                             )
 
-            if self.version == 4:
+        if self.version == 4:
+            for name, ot in self.object_types.items():
                 key_parts = set(ot.key_parts)
                 for pname, prop in ot.properties.items():
                     if (
