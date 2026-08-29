@@ -282,9 +282,21 @@ they cannot be projected, filtered, grouped, or ordered.
 Expression validation is fail-closed. Numeric `int`/`float`/`decimal` values
 may widen together and `string`/`enum` form the text family; any other
 cross-type comparison or branch requires an explicit portable `CAST`.
-Aggregates and scalar functions validate their input families, CTE and UNION
-outputs retain compatible semantic types, and every non-aggregate expression
-in an aggregate query must satisfy the portable `GROUP BY` rule.
+Portable casts are limited to a scalar compatibility matrix: numeric values
+may cast among numeric types or to text; text may cast to the documented
+scalar families; enums may cast to text; temporal values may cast only within
+their compatible temporal family or to text; UUIDs may cast to UUID or text;
+and JSON is never castable. In particular, date, time, and timestamp values
+cannot be cast to numeric types.
+
+Aggregates are legal only in `SELECT`, `HAVING`, and `ORDER BY`; windows must
+use an explicit `OVER` and are legal only in `SELECT` and `ORDER BY`. Nested
+aggregate/window evaluation is rejected, as are aggregate/window expressions
+in `WHERE`, `JOIN ... ON`, or `GROUP BY`. `HAVING` requires either `GROUP BY`
+or a non-window aggregate. Aggregates and scalar functions validate their
+input families, CTE and UNION outputs retain compatible semantic types, and
+every non-aggregate expression in an aggregate query must satisfy the portable
+`GROUP BY` rule.
 
 The outer `FROM` Model establishes root grain. Aggregating a root measure after
 a to-many Link join is rejected unless the query protects its grain with a

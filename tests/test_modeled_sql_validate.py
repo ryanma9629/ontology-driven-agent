@@ -126,6 +126,133 @@ def test_accepts_allowlisted_aggregate_scalar_and_window_nodes(catalog, query_co
     ("sql", "message"),
     [
         (
+            "SELECT SUM(i.total) AS revenue FROM Invoice AS i WHERE SUM(i.total) > 0",
+            "does not allow aggregate functions in WHERE",
+        ),
+        (
+            "SELECT i.invoice_id AS id FROM Invoice AS i WHERE ROW_NUMBER() OVER () > 1",
+            "does not allow window expressions in WHERE",
+        ),
+        (
+            "SELECT ROW_NUMBER() AS rn FROM Invoice AS i",
+            "requires an OVER clause",
+        ),
+        (
+            "SELECT LAG(i.total) AS prior FROM Invoice AS i",
+            "requires an OVER clause",
+        ),
+        (
+            "SELECT SUM(AVG(i.total)) AS bad FROM Invoice AS i",
+            "does not allow nested aggregate functions",
+        ),
+        (
+            "SELECT ROW_NUMBER() OVER () AS rn FROM Invoice AS i GROUP BY ROW_NUMBER() OVER ()",
+            "does not allow window expressions in GROUP BY",
+        ),
+        (
+            "SELECT i.invoice_id AS id FROM Invoice AS i HAVING i.invoice_id > 0",
+            "HAVING requires GROUP BY or an aggregate expression",
+        ),
+        (
+            "SELECT SUM(i.total) AS revenue FROM Invoice AS i HAVING ROW_NUMBER() OVER () > 0",
+            "does not allow window expressions in HAVING",
+        ),
+        (
+            "SELECT COUNT(i.invoice_id, i.total) AS n FROM Invoice AS i",
+            "COUNT requires exactly one argument",
+        ),
+        (
+            "SELECT CAST(i.invoice_date AS DECIMAL) AS bad FROM Invoice AS i",
+            "does not allow CAST from date to decimal",
+        ),
+    ],
+)
+def test_rejects_clause_invalid_portable_aggregate_window_and_cast_forms(
+    sql, message, catalog, query_config
+) -> None:
+    """Removing clause-aware expression policy must reopen rejected SQL forms."""
+    with pytest.raises(OdaError, match=message):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_accepts_standard_simple_case_expression(catalog, query_config) -> None:
+    """Simple CASE compares its base expression to typed WHEN operands."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT CASE i.invoice_id WHEN 1 THEN 10 ELSE 0 END AS bucket FROM Invoice AS i",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("bucket",)
+
+
+def test_accepts_portable_grouped_having_and_window_order_by(catalog, query_config) -> None:
+    """Clause restrictions retain the documented grouped and windowed controls."""
+    grouped = parse_and_validate_modeled_sql(
+        "SELECT c.country AS country, SUM(c.customer_id) AS customer_total "
+        "FROM Customer AS c GROUP BY c.country HAVING SUM(c.customer_id) > 1",
+        {},
+        catalog,
+        query_config,
+    )
+    window_ordered = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS id FROM Invoice AS i "
+        "ORDER BY ROW_NUMBER() OVER (ORDER BY i.invoice_date)",
+        {},
+        catalog,
+        query_config,
+    )
+    aggregate_having = parse_and_validate_modeled_sql(
+        "SELECT SUM(i.total) AS revenue FROM Invoice AS i HAVING SUM(i.total) > 1",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert grouped.output_labels == ("country", "customer_total")
+    assert window_ordered.output_labels == ("id",)
+    assert aggregate_having.output_labels == ("revenue",)
+
+
+def test_rejects_aggregate_in_join_on_before_link_matching(catalog, query_config) -> None:
+    """JOIN predicates cannot hide aggregate misuse behind canonical-Link errors."""
+    with pytest.raises(OdaError, match="does not allow aggregate functions in JOIN ON"):
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS id FROM Invoice AS i "
+            "JOIN Customer AS c ON SUM(i.__oda_customer_key) = c.__oda_customer_id",
+            {},
+            catalog,
+            query_config,
+        )
+
+
+def test_rejects_simple_case_with_incompatible_when_type(catalog, query_config) -> None:
+    """Simple CASE must retain the same compatibility checks as searched predicates."""
+    with pytest.raises(OdaError, match="incompatible semantic types"):
+        parse_and_validate_modeled_sql(
+            "SELECT CASE i.invoice_id WHEN 'one' THEN 1 ELSE 0 END AS bucket FROM Invoice AS i",
+            {},
+            catalog,
+            query_config,
+        )
+
+
+def test_rejects_window_nested_inside_an_aggregate(catalog, query_config) -> None:
+    """A second evaluation stage must use a CTE instead of nested analytics."""
+    with pytest.raises(OdaError, match="does not allow nested aggregate functions or window expressions"):
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(ROW_NUMBER() OVER ()) AS bad FROM Invoice AS i",
+            {},
+            catalog,
+            query_config,
+        )
+
+
+@pytest.mark.parametrize(
+    ("sql", "message"),
+    [
+        (
             "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
             "WHERE i.invoice_date > 10",
             "incompatible semantic types",
