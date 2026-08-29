@@ -67,6 +67,33 @@ def test_chinook_v4_exposes_generated_inverse_navigation_without_demo_actions() 
     assert tbox.warnings == []
 
 
+def test_chinook_v4_link_multiplicity_matches_required_and_optional_foreign_keys() -> None:
+    """Required Chinook FKs must not be modeled as nullable relationships."""
+    tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
+
+    required_links = (
+        ("Album", "artist"),
+        ("Track", "media_type"),
+        ("Invoice", "customer"),
+    )
+    for object_type, link_name in required_links:
+        assert (
+            tbox.object_types[object_type].links[link_name].multiplicity.targets_per_source
+            == "exactly_one"
+        )
+
+    # Chinook permits an employee without a manager and a customer without a
+    # support representative, so those roles remain genuinely optional.
+    assert (
+        tbox.object_types["Employee"].links["reports_to"].multiplicity.targets_per_source
+        == "zero_or_one"
+    )
+    assert (
+        tbox.object_types["Customer"].links["support_rep"].multiplicity.targets_per_source
+        == "zero_or_one"
+    )
+
+
 def test_example_file_is_strict_valid() -> None:
     tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
     assert tbox.version == 4

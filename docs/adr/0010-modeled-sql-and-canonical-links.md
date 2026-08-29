@@ -15,10 +15,12 @@ only persistent source model is the T-Box, and the semantic catalog is its
 deterministic compiled view.
 
 T-Box v4 Links are declared once with one physical binding and two navigation
-roles: the declared role and an optional named inverse.  A Link binding is
+roles: the declared role and a required, explicit object-form inverse. The
+inverse name is a deterministic part of the authoring contract; it is not optional
+and is generated only from that single declaration. A Link binding is
 either typed Property equality pairs or a pure `through` association mapping.
 `via` remains only as a legacy import shorthand and arbitrary join-condition
-strings are not part of v4.  An association with business attributes, state,
+strings are not part of v4. An association with business attributes, state,
 time, permissions, or an independent lifecycle is an Object Type, not a
 many-to-many Link.
 

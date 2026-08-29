@@ -6,16 +6,18 @@ server, storage system, or dashboard runtime.
 
 ## Label policy
 
-Metrics may use only bounded labels: `tool`, `ok`, experimental Rule
-evaluation `status` and `step_type`, HTTP `method`, normalized HTTP `route`,
-numeric HTTP `status`, `code`, readiness `check`, query `budget`, truncation
-`reason`, and admission `reason`. Do not add tenant IDs, API keys, request
-IDs, Modeled SQL, concepts, Rule names, object keys, or result values as metric
-labels.
+Metrics may use only bounded labels emitted by the runtime: `tool`, `ok`, HTTP
+`method`, normalized HTTP `route`, numeric HTTP `status`, error `code`,
+readiness `check`, query `budget`, truncation `reason`, and admission `reason`.
+Do not add tenant IDs, API keys, request IDs, Modeled SQL, concepts, Rule names,
+object keys, or result values as metric labels. In particular, `dsl` and `rule`
+are rejected legacy labels: Modeled SQL has no DSL metric dimension and Rules
+are not separately evaluated.
 Use the request ID in structured logs and traces to investigate an individual
-request instead. The in-process registry rejects the known sensitive label
-names `tenant`, `tenant_id`, `api_key`, `request_id`, `query`, `sql`,
-`concept`, `object_id`, `row_key`, and `value` as a regression guard.
+request instead. The in-process registry rejects the known sensitive or legacy
+label names `api_key`, `concept`, `dsl`, `object_id`, `query`, `request_id`,
+`rule`, `row_key`, `sql`, `tenant`, `tenant_id`, and `value` as a regression
+guard. `value` is the counter/summary method argument, never a label.
 
 ## HTTP and tool signals
 

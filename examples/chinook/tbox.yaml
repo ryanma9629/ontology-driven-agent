@@ -48,7 +48,7 @@ object_types:
         target: Artist
         description: "The artist who released this album."
         multiplicity:
-          targets_per_source: zero_or_one
+          targets_per_source: exactly_one
           sources_per_target: zero_or_many
         inverse:
           name: albums
@@ -137,7 +137,7 @@ object_types:
         target: MediaType
         description: "The format this track is stored as."
         multiplicity:
-          targets_per_source: zero_or_one
+          targets_per_source: exactly_one
           sources_per_target: zero_or_many
         inverse:
           name: tracks
@@ -398,7 +398,7 @@ object_types:
         target: Customer
         description: "The customer billed."
         multiplicity:
-          targets_per_source: zero_or_one
+          targets_per_source: exactly_one
           sources_per_target: zero_or_many
         inverse:
           name: invoices

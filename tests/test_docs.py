@@ -63,6 +63,39 @@ def test_current_guidance_uses_modeled_sql_and_has_no_query_planner() -> None:
     assert "Query DSL" not in content
 
 
+def test_modeled_sql_authoring_and_metrics_docs_match_the_runtime_contract() -> None:
+    """Current docs must not weaken v4 Links or invent observability labels."""
+    adr = Path("docs/adr/0010-modeled-sql-and-canonical-links.md").read_text(encoding="utf-8")
+    design = Path("docs/superpowers/specs/2026-08-29-modeled-sql-query-design.md").read_text(
+        encoding="utf-8"
+    )
+    context = Path("CONTEXT.md").read_text(encoding="utf-8")
+    metrics = Path("docs/operations/metrics.md").read_text(encoding="utf-8")
+
+    for text in (adr, design, context):
+        assert "explicit object-form inverse" in text
+        assert "not optional" in text
+        assert "deterministic" in text
+
+    for label in (
+        "api_key",
+        "concept",
+        "dsl",
+        "object_id",
+        "query",
+        "request_id",
+        "rule",
+        "row_key",
+        "sql",
+        "tenant",
+        "tenant_id",
+        "value",
+    ):
+        assert label in metrics
+    assert "step_type" not in metrics
+    assert "Rule evaluation" not in metrics
+
+
 def test_external_agent_skills_are_documented_and_rules_remain_semantic() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
     configuration = Path("docs/CONFIGURATION.md").read_text(encoding="utf-8")

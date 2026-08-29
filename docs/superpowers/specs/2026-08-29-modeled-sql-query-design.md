@@ -108,7 +108,8 @@ Link metadata for one T-Box snapshot:
 - A Model has an Object Type name, semantic projection columns, typed key,
   title, hidden Link-key columns, source mapping, and row-security predicate.
 - A Navigation has a source Model, role name, target Model, aliases,
-  description, multiplicity, and an optional inverse role.
+  description, multiplicity, and an explicit object-form inverse role. Its
+  inverse name is deterministic authoring metadata, not optional inference.
 - A RelationshipBinding consists of either ordered typed Property equality
   pairs or an ordered pure-association `through` mapping.
 - A generated SQL fragment identifies the exact CTE aliases and equality
@@ -123,9 +124,10 @@ connection string, or generated physical SQL.
 ## Canonical Link design
 
 T-Box v4 changes a Link from two independently mapped directed edges to one
-declared relationship with two navigation roles.  The declaration belongs to
-one Object Type; its inverse is generated on the target and is not declared a
-second time.
+declared relationship with two navigation roles. The declaration belongs to
+one Object Type and must include an explicit object-form inverse; the inverse
+name is deterministic and generated on the target, never declared a second
+time. It is not optional.
 
 ```yaml
 version: 4
@@ -187,8 +189,9 @@ a `through` binding.  Legacy `condition` Links fail the modeled-query catalog
 build with an authoring error that directs the author to use typed pairs, a
 pure association, or a maintained SQL view.
 
-T-Box v4 requires the canonical Link form and rejects duplicate inverse
-declarations.  A migration linter reports the selected canonical owner, any
+T-Box v4 requires the canonical Link form, including its explicit object-form
+inverse, and rejects duplicate inverse declarations. A migration linter
+reports the selected canonical owner, any
 non-isomorphic reciprocal mapping, synthetic binding Properties required, and
 raw-condition Links that must be replaced.
 

@@ -35,8 +35,10 @@ _Avoid_: attribute, field, column
 **Link**:
 A named semantic relationship between two object types, e.g. an order and its
 customer. A Link owns one canonical binding and has a navigation role from its
-declaring Object Type; it may also declare a named inverse navigation role from
-the target. The two roles describe one relationship, not duplicate mappings.
+declaring Object Type plus a required, explicit object-form inverse navigation
+role from the target. The inverse name is deterministic authoring metadata and
+not optional inference. The two roles describe one relationship, not duplicate
+mappings.
 _Avoid_: relation, edge, association
 
 **Semantic Model**:
