@@ -322,7 +322,11 @@ class RecallIndex:
                 f"Aliases: {', '.join(ot.aliases)}. Purpose: {ot.purpose or ''}. "
                 f"Definition: {ot.definition}. Domains: {', '.join(ot.domains)}."
             )
-        props = ", ".join(f"{p} ({prop.type})" for p, prop in ot.properties.items())
+        props = ", ".join(
+            f"{p} ({prop.type})"
+            for p, prop in ot.properties.items()
+            if prop.visibility == "public"
+        )
         links = ", ".join(f"{l} -> {link.target}" for l, link in ot.links.items())
         actions = ", ".join(ot.actions.keys())
         return (
@@ -347,7 +351,7 @@ class RecallIndex:
             name=name,
             domains=(ot.domain,) if ot.domain else (),
             description=ot.description,
-            payload={"domain": ot.domain, "properties": {p: prop.type for p, prop in ot.properties.items()}, "links": {l: (link.target, link.cardinality) for l, link in ot.links.items()}, "actions": {a: action.description for a, action in ot.actions.items()}},
+            payload={"domain": ot.domain, "properties": {p: prop.type for p, prop in ot.properties.items() if prop.visibility == "public"}, "links": {l: (link.target, link.cardinality) for l, link in ot.links.items()}, "actions": {a: action.description for a, action in ot.actions.items()}},
             score=score,
         )
 

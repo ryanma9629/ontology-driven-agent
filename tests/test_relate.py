@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from oda.errors import OdaError
+from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.context.relate import relate_paths
 from oda.tbox.loader import load_tbox, parse_tbox
 
@@ -16,7 +17,7 @@ def tbox():
 
 
 def test_relate_customer_to_genre(tbox) -> None:
-    paths = relate_paths(tbox, "Customer", "Genre")
+    paths = relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Customer", "Genre")
     assert paths
     shortest = paths[0]
     concepts = [shortest[0]["from"]] + [hop["to"] for hop in shortest]
@@ -26,7 +27,7 @@ def test_relate_customer_to_genre(tbox) -> None:
 
 def test_relate_bidirectional(tbox) -> None:
     # reverse direction works: Genre -> Customer via the same chain
-    paths = relate_paths(tbox, "Genre", "Customer")
+    paths = relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Genre", "Customer")
     assert paths
     concepts = [paths[0][0]["from"]] + [hop["to"] for hop in paths[0]]
     assert concepts[0] == "Genre" and concepts[-1] == "Customer"
@@ -34,17 +35,17 @@ def test_relate_bidirectional(tbox) -> None:
 
 def test_relate_respects_depth_limit(tbox) -> None:
     # Customer->Genre needs 4 hops; a depth of 2 finds nothing
-    assert relate_paths(tbox, "Customer", "Genre", max_depth=2) == []
+    assert relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Customer", "Genre", max_depth=2) == []
 
 
 def test_relate_unknown_concept(tbox) -> None:
     with pytest.raises(OdaError) as exc:
-        relate_paths(tbox, "Nope", "Customer")
+        relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Nope", "Customer")
     assert exc.value.code == "unknown_concept"
 
 
 def test_relate_same_concept_empty(tbox) -> None:
-    assert relate_paths(tbox, "Customer", "Customer") == []
+    assert relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Customer", "Customer") == []
 
 
 def test_relate_caps_path_count() -> None:
@@ -78,7 +79,7 @@ def test_relate_caps_path_count() -> None:
         }
     )
     # two shortest paths (A->B->D, A->C->D), capped at 1
-    paths = relate_paths(mini, "A", "D", max_paths=1)
+    paths = relate_paths(compile_semantic_catalog(mini, "snapshot"), "A", "D", max_paths=1)
     assert len(paths) == 1
 
 
@@ -91,4 +92,4 @@ def test_relate_no_path() -> None:
             }
         }
     )
-    assert relate_paths(mini, "X", "Y") == []
+    assert relate_paths(compile_semantic_catalog(mini, "snapshot"), "X", "Y") == []

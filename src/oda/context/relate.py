@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from ..abox.modeled_sql.catalog import SemanticCatalog, compile_semantic_catalog
 from ..errors import OdaError
 from ..tbox.model import TBox
 
 Node = str
 
 
-def _adjacency(tbox: TBox) -> dict[Node, list[dict[str, Any]]]:
+def _adjacency(catalog: SemanticCatalog) -> dict[Node, list[dict[str, Any]]]:
     """Build the deterministic Object Type link graph."""
     adj: dict[Node, list[dict[str, Any]]] = {}
 
@@ -25,18 +26,22 @@ def _adjacency(tbox: TBox) -> dict[Node, list[dict[str, Any]]]:
                 **extra,
             }
         )
-    for name, ot in tbox.object_types.items():
-        source = name
+    for model in catalog.models:
+        source = model.name
         adj.setdefault(source, [])
-        for link_name, link in ot.links.items():
-            target = link.target
-            add(source, target, link=link_name, direction="forward", cardinality=link.cardinality)
-            add(target, source, link=link_name, direction="backward", cardinality=link.cardinality)
+    for navigation in catalog.navigations:
+        add(
+            navigation.source_model,
+            navigation.target_model,
+            link=navigation.name,
+            direction="backward" if navigation.is_inverse else "forward",
+            cardinality=navigation.cardinality or navigation.targets_per_source,
+        )
     return adj
 
 
 def relate_paths(
-    tbox: TBox,
+    catalog: SemanticCatalog | TBox,
     start: str,
     goal: str,
     max_depth: Optional[int] = None,
@@ -54,7 +59,13 @@ def relate_paths(
         max_paths = rc.max_paths
     if kind_start not in (None, "object_type") or kind_goal not in (None, "object_type"):
         raise OdaError("validation_error", "find_entity_paths supports object type concepts only")
-    if start not in tbox.object_types or goal not in tbox.object_types:
+    # Keep the pre-Modeled-SQL service entry point readable until Task 6 moves
+    # it to a snapshot-pinned catalog. New callers must pass a catalog.
+    if isinstance(catalog, TBox):
+        catalog = compile_semantic_catalog(catalog, "unversioned")
+    if start not in {model.name for model in catalog.models} or goal not in {
+        model.name for model in catalog.models
+    }:
         raise OdaError(
             "unknown_concept", "find_entity_paths supports known object type concepts only"
         )
@@ -63,7 +74,7 @@ def relate_paths(
     if start_node == goal_node:
         return []
 
-    adj = _adjacency(tbox)
+    adj = _adjacency(catalog)
     results: list[list[dict[str, Any]]] = []
 
     def dfs(node: Node, hops: list[dict[str, Any]], visited: set[Node]) -> None:

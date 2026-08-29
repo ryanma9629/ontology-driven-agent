@@ -147,6 +147,44 @@ def test_card_contents(indexed, tbox, snapshot_hash) -> None:
     assert card.description
 
 
+def test_internal_properties_are_excluded_from_recall_text_and_cards() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 4,
+            "object_types": {
+                "Customer": {
+                    "description": "A customer.", "source": "customer",
+                    "key": {"parts": ["customer_id"]}, "title": "customer_id",
+                    "properties": {"customer_id": {"type": "int", "description": "Identity."}},
+                },
+                "Invoice": {
+                    "description": "An invoice.", "source": "invoice",
+                    "key": {"parts": ["invoice_id"]}, "title": "invoice_id",
+                    "properties": {
+                        "invoice_id": {"type": "int", "description": "Identity."},
+                        "customer_binding": {"type": "int", "visibility": "internal", "description": "Never recall this."},
+                    },
+                    "links": {
+                        "customer": {
+                            "target": "Customer", "description": "The customer.",
+                            "multiplicity": {"targets_per_source": "zero_or_one", "sources_per_target": "zero_or_many"},
+                            "inverse": {"name": "invoices", "description": "Customer invoices."},
+                            "binding": {"direct": {"pairs": [{"source_property": "customer_binding", "target_property": "customer_id"}]}},
+                        }
+                    },
+                },
+            },
+        }
+    )
+    recall = RecallIndex.__new__(RecallIndex)
+
+    text = recall._blob("Invoice", tbox.object_types["Invoice"], "object_type")
+    card = recall._card(tbox, "object_type", "Invoice", 1.0)
+
+    assert "customer_binding" not in text
+    assert "customer_binding" not in card.payload["properties"]
+
+
 def test_unindexed_snapshot_raises_not_found(index, tbox) -> None:
     with pytest.raises(RecallError) as exc:
         index.recall(tbox, "deadbeef" * 8, "Invoice")
