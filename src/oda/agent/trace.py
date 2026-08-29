@@ -61,13 +61,6 @@ class TracePrinter:
                     summary = f"{len(data.get('items') or [])} rows" + (
                         " (truncated)" if data.get("truncated") else ""
                     )
-                elif name == "plan_abox_query":
-                    workflow = data.get("workflow") or {}
-                    summary = (
-                        f"{len(workflow.get('steps') or [])} workflow steps"
-                        if workflow.get("steps")
-                        else f"{len(data.get('candidates') or [])} candidates"
-                    )
                 elif name == "find_entity_paths":
                     summary = f"{len(data.get('paths') or [])} paths"
                 elif name == "inspect_abox":

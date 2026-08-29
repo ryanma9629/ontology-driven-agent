@@ -17,7 +17,7 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
     assert names == [
         "find_ontology_entities", "get_ontology_entity", "query_abox", "invoke_action",
         "find_entity_paths", "inspect_abox",
-        "plan_abox_query", "find_properties", "list_ontology_entities",
+        "find_properties", "list_ontology_entities",
     ]
     for contract in TOOL_CONTRACTS:
         assert contract.rest_path == f"/tools/{contract.name}"
@@ -45,11 +45,22 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     browse_schema = contract_input_schema(browse)
     assert browse_schema["properties"]["include_domains"]["default"] is False
 
+    query = next(contract for contract in TOOL_CONTRACTS if contract.name == "query_abox")
+    query_schema = contract_input_schema(query)
+    assert query_schema["required"] == ["sql"]
+    assert set(query_schema["properties"]) == {"sql", "parameters", "digest", "include_refs"}
+
 
 def test_rule_evaluation_is_not_a_public_tool() -> None:
     from oda.transport.rest.contracts import TOOL_CONTRACTS
 
     assert "evaluate_rule" not in {contract.name for contract in TOOL_CONTRACTS}
+
+
+def test_registry_has_eight_tools() -> None:
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
+
+    assert len(TOOL_CONTRACTS) == 8
 
 
 def test_rule_aware_discovery_contract_metadata_describes_ontology_kinds() -> None:
@@ -91,7 +102,7 @@ def test_rendered_contract_artifacts_are_deterministic_and_safe() -> None:
     assert "postgresql" not in encoded.lower()
 
 
-def test_query_contract_contains_agent_facing_dsl_examples() -> None:
+def test_query_contract_contains_agent_facing_modeled_sql_examples() -> None:
     from oda.transport.rest.contracts import render_tool_contracts_json, render_tools_markdown
 
     markdown = render_tools_markdown()
@@ -99,24 +110,33 @@ def test_query_contract_contains_agent_facing_dsl_examples() -> None:
     tools = {item["name"]: item for item in payload["tools"]}
 
     query_examples = tools["query_abox"]["examples"]
-    plan_examples = tools["plan_abox_query"]["examples"]
-    assert len(query_examples) >= 4
-    assert len(plan_examples) >= 1
+    assert len(query_examples) >= 3
 
-    encoded_examples = json.dumps(query_examples + plan_examples, ensure_ascii=False)
-    for snippet in (
-        "date_bucket",
-        "$exists",
-        "$empty",
-        "having",
-        "median",
-        "top_n",
-    ):
+    encoded_examples = json.dumps(query_examples, ensure_ascii=False)
+    for snippet in ("SELECT", "parameters", "WITH", "LIMIT"):
         assert snippet in encoded_examples
         assert snippet in markdown
 
 
-def test_demo_tool_descriptions_include_dsl_examples_for_the_model() -> None:
+def test_modeled_sql_contract_examples_validate_against_chinook_catalog() -> None:
+    from oda.abox.modeled_sql.catalog import compile_semantic_catalog
+    from oda.abox.modeled_sql.validate import parse_and_validate_modeled_sql
+    from oda.runtime.config import DEFAULT_CONFIG
+    from oda.tbox.loader import load_tbox
+    from oda.transport.rest.contracts import TOOL_CONTRACTS
+
+    catalog = compile_semantic_catalog(
+        load_tbox("examples/chinook/tbox.yaml"), "contract-test"
+    )
+    contract = next(item for item in TOOL_CONTRACTS if item.name == "query_abox")
+    for example in contract.examples:
+        request = example["input"]
+        parse_and_validate_modeled_sql(
+            request["sql"], request["parameters"], catalog, DEFAULT_CONFIG.query
+        )
+
+
+def test_demo_tool_descriptions_include_modeled_sql_examples_for_the_model() -> None:
     from oda.transport.rest.contracts import demo_tool_specs
 
     descriptions = {
@@ -124,18 +144,12 @@ def test_demo_tool_descriptions_include_dsl_examples_for_the_model() -> None:
         for item in demo_tool_specs()
     }
     query_description = descriptions["query_abox"]
-    plan_description = descriptions["plan_abox_query"]
 
-    for snippet in ("date_bucket", "$exists", "$empty", "having", "median"):
+    for snippet in ("Modeled SQL", "SELECT", "parameters", "CTE"):
         assert snippet in query_description
-    assert "top_n" in plan_description
-    assert "candidate dotted paths" in plan_description
-    assert "inferred from intent" not in plan_description
     assert '"input"' not in query_description
     assert '"notes"' not in query_description
     assert "Call arguments:" in query_description
-    assert "project only supports direct properties" in query_description
-    assert "traverse" in query_description
 
 
 def test_demo_tool_specs_are_derived_from_every_demo_contract() -> None:

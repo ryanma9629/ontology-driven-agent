@@ -21,7 +21,7 @@ INSTRUCTIONS = (
     "Use find_ontology_entities to discover which concepts are relevant to the "
     "current task (exact match plus semantic similarity over the T-Box). "
     "Use get_ontology_entity to get a concept's full definition. Use query_abox to "
-    "fetch instance data with a structured query, and invoke_action to run "
+    "fetch instance data with Modeled SQL, and invoke_action to run "
     "a permissioned operation. Use list_ontology_entities(include_domains=True) "
     "for the domain index. Use inspect_abox to inspect samples, property stats, "
     "or distinct values."
@@ -66,25 +66,22 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
     @mcp.tool()
     @guard
     def query_abox(
-        query: dict,
-        cursor: Optional[str] = None,
+        sql: str,
+        parameters: Optional[dict] = None,
         digest: bool = True,
         include_refs: bool = False,
     ) -> dict:
-        """Fetch A-Box instances with a structured JSON query (optional digest
-        and answer-level attribution refs). In aggregate queries, use where for
-        raw field filters and having only for aggregate aliases. DSL examples:
-        group_by [{"date_bucket": {"property": "invoice_date", "grain": "month",
-        "alias": "invoice_month"}}] for trends; where {"invoice_lines":
-        {"$exists": true}} or {"$empty": true} for relationship presence;
-        aggregate [{"function": "median", "property": "total"}] for medians;
-        top_n with partition_by group keys and order_by aggregate aliases for
-        top-N-per-group."""
+        """Fetch A-Box instances with read-only Modeled SQL and named parameters.
+
+        Use T-Box Model and Property names, explicit aliases, and catalog-defined
+        JOIN predicates only. The result contains flat projection aliases and
+        optional digest and answer-level attribution references.
+        """
         return invoke_tool(
             "query_abox",
-            {"query": query, "cursor": cursor, "digest": digest, "include_refs": include_refs},
+            {"sql": sql, "parameters": parameters, "digest": digest, "include_refs": include_refs},
             lambda arguments: service.query(
-                arguments["query"], cursor=arguments.get("cursor"),
+                arguments["sql"], arguments.get("parameters", {}),
                 digest=arguments.get("digest", True),
                 include_refs=arguments.get("include_refs", False),
             ),
@@ -156,23 +153,6 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
 
         return invoke_tool(
             "inspect_abox", {"mode": mode, "concept": concept, "property": property, "limit": limit}, run
-        )
-
-    @mcp.tool()
-    @guard
-    def plan_abox_query(intent: str, hints: Optional[dict] = None) -> dict:
-        """Compile an intent (+ optional anchors) into validated candidate DSLs.
-        Hints support concepts, path, group_by, aggregate, where, having, top_n,
-        order_by, limit, and workflow; having uses aggregate aliases, and hints.path must be a list of concept
-        names, while dotted strings are property paths. Use get_ontology_entity
-        or inspect_abox for field details. Example top_n hint:
-        {"partition_by": ["track.genre.name"], "order_by": [{"property": "sold",
-        "direction": "desc"}], "per_group": 5}."""
-        return invoke_tool(
-            "plan_abox_query", {"intent": intent, "hints": hints},
-            lambda arguments: service.plan_abox_query(
-                arguments["intent"], arguments.get("hints")
-            ),
         )
 
     @mcp.tool()

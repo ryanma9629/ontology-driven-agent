@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Optional
 
 
@@ -43,51 +42,6 @@ def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
     if code != "validation_error":
         return None
 
-    if tool == "plan_abox_query" and "Extra inputs are not permitted" in message:
-        return (
-            "plan_abox_query hints support only concepts, path, group_by, aggregate, "
-            "where, having, compare, where_compare, top_n, order_by, limit, and workflow. "
-            "having keys must be aggregate aliases. For field details, "
-            "use get_ontology_entity or inspect_abox instead of inventing hint fields."
-        )
-    if tool == "plan_abox_query" and "path:" in message and "valid list" in message:
-        return (
-            "hints.path must be a list of concept names, for example "
-            "[\"Customer\", \"Invoice\", \"InvoiceLine\", \"Track\", \"Genre\"]. "
-            "Do not pass a string such as 'Customer -> Invoice'; dotted strings "
-            "are property paths for group_by, where, aggregate.property, or order_by."
-        )
-    if tool == "plan_abox_query" and "workflow" in message and "bindings" in message:
-        return (
-            "Workflow bindings must be objects with from_step, from_path, and "
-            "to_filter, plus optional mode \"scalar\", \"in\", or \"not_in\". For example {\"from_step\":\"winner\", "
-            "\"from_path\":\"track.album.title\", "
-            "\"to_filter\":\"track.album.title\"}. Do not pass bindings as strings."
-        )
-    if tool == "query_abox" and "having key" in message and "aggregate alias" in message:
-        return (
-            "In aggregate queries, having keys must be aggregate aliases. "
-            "Use where for raw field filters, or give the aggregate an alias "
-            "and reference that alias from having."
-        )
-    project_path = re.search(r"project entry '([^']+)'", message)
-    if tool == "query_abox" and project_path and "." in project_path.group(1):
-        dotted_path = project_path.group(1)
-        parts = dotted_path.split(".")
-        if len(parts) > 2:
-            return (
-                "project only supports direct properties, and one-level traverse supports one link only. "
-                f"The multi-hop path {dotted_path!r} cannot be returned as a row projection. "
-                "Use a direct property, select an intermediate object type, or use a dotted path "
-                "in where/group_by/aggregate when an analytical result is sufficient."
-            )
-        link, property_name = parts
-        return (
-            "project only supports direct properties of the selected object type. "
-            f"To return {dotted_path!r}, remove it from project and use "
-            f'traverse: [{{"link":"{link}","project":["{property_name}"]}}]. '
-            "Use dotted property paths in where/group_by/aggregate instead."
-        )
     if "must be an integer" in message or "integer" in message.lower():
         if tool == "find_ontology_entities":
             return (
@@ -112,9 +66,9 @@ def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
             "Retry get_ontology_entity with an exact concept name from find_ontology_entities or list_ontology_entities."
         ),
         "query_abox": (
-            "Retry query_abox with one query object using known T-Box concept "
-            "and property names. Put raw filters in where, aggregate filters in "
-            "having by alias, and include_refs as a top-level tool argument."
+            "Retry query_abox with one read-only Modeled SQL statement using exact T-Box "
+            "Model and Property names, explicit projection aliases, and a separate "
+            "parameters object. Use get_ontology_entity to inspect available fields and Links."
         ),
         "invoke_action": (
             "Retry invoke_action with concept, action, key, and args matching the "
@@ -127,11 +81,6 @@ def repair_hint(tool: str, code: str, message: str) -> Optional[str]:
         "inspect_abox": (
             "Retry inspect_abox with mode sample, stats, or values; an exact concept name; "
             "and an optional scalar property path for stats/values."
-        ),
-        "plan_abox_query": (
-            "Retry plan_abox_query with intent plus optional hints using only concepts, "
-            "path, group_by, aggregate, where, having, compare, where_compare, top_n, "
-            "order_by, limit, and workflow."
         ),
         "find_properties": (
             "Retry find_properties with the property name as a string."

@@ -10,7 +10,6 @@ from typing import Any, Callable, Optional
 from pydantic import ValidationError
 
 from ..application.service import OdaService
-from ..application.workflows import QueryWorkflowExecutor
 from ..errors import OdaError, repair_hint
 from ..runtime.config import DEFAULT_CONFIG
 from ..transport.tool_arguments import normalize_tool_arguments
@@ -30,10 +29,10 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             data = service.expand(arguments["concept"], arguments.get("kind"))
         elif name == "query_abox":
             data = service.query(
-                arguments["query"],
-                arguments.get("cursor"),
-                arguments.get("digest", True),
-                arguments.get("include_refs", False),
+                arguments["sql"],
+                arguments.get("parameters", {}),
+                digest=arguments.get("digest", True),
+                include_refs=arguments.get("include_refs", False),
             )
         elif name == "invoke_action":
             data = service.invoke_action(
@@ -79,8 +78,6 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
                         "hint": repair_hint(name, "validation_error", "mode must be one of sample, stats, values"),
                     },
                 }
-        elif name == "plan_abox_query":
-            data = service.plan_abox_query(arguments["intent"], arguments.get("hints"))
         else:
             hint = repair_hint(name, "unknown_concept", f"unknown tool {name!r}")
             return {
@@ -158,21 +155,6 @@ def _run_traced_tool(
 
     with service.trace_listener(collect):
         outcome = _run_tool(service, name, arguments)
-        workflow = (
-            (outcome.get("data") or {}).get("workflow")
-            if outcome.get("ok")
-            else None
-        )
-        if name == "plan_abox_query" and workflow:
-            enriched = dict(outcome)
-            enriched["data"] = {
-                **outcome["data"],
-                "execution": QueryWorkflowExecutor(service.query).execute(
-                    workflow["steps"]
-                ),
-            }
-            outcome = enriched
-
     if trace is not None:
         payload = {
             "call_id": call_id,

@@ -7,7 +7,6 @@ arguments before entering the application service.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -36,35 +35,12 @@ def normalize_tool_arguments(tool: str, arguments: Mapping[str, Any]) -> dict[st
 
 
 def normalize_query_abox_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Lift tolerated ``query_abox`` wrapper forms before contract validation."""
+    """Reject the retired DSL wrapper instead of translating it to SQL."""
     raw = dict(arguments)
-    query = raw.get("query")
-    if isinstance(query, str):
-        try:
-            query = json.loads(query)
-        except json.JSONDecodeError as exc:
-            raise OdaError(
-                "validation_error",
-                f"query must be a JSON object, got invalid JSON string: {exc.msg}"
-            ) from exc
-    if isinstance(query, dict) and "query" in query:
-        wrapper = dict(query)
-        query = wrapper.pop("query")
-        if isinstance(query, str):
-            try:
-                query = json.loads(query)
-            except json.JSONDecodeError as exc:
-                raise OdaError(
-                    "validation_error",
-                    "query.query must be a JSON object, got invalid JSON string: "
-                    f"{exc.msg}"
-                ) from exc
-        if "include_refs" in wrapper and "include_refs" not in raw:
-            raw["include_refs"] = wrapper["include_refs"]
-    if isinstance(query, dict) and "include_refs" in query:
-        query = dict(query)
-        misplaced = query.pop("include_refs")
-        if "include_refs" not in raw:
-            raw["include_refs"] = misplaced
-    raw["query"] = query
+    if "query" in raw:
+        raise OdaError(
+            "validation_error",
+            "query_abox no longer accepts the structured query DSL.",
+            "Pass Modeled SQL as sql plus a separate parameters object; use get_ontology_entity to inspect Models and Links first.",
+        )
     return raw

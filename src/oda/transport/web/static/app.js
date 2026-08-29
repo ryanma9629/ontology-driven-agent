@@ -38,7 +38,6 @@ const KIND_STYLE = {
   get_ontology_entity: { icon: "📖", color: "var(--primary)" },
   find_entity_paths: { icon: "🔗", color: "var(--primary)" },
   inspect_abox: { icon: "🔍", color: "var(--primary)" },
-  plan_abox_query:       { icon: "🧭", color: "var(--primary)" },
   query_abox:       { icon: "💾", color: "var(--secondary)" },
   invoke_action:    { icon: "⚡", color: "var(--accent)" },
   llm_tool_calls:   { color: "var(--primary)" },
@@ -86,8 +85,6 @@ function summarize(kind, payload) {
       return payload.mode || "";
     case "get_ontology_entity":
       return payload.concept || "";
-    case "plan_abox_query":
-      return `${payload.candidates} candidates`;
     case "invoke_action":
       return `${payload.concept}.${payload.action}`;
     case "llm_tool_calls":

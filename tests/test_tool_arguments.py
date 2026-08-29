@@ -12,7 +12,6 @@ import pytest
     "invoke_action",
     "find_entity_paths",
     "inspect_abox",
-    "plan_abox_query",
     "find_properties",
     "list_ontology_entities",
 ])
@@ -30,29 +29,26 @@ def test_normalize_tool_arguments_uses_canonical_query_contract() -> None:
     normalized = normalize_tool_arguments(
         "query_abox",
         {
-            "query": {
-                "select": "Track",
-                "include_refs": True,
-            }
+            "sql": "SELECT t.track_id AS track_id FROM Track AS t LIMIT 1",
+            "parameters": {},
+            "include_refs": True,
         },
     )
 
     assert normalized == {
-        "query": {
-            "select": "Track",
-            "where": {},
-            "traverse": [],
-            "group_by": [],
-            "aggregate": [],
-            "having": {},
-            "where_compare": {},
-            "order_by": [],
-            "limit": 100,
-            "offset": 0,
-        },
+        "sql": "SELECT t.track_id AS track_id FROM Track AS t LIMIT 1",
+        "parameters": {},
         "digest": True,
         "include_refs": True,
     }
+
+
+def test_normalize_query_arguments_rejects_the_retired_wrapper() -> None:
+    from oda.errors import OdaError
+    from oda.transport.tool_arguments import normalize_tool_arguments
+
+    with pytest.raises(OdaError, match="no longer accepts"):
+        normalize_tool_arguments("query_abox", {"query": {"select": "Track"}})
 
 
 def test_normalize_tool_arguments_rejects_unknown_top_level_fields() -> None:

@@ -65,7 +65,6 @@ def test_public_tool_specs_registered() -> None:
         "invoke_action",
         "find_entity_paths",
         "inspect_abox",
-        "plan_abox_query",
         "find_properties",
         "list_ontology_entities",
     }
@@ -127,17 +126,13 @@ def test_prompt_does_not_expose_verify_tool() -> None:
     assert "verify individual workflow step DSLs" not in SYSTEM_PROMPT
 
 
-def test_prompt_explains_plan_abox_query_hint_and_having_boundaries() -> None:
+def test_prompt_guides_modeled_sql_after_semantic_discovery() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
 
-    assert "plan_abox_query hints support only" in SYSTEM_PROMPT
-    assert "Do not pass include_properties to plan_abox_query" in SYSTEM_PROMPT
-    assert "hints.path must be a list of concept names" in SYSTEM_PROMPT
-    assert "not a string like A -> B" in SYSTEM_PROMPT
-    assert "cannot_plan.code=ambiguous_path" in SYSTEM_PROMPT
-    assert "do not rely on plan_abox_query to infer business meaning" in SYSTEM_PROMPT
-    assert "having keys must be aggregate aliases" in SYSTEM_PROMPT
-    assert "raw field filters belong in where" in SYSTEM_PROMPT
+    assert "Modeled SQL" in SYSTEM_PROMPT
+    assert "parameters object" in SYSTEM_PROMPT
+    assert "exact catalog Link JOIN fragments" in SYSTEM_PROMPT
+    assert "non-recursive CTE" in SYSTEM_PROMPT
 
 
 def test_prompt_guides_rule_discovery_and_semantic_context() -> None:
@@ -180,211 +175,18 @@ def test_multi_question_turn_does_not_add_local_subgoal_checklist(service) -> No
     assert [message["role"] for message in seen_messages[0]] == ["system", "user"]
 
 
-def test_plan_abox_query_validation_error_explains_supported_hint_fields(service) -> None:
-    from oda.agent.tool_runner import _run_tool
-
-    result = _run_tool(
-        service,
-        "plan_abox_query",
-        {
-            "intent": "track duration and sales",
-            "hints": {
-                "concepts": ["Track"],
-                "include_properties": ["milliseconds"],
-            },
-        },
-    )
-
-    assert result["ok"] is False
-    assert result["error"]["code"] == "validation_error"
-    assert "plan_abox_query hints support only" in result["error"]["hint"]
-    assert "get_ontology_entity or inspect_abox" in result["error"]["hint"]
-
-
-def test_plan_abox_query_validation_error_explains_path_must_be_concept_list(service) -> None:
-    from oda.agent.tool_runner import _run_tool
-
-    result = _run_tool(
-        service,
-        "plan_abox_query",
-        {
-            "intent": "compare customer country music preference",
-            "hints": {
-                "concepts": ["Customer"],
-                "path": "Customer -> Invoice -> InvoiceLine -> Track -> Genre",
-            },
-        },
-    )
-
-    assert result["ok"] is False
-    assert result["error"]["code"] == "validation_error"
-    assert "hints.path must be a list of concept names" in result["error"]["hint"]
-    assert "Customer\", \"Invoice\", \"InvoiceLine\"" in result["error"]["hint"]
-    assert "dotted strings are property paths" in result["error"]["hint"]
-
-
-def test_plan_abox_query_executes_returned_workflow_and_includes_execution() -> None:
-    from contextlib import nullcontext
-
-    from oda.agent.tool_runner import _run_traced_tool
-
-    class Service:
-        def __init__(self) -> None:
-            self.queries: list[tuple[dict, bool]] = []
-
-        def trace_listener(self, listener):
-            return nullcontext()
-
-        def plan_abox_query(self, intent, hints=None):
-            return {
-                "intent": intent,
-                "workflow": {
-                    "steps": [
-                        {"id": "customers", "dsl": {"select": "Customer"}}
-                    ]
-                },
-            }
-
-        def query(self, query, cursor=None, *, include_refs=False):
-            self.queries.append((query, include_refs))
-            return {"items": [{"customer_id": "c-1"}], "truncated": False}
-
-    service = Service()
-    outcome = _run_traced_tool(
-        service,  # type: ignore[arg-type]
-        "call-plan",
-        "plan_abox_query",
-        {"intent": "find customers"},
-        None,
-    )
-
-    assert outcome["ok"] is True
-    assert outcome["data"]["execution"] == {
-        "ok": True,
-        "data": {
-            "steps": [
-                {
-                    "id": "customers",
-                    "dsl": {"select": "Customer"},
-                    "items": [{"customer_id": "c-1"}],
-                    "truncated": False,
-                }
-            ]
-        },
-    }
-    assert service.queries == [({"select": "Customer"}, True)]
-
-
-def test_query_having_validation_error_explains_aggregate_aliases(service) -> None:
+def test_query_abox_rejects_the_retired_structured_wrapper(service) -> None:
     from oda.agent.tool_runner import _run_tool
 
     result = _run_tool(
         service,
         "query_abox",
-        {
-            "query": {
-                "select": "Track",
-                "group_by": ["milliseconds"],
-                "aggregate": [
-                    {
-                        "function": "sum",
-                        "property": "invoice_lines.quantity",
-                        "alias": "tracks_with_sales",
-                    }
-                ],
-                "having": {"invoice_lines.quantity": {"$gt": 0}},
-            },
-        },
+        {"query": {"select": "Track"}},
     )
 
     assert result["ok"] is False
     assert result["error"]["code"] == "validation_error"
-    assert "having keys must be aggregate aliases" in result["error"]["hint"]
-    assert "Use where for raw field filters" in result["error"]["hint"]
-
-
-def test_query_abox_lifts_misplaced_include_refs_from_query_dsl(service) -> None:
-    from oda.agent.tool_runner import _run_tool
-
-    result = _run_tool(
-        service,
-        "query_abox",
-        {
-            "query": {
-                "select": "Invoice",
-                "aggregate": [{"function": "count", "alias": "invoice_count"}],
-                "include_refs": True,
-            }
-        },
-    )
-
-    assert result["ok"] is True
-    assert list(result["data"]["items"][0]) == ["invoice_count"]
-    assert result["data"]["items"][0]["invoice_count"] >= 0
-
-
-def test_query_abox_accepts_json_string_query_from_agent() -> None:
-    from oda.transport.tool_arguments import normalize_query_abox_arguments
-
-    arguments = normalize_query_abox_arguments(
-        {
-            "query": json.dumps(
-                {
-                    "select": "Invoice",
-                    "aggregate": [{"function": "count", "alias": "invoice_count"}],
-                }
-            )
-        }
-    )
-
-    assert arguments["query"] == {
-        "select": "Invoice",
-        "aggregate": [{"function": "count", "alias": "invoice_count"}],
-    }
-    assert "include_refs" not in arguments
-
-
-def test_query_abox_accepts_json_string_wrapped_tool_payload() -> None:
-    from oda.transport.tool_arguments import normalize_query_abox_arguments
-
-    arguments = normalize_query_abox_arguments(
-        {
-            "query": json.dumps(
-                {
-                    "query": {
-                        "select": "Invoice",
-                        "aggregate": [
-                            {"function": "count", "alias": "invoice_count"}
-                        ],
-                    },
-                    "include_refs": True,
-                }
-            )
-        }
-    )
-
-    assert arguments["query"] == {
-        "select": "Invoice",
-        "aggregate": [{"function": "count", "alias": "invoice_count"}],
-    }
-    assert arguments["include_refs"] is True
-
-
-def test_query_abox_top_level_include_refs_wins_over_misplaced_value(service) -> None:
-    from oda.transport.tool_arguments import normalize_query_abox_arguments
-
-    arguments = normalize_query_abox_arguments(
-        {
-            "include_refs": True,
-            "query": {
-                "select": "Invoice",
-                "include_refs": False,
-            },
-        }
-    )
-
-    assert arguments["query"] == {"select": "Invoice"}
-    assert arguments["include_refs"] is True
+    assert "Modeled SQL" in result["error"]["hint"]
 
 
 def test_agent_recalls_then_answers(service) -> None:
@@ -483,23 +285,8 @@ def test_demo_runner_normalizes_arguments_with_the_canonical_contract() -> None:
         ),
         (
             "query_abox",
-            {
-                "query": {
-                    "select": "Invoice",
-                    "group_by": ["customer.country"],
-                    "aggregate": [{"function": "sum", "property": "total"}],
-                    "having": {"customer.country": "USA"},
-                }
-            },
-            ["having keys must be aggregate aliases", "Use where"],
-        ),
-        (
-            "plan_abox_query",
-            {
-                "intent": "sales by country",
-                "hints": {"concepts": ["Invoice"], "include_properties": ["total"]},
-            },
-            ["plan_abox_query hints support only", "get_ontology_entity or inspect_abox"],
+            {"query": {"select": "Invoice"}},
+            ["Modeled SQL", "parameters object"],
         ),
     ],
 )
@@ -552,11 +339,14 @@ def test_tool_error_is_fed_back_as_data(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}]
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT n.value AS value FROM Nope AS n LIMIT 1",
+                        "parameters": {},
+                    }}]
                 ),
             )
         tool_msgs = [m for m in body["messages"] if m["role"] == "tool"]
-        assert '"unknown_concept"' in tool_msgs[0]["content"]
+        assert '"validation_error"' in tool_msgs[0]["content"]
         return httpx.Response(200, json=_content_response("concept not found"))
 
     assert DemoAgent(service, _chat_client(handler)).run("find Nope") == "concept not found"
@@ -655,7 +445,10 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"query": {"select": "Invoice", "limit": 1}}}]
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1",
+                        "parameters": {},
+                    }}]
                 ),
             )
         return httpx.Response(200, json=_content_response("one invoice"))
@@ -722,7 +515,10 @@ def test_trace_marks_failed_tool_as_recovered_when_turn_answers(service) -> None
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}]
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT n.value AS value FROM Nope AS n LIMIT 1",
+                        "parameters": {},
+                    }}]
                 ),
             )
         return httpx.Response(200, json=_content_response("Recovered with a different approach."))
@@ -743,7 +539,7 @@ def test_trace_marks_failed_tool_as_recovered_when_turn_answers(service) -> None
             "call_id": failed["call_id"],
             "name": "query_abox",
             "status": "recovered",
-            "error_code": "unknown_concept",
+            "error_code": "validation_error",
         }
     ]
 
@@ -761,7 +557,10 @@ def test_trace_marks_failed_tool_as_fatal_when_turn_errors(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}]
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT n.value AS value FROM Nope AS n LIMIT 1",
+                        "parameters": {},
+                    }}]
                 ),
             )
         return httpx.Response(500, json={"error": "chat backend down"})
@@ -821,11 +620,12 @@ def test_max_turns_parameter_controls_budget(service) -> None:
     assert calls["n"] == 4
 
 
-def test_query_tool_schema_mentions_date_ranges() -> None:
+def test_query_tool_schema_mentions_modeled_sql_constraints() -> None:
     spec = next(t for t in TOOL_SPECS if t["function"]["name"] == "query_abox")
     description = spec["function"]["description"]
-    assert "$gte" in description
-    assert "invoice_date" in description
+    assert "Modeled SQL" in description
+    assert "explicit projection aliases" in description
+    assert "parameters" in description
 
 
 def test_demo_action_dispatch_forwards_approval_and_dry_run() -> None:
@@ -898,11 +698,8 @@ def test_conversation_does_not_self_check_answer(service) -> None:
                         {
                             "name": "query_abox",
                             "arguments": {
-                                "query": {
-                                    "select": "Invoice",
-                                    "limit": 1,
-                                    "project": ["total"],
-                                }
+                                "sql": "SELECT i.total AS total FROM Invoice AS i LIMIT 1",
+                                "parameters": {},
                             },
                         }
                     ]
@@ -956,11 +753,8 @@ def test_conversation_clarifies_and_continues(service) -> None:
                         {
                             "name": "query_abox",
                             "arguments": {
-                                "query": {
-                                    "select": "Invoice",
-                                    "limit": 1,
-                                    "project": ["total"],
-                                }
+                                "sql": "SELECT i.total AS total FROM Invoice AS i LIMIT 1",
+                                "parameters": {},
                             },
                         }
                     ]
@@ -1040,11 +834,8 @@ def test_conversation_builds_grounding(service) -> None:
                         {
                             "name": "query_abox",
                             "arguments": {
-                                "query": {
-                                    "select": "Album",
-                                    "limit": 2,
-                                    "project": ["title"],
-                                },
+                                "sql": "SELECT a.title AS title FROM Album AS a LIMIT 2",
+                                "parameters": {},
                                 "include_refs": True,
                             },
                         }
@@ -1103,13 +894,15 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
                         {
                             "name": "query_abox",
                             "arguments": {
-                                "query": {"select": "Album", "limit": 1, "project": ["title"]}
+                                "sql": "SELECT a.title AS title FROM Album AS a LIMIT 1",
+                                "parameters": {},
                             },
                         },
                         {
                             "name": "query_abox",
                             "arguments": {
-                                "query": {"select": "Artist", "limit": 1, "project": ["name"]}
+                                "sql": "SELECT a.name AS name FROM Artist AS a LIMIT 1",
+                                "parameters": {},
                             },
                         },
                     ]
@@ -1161,9 +954,10 @@ def test_parallel_tool_results_in_call_order(service) -> None:
                                         "type": "function",
                                         "function": {
                                             "name": "query_abox",
-                                            "arguments": json.dumps(
-                                                {"query": {"select": "Album", "limit": 1, "project": ["title"]}}
-                                            ),
+                                            "arguments": json.dumps({
+                                                "sql": "SELECT a.title AS title FROM Album AS a LIMIT 1",
+                                                "parameters": {},
+                                            }),
                                         },
                                     },
                                 ],
@@ -1206,7 +1000,10 @@ def test_agent_retries_after_tool_failure(service) -> None:
                     [
                         {
                             "name": "query_abox",
-                            "arguments": {"query": {"select": "Nope", "limit": 1}},
+                            "arguments": {
+                                "sql": "SELECT n.value AS value FROM Nope AS n LIMIT 1",
+                                "parameters": {},
+                            },
                         }
                     ]
                 ),
@@ -1218,7 +1015,10 @@ def test_agent_retries_after_tool_failure(service) -> None:
                     [
                         {
                             "name": "query_abox",
-                            "arguments": {"query": {"select": "Invoice", "limit": 1}},
+                            "arguments": {
+                                "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1",
+                                "parameters": {},
+                            },
                         }
                     ]
                 ),
@@ -1227,7 +1027,7 @@ def test_agent_retries_after_tool_failure(service) -> None:
 
     conversation = Conversation(service, _chat_client(handler))
     assert conversation.ask("how many invoices?") == "ok, one invoice."
-    # the first attempt failed (unknown concept), the second succeeded
+    # the first attempt failed semantic validation, the second succeeded
     assert conversation.last_attempts[0]["ok"] is False
-    assert conversation.last_attempts[0]["error_code"] == "unknown_concept"
+    assert conversation.last_attempts[0]["error_code"] == "validation_error"
     assert conversation.last_attempts[1]["ok"] is True

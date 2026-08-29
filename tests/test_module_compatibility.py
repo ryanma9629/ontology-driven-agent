@@ -55,26 +55,23 @@ def test_canonical_abox_context_modules_are_importable() -> None:
     from oda.abox.actions.operations import ActionOperations
     from oda.abox.backends.document import BACKEND_FAMILY as document_family
     from oda.abox.backends.graph import BACKEND_FAMILY as graph_family
-    from oda.abox.backends.relational.compiler import CompiledQuery, build_query
-    from oda.abox.backends.relational.executor import QueryExecutor
     from oda.abox.exploration import ExplorationOperations
-    from oda.abox.query.dsl import Query
-    from oda.abox.query.errors import QueryError
-    from oda.context.planning import QueryPlanner
+    from oda.abox.modeled_sql.catalog import SemanticCatalog, compile_semantic_catalog
+    from oda.abox.modeled_sql.execute import ModeledSqlExecutor, execute_modeled_sql
+    from oda.abox.modeled_sql.validate import parse_and_validate_modeled_sql
     from oda.context.recall import RecallIndex
     from oda.context.relate import relate_paths
 
     assert callable(ensure_tables)
     assert ActionOperations.__module__ == "oda.abox.actions.operations"
-    assert CompiledQuery.__module__ == "oda.abox.backends.relational.compiler"
-    assert QueryExecutor.__module__ == "oda.abox.backends.relational.executor"
-    assert callable(build_query)
     assert ExplorationOperations.__module__ == "oda.abox.exploration"
-    assert Query.__module__ == "oda.abox.query.dsl"
-    assert QueryError.__module__ == "oda.abox.query.errors"
+    assert SemanticCatalog.__module__ == "oda.abox.modeled_sql.catalog"
+    assert ModeledSqlExecutor.__module__ == "oda.abox.modeled_sql.execute"
+    assert callable(compile_semantic_catalog)
+    assert callable(execute_modeled_sql)
+    assert callable(parse_and_validate_modeled_sql)
     assert graph_family == "graph"
     assert document_family == "document"
-    assert QueryPlanner.__module__ == "oda.context.planning"
     assert RecallIndex.__module__ == "oda.context.recall.index"
     assert relate_paths.__module__ == "oda.context.relate"
 

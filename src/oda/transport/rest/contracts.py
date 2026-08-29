@@ -19,7 +19,6 @@ from .app import (
     InspectAboxRequest,
     InvokeActionRequest,
     ListConceptsRequest,
-    PlanQueryRequest,
     PropertyLookupRequest,
     QueryRequest,
     RecallRequest,
@@ -66,180 +65,44 @@ def _tool(
 
 _QUERY_ONTOLOGY_EXAMPLES: tuple[dict[str, Any], ...] = (
     {
-        "title": "Monthly revenue trend with date_bucket",
+        "title": "Filtered instance retrieval with a named parameter",
         "input": {
-            "query": {
-                "select": "Invoice",
-                "group_by": [
-                    {
-                        "date_bucket": {
-                            "property": "invoice_date",
-                            "grain": "month",
-                            "alias": "invoice_month",
-                        }
-                    }
-                ],
-                "aggregate": [
-                    {"function": "sum", "property": "total", "alias": "revenue"}
-                ],
-                "order_by": [{"property": "invoice_month", "direction": "asc"}],
-            },
+            "sql": (
+                "SELECT i.invoice_id AS invoice_id, i.total AS total "
+                "FROM Invoice AS i WHERE i.invoice_date >= :from_date "
+                "ORDER BY i.invoice_id LIMIT 20"
+            ),
+            "parameters": {"from_date": "2026-01-01"},
             "digest": False,
             "include_refs": True,
         },
-        "notes": "Use date_bucket objects in group_by for day/month/quarter/year trends.",
+        "notes": "Use exact Model and Property names returned by get_ontology_entity; bind values separately from SQL text.",
     },
     {
-        "title": "Aggregate groups filtered by having",
+        "title": "Aggregate by an explicit projection alias",
         "input": {
-            "query": {
-                "select": "Invoice",
-                "group_by": ["customer.country"],
-                "aggregate": [
-                    {"function": "sum", "property": "total", "alias": "revenue"}
-                ],
-                "having": {"revenue": {"$gt": 200}},
-                "order_by": [{"property": "revenue", "direction": "desc"}],
-            },
+            "sql": (
+                "SELECT i.billing_country AS billing_country, SUM(i.total) AS revenue "
+                "FROM Invoice AS i GROUP BY i.billing_country "
+                "ORDER BY revenue DESC LIMIT 5"
+            ),
+            "parameters": {},
             "include_refs": True,
         },
-        "notes": "having keys must be aggregate aliases; raw field filters belong in where.",
+        "notes": "Every output expression needs AS alias; aggregation remains ordinary read-only SQL.",
     },
     {
-        "title": "Relationship existence and emptiness",
+        "title": "CTE for a dependent analytical step",
         "input": {
-            "query": {
-                "select": "Track",
-                "where": {"invoice_lines": {"$exists": True}},
-                "aggregate": [{"function": "count", "alias": "tracks_with_sales"}],
-            }
+            "sql": (
+                "WITH totals AS (SELECT i.billing_country AS billing_country, SUM(i.total) AS revenue "
+                "FROM Invoice AS i GROUP BY i.billing_country) "
+                "SELECT totals.billing_country AS billing_country, totals.revenue AS revenue "
+                "FROM totals AS totals ORDER BY totals.revenue DESC LIMIT 5"
+            ),
+            "parameters": {},
         },
-        "alternatives": [
-            {
-                "query": {
-                    "select": "Track",
-                    "where": {"invoice_lines": {"$empty": True}},
-                    "aggregate": [{"function": "count", "alias": "tracks_without_sales"}],
-                }
-            }
-        ],
-        "notes": "$exists/$empty apply to relationship links such as invoice_lines.",
-    },
-    {
-        "title": "Median aggregate",
-        "input": {
-            "query": {
-                "select": "Invoice",
-                "aggregate": [
-                    {"function": "median", "property": "total", "alias": "median_total"}
-                ],
-            }
-        },
-        "notes": "median requires a numeric property.",
-    },
-    {
-        "title": "Top N items per group",
-        "input": {
-            "query": {
-                "select": "InvoiceLine",
-                "group_by": ["track.genre.name", "track.name"],
-                "aggregate": [
-                    {"function": "sum", "property": "quantity", "alias": "sold"}
-                ],
-                "top_n": {
-                    "partition_by": ["track.genre.name"],
-                    "order_by": [{"property": "sold", "direction": "desc"}],
-                    "per_group": 5,
-                },
-                "order_by": [{"property": "track.genre.name", "direction": "asc"}],
-            }
-        },
-        "notes": "top_n requires group_by + aggregate; partition_by must be a group key and order_by must use a group key or aggregate alias.",
-    },
-    {
-        "title": "Metric change between two dates",
-        "input": {
-            "query": {
-                "select": "CustomerBalanceSnapshot",
-                "compare": {
-                    "entity": "customer_id",
-                    "time": "snapshot_date",
-                    "metric": "aum_balance",
-                    "mode": "between",
-                    "from": "2025-07-31",
-                    "to": "2026-06-30",
-                    "start_alias": "aum_start",
-                    "end_alias": "aum_end",
-                    "delta_alias": "aum_delta",
-                },
-                "where_compare": {"aum_delta": {"$lt": 0}},
-                "order_by": [{"property": "aum_delta", "direction": "asc"}],
-            }
-        },
-        "notes": "compare is for cross-row metric changes; where_compare filters compare output aliases such as delta.",
-    },
-)
-
-
-_PLAN_QUERY_EXAMPLES: tuple[dict[str, Any], ...] = (
-    {
-        "title": "Ask the planner for top-N-per-group DSL",
-        "input": {
-            "intent": "top five tracks by units sold within each genre",
-            "hints": {
-                "concepts": ["InvoiceLine"],
-                "group_by": ["track.genre.name", "track.name"],
-                "aggregate": [
-                    {"function": "sum", "property": "quantity", "alias": "sold"}
-                ],
-                "top_n": {
-                    "partition_by": ["track.genre.name"],
-                    "order_by": [{"property": "sold", "direction": "desc"}],
-                    "per_group": 5,
-                },
-            },
-        },
-        "notes": "Use plan_abox_query when you want Oda to validate explicit structured hints and compile the final query DSL before execution.",
-    },
-    {
-        "title": "Ask the planner for dependent compare workflow",
-        "input": {
-            "intent": "identify customers with AUM decline, then analyze their transactions",
-            "hints": {
-                "workflow": [
-                    {
-                        "id": "decliners",
-                        "concepts": ["CustomerBalanceSnapshot"],
-                        "compare": {
-                            "entity": "customer_id",
-                            "time": "snapshot_date",
-                            "metric": "aum_balance",
-                            "mode": "previous_period",
-                            "delta_alias": "aum_delta",
-                        },
-                        "where_compare": {"aum_delta": {"$lt": 0}},
-                    },
-                    {
-                        "id": "transactions",
-                        "concepts": ["BankTransaction"],
-                        "depends_on": ["decliners"],
-                        "bindings": [
-                            {
-                                "from_step": "decliners",
-                                "from_path": "customer_id",
-                                "to_filter": "customer_id",
-                                "mode": "in",
-                            }
-                        ],
-                        "group_by": ["transaction_type"],
-                        "aggregate": [
-                            {"function": "sum", "property": "amount", "alias": "amount"}
-                        ],
-                    },
-                ]
-            },
-        },
-        "notes": "Use workflow binding mode=in to keep a returned key set, or mode=not_in to exclude it in the next step.",
+        "notes": "Use non-recursive CTEs or subqueries when a later analytical step depends on an earlier result.",
     },
 )
 
@@ -263,10 +126,10 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     ),
     _tool(
         "query_abox",
-        "Read A-Box instances with the validated structured query DSL; filters support ranges such as invoice_date: {$gte: YYYY-MM-DD}, null checks, relationship exists/empty checks, date buckets in aggregate group_by, and compare for cross-row metric changes.",
-        "Use only after identifying the concept and fields; enable refs when the answer needs data attribution. project only supports direct properties of the selected object type; return linked properties with one-level traverse (for example traverse: [{link: customer, project: [full_name]}]). In aggregate queries, use where for raw field filters, having only for aggregate aliases, and group_by date_bucket objects for day/month/quarter/year trends. For metric movement, use compare + where_compare instead of fetching capped rows and comparing manually.",
+        "Read A-Box instances with validated read-only Modeled SQL grounded in the active T-Box.",
+        "Use after identifying Models and public Properties. Write one SELECT or UNION query with explicit projection aliases, Model aliases, and named parameters; use only exact Link join fragments returned by get_ontology_entity. Enable refs when the answer needs data attribution.",
         QueryRequest,
-        "Rows, pagination information, optional digest, and optional attribution references.",
+        "Flat rows by explicit SQL projection alias, optional digest, and optional attribution references.",
         "validation_error", "unknown_concept", "query_too_expensive", "schema_drift", "db_error",
         examples=_QUERY_ONTOLOGY_EXAMPLES,
     ),
@@ -293,15 +156,6 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         InspectAboxRequest,
         "Sample instance rows, property statistics, or distinct values depending on the requested mode.",
         "validation_error", "unknown_concept", "query_too_expensive", "db_error",
-    ),
-    _tool(
-        "plan_abox_query",
-        "Compile an analytical intent into validated candidate query DSLs.",
-        "Prefer for analytical or multi-concept questions instead of hand-writing a query. Provide explicit structured hints: concepts, path, group_by, aggregate, where, having, compare, where_compare, top_n, order_by, limit, or workflow. having keys must be aggregate aliases. If a short field name is not directly resolvable, plan_abox_query returns candidate dotted paths for the agent to choose and retry. Use get_ontology_entity or inspect_abox for field details.",
-        PlanQueryRequest,
-        "Candidate DSL queries, workflow steps, or structured cannot_plan details with candidate paths for unresolved ambiguity.",
-        "validation_error", "unknown_concept", "query_too_expensive", "db_error",
-        examples=_PLAN_QUERY_EXAMPLES,
     ),
     _tool(
         "find_properties",

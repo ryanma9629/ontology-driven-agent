@@ -89,7 +89,12 @@ def test_expand_tool_exposes_and_forwards_kind() -> None:
 
 
 def test_query_tool(mcp) -> None:
-    result = _call(mcp, "query_abox", query={"select": "Employee"})
+    result = _call(
+        mcp,
+        "query_abox",
+        sql="SELECT e.employee_id AS employee_id FROM Employee AS e LIMIT 20",
+        parameters={},
+    )
     assert result["ok"] is True
     assert len(result["data"]["items"]) == 8
 
@@ -100,21 +105,31 @@ def test_mcp_normalizes_query_arguments_with_the_canonical_contract() -> None:
         def admit_tool(self, _tool):
             yield
 
-        def query(self, query, *, cursor=None, digest=True, include_refs=False):
-            assert query["limit"] == 100
-            assert query["where"] == {}
+        def query(self, sql, parameters, *, digest=True, include_refs=False):
+            assert sql == "SELECT t.track_id AS track_id FROM Track AS t LIMIT 1"
+            assert parameters == {}
             assert digest is True
             assert include_refs is False
             return {"items": []}
 
-    result = _call(create_mcp(Service()), "query_abox", query={"select": "Track"})
+    result = _call(
+        create_mcp(Service()),
+        "query_abox",
+        sql="SELECT t.track_id AS track_id FROM Track AS t LIMIT 1",
+        parameters={},
+    )
     assert result == {"ok": True, "data": {"items": []}}
 
 
 def test_query_error_envelope(mcp) -> None:
-    result = _call(mcp, "query_abox", query={"select": "Nope"})
+    result = _call(
+        mcp,
+        "query_abox",
+        sql="SELECT n.value AS value FROM Nope AS n LIMIT 1",
+        parameters={},
+    )
     assert result["ok"] is False
-    assert result["error"]["code"] == "unknown_concept"
+    assert result["error"]["code"] == "validation_error"
 
 
 def test_invoke_action_blocked(mcp) -> None:
@@ -173,10 +188,8 @@ def test_inspect_abox_sample_tool(mcp) -> None:
     assert len(result["data"]["items"]) == 2
 
 
-def test_plan_abox_query_tool(mcp) -> None:
-    result = _call(mcp, "plan_abox_query", intent="top countries", hints={"concepts": ["Invoice"], "group_by": ["customer.country"], "aggregate": [{"function": "sum", "property": "total"}]})
-    assert result["ok"] is True
-    assert "candidates" in result["data"]
+def test_mcp_exposes_eight_public_tools(mcp) -> None:
+    assert len(_tool_names(mcp)) == 8
 
 
 def test_list_ontology_entities_tool_exposes_and_forwards_kind() -> None:

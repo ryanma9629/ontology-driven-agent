@@ -75,10 +75,17 @@ def test_domains_ok_envelope(client) -> None:
     assert len(body["data"]["domains"]) == 3
 
 
-def test_query_ok_envelope(client) -> None:
-    body = _post(client, "/tools/query_abox", {"query": {"select": "Employee"}}).json()
+def test_query_abox_accepts_modeled_sql(client) -> None:
+    body = _post(
+        client,
+        "/tools/query_abox",
+        {
+            "sql": "SELECT e.employee_id AS employee_id FROM Employee AS e LIMIT 1",
+            "parameters": {},
+        },
+    ).json()
     assert body["ok"] is True
-    assert len(body["data"]["items"]) == 8
+    assert body["data"]["items"]
 
 
 def test_rule_evaluation_route_is_not_exposed(client) -> None:
@@ -86,9 +93,13 @@ def test_rule_evaluation_route_is_not_exposed(client) -> None:
 
 
 def test_query_error_envelope(client) -> None:
-    body = _post(client, "/tools/query_abox", {"query": {"select": "Nope"}}).json()
+    body = _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT n.value AS value FROM Nope AS n LIMIT 1", "parameters": {}},
+    ).json()
     assert body["ok"] is False
-    assert body["error"]["code"] == "unknown_concept"
+    assert body["error"]["code"] == "validation_error"
 
 
 def test_invoke_write_blocked_envelope(client) -> None:
@@ -133,7 +144,11 @@ def test_schema_drift_mapped_from_missing_table(tmp_path, engine) -> None:
         encoding="utf-8",
     )
     client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))
-    body = _post(client, "/tools/query_abox", {"query": {"select": "Ghost"}}).json()
+    body = _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT g.a AS a FROM Ghost AS g LIMIT 1", "parameters": {}},
+    ).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "schema_drift"
 
@@ -165,7 +180,9 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
             timeout_engine, service=OdaService(load_tbox(str(yaml_file)), timeout_engine)
         )
         body = _post(
-            client, "/tools/query_abox", {"query": {"select": "Sleepy", "limit": 1}}
+            client,
+            "/tools/query_abox",
+            {"sql": "SELECT s.slow AS slow FROM Sleepy AS s LIMIT 1", "parameters": {}},
         ).json()
         assert body["ok"] is False
         assert body["error"]["code"] == "timeout"
@@ -188,7 +205,11 @@ def test_statement_timeout_maps_to_timeout_code(tmp_path, engine) -> None:
         encoding="utf-8",
     )
     client = _make_client(engine, service=OdaService(load_tbox(str(yaml_file)), engine))
-    response = _post(client, "/tools/query_abox", {"query": {"select": "Boom"}})
+    response = _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT b.oops AS oops FROM Boom AS b LIMIT 1", "parameters": {}},
+    )
     body = response.json()
     assert body["ok"] is False
     assert body["error"]["code"] == "db_error"

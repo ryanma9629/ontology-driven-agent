@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from ...application.service import OdaService
 from ...context.recall.index import OntologyKind
 from ...errors import OdaError, repair_hint
-from ...abox.query.dsl import Query
 from ...runtime.tenants import TenantRegistry
 from .envelope import err, guard, ok
 
@@ -44,8 +43,8 @@ class ExpandRequest(ToolRequest):
 
 
 class QueryRequest(ToolRequest):
-    query: Query
-    cursor: Optional[str] = None
+    sql: str = Field(min_length=1)
+    parameters: dict[str, Any] = Field(default_factory=dict)
     digest: bool = True
     include_refs: bool = False
 
@@ -88,11 +87,6 @@ class InspectAboxRequest(ToolRequest):
     concept: str
     property: Optional[str] = None
     limit: Optional[int] = None
-
-
-class PlanQueryRequest(ToolRequest):
-    intent: str
-    hints: dict = Field(default_factory=dict)
 
 
 def _api_key(request: Request) -> str:
@@ -230,8 +224,8 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             request,
             "query_abox",
             lambda service: service.query(
-                req.query.model_dump(by_alias=True, exclude_none=True),
-                cursor=req.cursor,
+                req.sql,
+                req.parameters,
                 digest=req.digest,
                 include_refs=req.include_refs,
             ),
@@ -274,11 +268,6 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             return service.profile_property_values(req.concept, req.property, req.limit)
 
         return invoke_tool(request, "inspect_abox", run)
-
-    @app.post("/tools/plan_abox_query")
-    @guard
-    def plan_abox_query(request: Request, req: PlanQueryRequest) -> dict:
-        return invoke_tool(request, "plan_abox_query", lambda service: service.plan_abox_query(req.intent, req.hints))
 
     @app.post("/tools/find_properties")
     @guard
