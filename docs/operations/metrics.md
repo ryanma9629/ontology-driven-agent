@@ -61,3 +61,12 @@ sum(rate(oda_tool_latency_seconds_sum[10m]))
 
 These summaries cannot calculate p95/p99. Percentile latency objectives require
 a future histogram implementation and are not implied by this metrics contract.
+
+## Demo trace evaluation telemetry
+
+The Chinook demo evaluator emits a JSON report for offline quality telemetry.
+It records aggregate question/tool-call counts, repaired and unrepaired tool
+failures, `wound_down` question IDs, per-question failure modes, and terminal
+quality risks for selected objective questions. This is evaluation metadata,
+not a Prometheus metric: it must not be turned into unbounded runtime labels or
+used as an automated factual-answer judge.
