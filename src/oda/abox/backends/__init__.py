@@ -1,7 +1,8 @@
-"""A-Box backend adapters.
+"""A-Box physical-renderer extension points.
 
-The query DSL is backend-neutral. Backend packages compile or execute that DSL
-against storage families with similar query models.
+``oda.abox.modeled_sql`` is Oda's sole read-query compiler and executor.
+Backend packages reserve names for future physical renderers of validated
+Modeled SQL against storage families with compatible query models.
 """
 
 __all__ = ["document", "graph", "relational"]

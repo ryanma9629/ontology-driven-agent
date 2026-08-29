@@ -253,7 +253,10 @@ def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(se
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"query": {"select": "Nope"}}}],
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT n.value AS value FROM Nope AS n LIMIT 1",
+                        "parameters": {},
+                    }}],
                     call_id="call_bad",
                 ),
             )
@@ -261,7 +264,10 @@ def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(se
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"query": {"select": "Album", "limit": 1}}}],
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT a.title AS title FROM Album AS a LIMIT 1",
+                        "parameters": {},
+                    }}],
                     call_id="call_fixed",
                 ),
             )
@@ -284,7 +290,6 @@ def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(se
         "invoke_action",
         "find_entity_paths",
         "inspect_abox",
-        "plan_abox_query",
         "find_properties",
         "list_ontology_entities",
     ]
@@ -347,7 +352,7 @@ def test_write_json_report_contains_records_and_summary(tmp_path: Path) -> None:
     assert report["suite"] == "objective"
     assert report["questions_path"] == "examples/chinook/demo_questions.yaml"
     assert report["records"] == records
-    assert len(report["summary"]["tools"]) == 9
+    assert len(report["summary"]["tools"]) == 8
 
 
 def test_chinook_eval_shell_script_exposes_help() -> None:

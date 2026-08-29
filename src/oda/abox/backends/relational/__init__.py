@@ -1,23 +1,9 @@
-"""Relational A-Box backend.
+"""Relational physical-renderer extension point.
 
-This backend compiles the ODA DSL to SQLAlchemy Core relational queries and
-executes them through SQLAlchemy engines. The current implementation is
-validated against PostgreSQL while keeping PostgreSQL-specific behavior
-isolated here.
+Validated Modeled SQL is currently rendered and executed by
+``oda.abox.modeled_sql``.  This namespace remains for future relational
+physical renderers without exposing an alternate semantic query runtime.
 """
-
-from .compiler import CompiledQuery, OutputColumn, TraversePlan, build_query, resolve_path
-from .executor import ExecutedQuery, QueryExecutor
-
 BACKEND_FAMILY = "relational"
 
-__all__ = [
-    "BACKEND_FAMILY",
-    "CompiledQuery",
-    "ExecutedQuery",
-    "OutputColumn",
-    "QueryExecutor",
-    "TraversePlan",
-    "build_query",
-    "resolve_path",
-]
+__all__ = ["BACKEND_FAMILY"]

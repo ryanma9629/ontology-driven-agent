@@ -1,6 +1,6 @@
 # Document backend
 
-Placeholder for future A-Box adapters that compile the ODA query DSL to
-document-store query models such as MongoDB aggregation pipelines.
+Placeholder for future physical renderers that translate validated Modeled SQL
+to document-store query models such as MongoDB aggregation pipelines.
 
 No document backend is implemented yet.

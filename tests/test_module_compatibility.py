@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 
+import pytest
+
 
 def _missing(module: str) -> bool:
     return importlib.util.find_spec(module) is None
@@ -88,6 +90,21 @@ def test_canonical_support_modules_are_importable() -> None:
     assert check_mapping.__module__ == "oda.tbox.drift"
 
 
+@pytest.mark.parametrize(
+    "module",
+    [
+        "oda.abox." + "query.dsl",
+        "oda.abox.backends.relational.compiler",
+        "oda.abox.backends.relational.executor",
+        "oda.context.plan",
+        "oda.context.planning",
+        "oda.application.workflows",
+    ],
+)
+def test_dsl_runtime_modules_are_removed(module: str) -> None:
+    assert _missing(module), f"{module} should not remain as a query runtime"
+
+
 def test_legacy_facade_modules_are_removed() -> None:
     for module in (
         "oda.actions",
@@ -120,7 +137,7 @@ def test_legacy_facade_modules_are_removed() -> None:
         "oda.agent.self_check",
         "oda.agent.objectives",
         "oda.agent.demo_trace",
-        "oda.abox.query.rewrite",
-        "oda.abox.query.executor",
+        "oda.abox." + "query.rewrite",
+        "oda.abox." + "query.executor",
     ):
         assert _missing(module), f"{module} should not remain as a legacy facade"
