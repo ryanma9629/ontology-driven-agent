@@ -111,7 +111,7 @@ def test_accepts_cte_scope_and_standard_expression(catalog, query_config) -> Non
 
 def test_accepts_allowlisted_aggregate_scalar_and_window_nodes(catalog, query_config) -> None:
     query = parse_and_validate_modeled_sql(
-        "SELECT ABS(i.total) AS absolute_total, AVG(i.total) AS average_total, UPPER('row') AS upper_label, "
+        "SELECT ABS(i.total) AS absolute_total, AVG(i.total) OVER () AS average_total, UPPER('row') AS upper_label, "
         "ROW_NUMBER() OVER (ORDER BY i.invoice_date) AS row_number "
         "FROM Invoice AS i LIMIT 10",
         {},
@@ -120,6 +120,109 @@ def test_accepts_allowlisted_aggregate_scalar_and_window_nodes(catalog, query_co
     )
 
     assert query.output_labels == ("absolute_total", "average_total", "upper_label", "row_number")
+
+
+@pytest.mark.parametrize(
+    ("sql", "message"),
+    [
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "WHERE i.invoice_date > 10",
+            "incompatible semantic types",
+        ),
+        (
+            "SELECT SUM(i.invoice_date) AS bad FROM Invoice AS i",
+            "requires numeric input",
+        ),
+        (
+            "SELECT UPPER(i.total) AS bad FROM Invoice AS i",
+            "requires string input",
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "WHERE i.total LIKE '1%'",
+            "LIKE requires string input",
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "WHERE i.invoice_date BETWEEN 1 AND 2",
+            "incompatible semantic types",
+        ),
+    ],
+)
+def test_rejects_incompatible_expression_operands(sql, message, catalog, query_config) -> None:
+    """Removing semantic expression typing must let catalog-invalid SQL through."""
+    with pytest.raises(OdaError, match=message):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_requires_grouping_for_nonaggregate_projection(catalog, query_config) -> None:
+    """An aggregate cannot make an ungrouped semantic dimension portable."""
+    with pytest.raises(OdaError, match="GROUP BY"):
+        parse_and_validate_modeled_sql(
+            "SELECT c.country AS country, SUM(c.customer_id) AS customer_total "
+            "FROM Customer AS c",
+            {},
+            catalog,
+            query_config,
+        )
+
+
+def test_accepts_compatible_expression_types_and_grouped_projection(catalog, query_config) -> None:
+    """Numeric widening, explicit portable casts, and grouped dimensions remain usable."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT c.country AS country, SUM(c.customer_id) AS customer_total "
+        "FROM Customer AS c WHERE c.customer_id > 10 GROUP BY c.country",
+        {},
+        catalog,
+        query_config,
+    )
+    cast_query = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "WHERE i.invoice_date > CAST('2026-01-01' AS DATE)",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("country", "customer_total")
+    assert cast_query.output_labels == ("invoice_id",)
+
+
+def test_accepts_documented_substring_signature(catalog, query_config) -> None:
+    """A profile allowlist omission must not make a documented text function unusable."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT SUBSTRING(c.country FROM 1 FOR 2) AS country_prefix FROM Customer AS c",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("country_prefix",)
+
+
+def test_preserves_expression_types_for_cte_and_rejects_incompatible_union_outputs(catalog, query_config) -> None:
+    """Derived scopes must retain semantic types instead of widening them to unknown."""
+    query = parse_and_validate_modeled_sql(
+        "WITH totals AS ("
+        "SELECT i.invoice_id AS invoice_id, SUM(i.total) AS total "
+        "FROM Invoice AS i GROUP BY i.invoice_id"
+        ") SELECT t.invoice_id AS invoice_id FROM totals AS t WHERE t.total > 1",
+        {},
+        catalog,
+        query_config,
+    )
+
+    with pytest.raises(OdaError, match="UNION.*compatible semantic types"):
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS value FROM Invoice AS i "
+            "UNION SELECT c.country AS value FROM Customer AS c",
+            {},
+            catalog,
+            query_config,
+        )
+
+    assert query.output_labels == ("invoice_id",)
 
 
 @pytest.mark.parametrize(

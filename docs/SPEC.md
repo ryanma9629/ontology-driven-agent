@@ -279,6 +279,13 @@ internal Properties, and noncanonical join predicates. `__oda_*` keys may
 appear only in the exact `JOIN ... ON` fragment supplied for a canonical Link;
 they cannot be projected, filtered, grouped, or ordered.
 
+Expression validation is fail-closed. Numeric `int`/`float`/`decimal` values
+may widen together and `string`/`enum` form the text family; any other
+cross-type comparison or branch requires an explicit portable `CAST`.
+Aggregates and scalar functions validate their input families, CTE and UNION
+outputs retain compatible semantic types, and every non-aggregate expression
+in an aggregate query must satisfy the portable `GROUP BY` rule.
+
 The outer `FROM` Model establishes root grain. Aggregating a root measure after
 a to-many Link join is rejected unless the query protects its grain with a
 pre-aggregation CTE or a semantically valid `DISTINCT`; child measures and

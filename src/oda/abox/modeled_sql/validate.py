@@ -144,6 +144,25 @@ _TYPE_ADAPTERS: dict[str, TypeAdapter[Any]] = {
 
 _NAMED_PARAMETER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RESERVED_ROW_REFERENCE_PREFIX = "__oda_ref_"
+_NUMERIC_TYPES = frozenset({"int", "float", "decimal"})
+_STRING_TYPES = frozenset({"string", "enum"})
+_ORDERABLE_TYPES = frozenset({"int", "float", "decimal", "string", "enum", "date", "datetime", "time", "uuid"})
+_CAST_TYPES = {
+    "BOOLEAN": "bool",
+    "SMALLINT": "int",
+    "INTEGER": "int",
+    "BIGINT": "int",
+    "DECIMAL": "decimal",
+    "NUMERIC": "decimal",
+    "REAL": "float",
+    "DOUBLE": "float",
+    "FLOAT": "float",
+    "CHAR": "string",
+    "VARCHAR": "string",
+    "DATE": "date",
+    "TIME": "time",
+    "TIMESTAMP": "datetime",
+}
 
 
 def _error(message: str, hint: str) -> OdaError:
@@ -484,66 +503,646 @@ def _is_exists_query(statement: exp.Expression) -> bool:
     return isinstance(parent, exp.Exists)
 
 
-def _expression_type(expression: exp.Expression, scope: _Scope, output_labels: set[str]) -> str:
-    if isinstance(expression, exp.Alias):
-        return _expression_type(expression.this, scope, output_labels)
+def _canonical_type(semantic_type: str) -> str:
+    """Normalize the T-Box's scalar spelling before applying SQL signatures."""
+    return {"integer": "int", "str": "string", "boolean": "bool"}.get(semantic_type.lower(), semantic_type.lower())
+
+
+def _is_numeric(semantic_type: str) -> bool:
+    return _canonical_type(semantic_type) in _NUMERIC_TYPES
+
+
+def _is_string(semantic_type: str) -> bool:
+    return _canonical_type(semantic_type) in _STRING_TYPES
+
+
+def _is_null(semantic_type: str) -> bool:
+    return _canonical_type(semantic_type) == "null"
+
+
+def _type_name(semantic_type: str) -> str:
+    return _canonical_type(semantic_type) if semantic_type else "unknown"
+
+
+def _incompatible_types(left: str, right: str, context: str) -> OdaError:
+    return _error(
+        f"uses incompatible semantic types {_type_name(left)} and {_type_name(right)} in {context}.",
+        "Use operands with the same semantic type, numeric values, or an explicit portable CAST.",
+    )
+
+
+def _common_type(types: tuple[str, ...], context: str) -> str:
+    """Return one portable common type without silently coercing semantic data."""
+    concrete = tuple(_canonical_type(item) for item in types if not _is_null(item))
+    if not concrete:
+        return "null"
+    if any(item == "unknown" for item in concrete):
+        raise _error(
+            f"cannot infer a semantic type in {context}.",
+            "Use a qualified semantic Property or an explicit portable CAST.",
+        )
+    if all(item in _NUMERIC_TYPES for item in concrete):
+        if "decimal" in concrete:
+            return "decimal"
+        if "float" in concrete:
+            return "float"
+        return "int"
+    if all(item in _STRING_TYPES for item in concrete):
+        return "enum" if all(item == "enum" for item in concrete) else "string"
+    if len(set(concrete)) == 1:
+        return concrete[0]
+    raise _incompatible_types(concrete[0], concrete[1], context)
+
+
+def _require_numeric(semantic_type: str, function_name: str) -> None:
+    if not _is_numeric(semantic_type):
+        raise _error(
+            f"{function_name} requires numeric input, not {_type_name(semantic_type)}.",
+            "Use an int, float, or decimal Property, or make a portable explicit CAST.",
+        )
+
+
+def _require_string(semantic_type: str, function_name: str) -> None:
+    if not _is_string(semantic_type):
+        raise _error(
+            f"{function_name} requires string input, not {_type_name(semantic_type)}.",
+            "Use a string or enum Property, or make a portable explicit CAST.",
+        )
+
+
+def _require_boolean(semantic_type: str, context: str) -> None:
+    if _canonical_type(semantic_type) != "bool":
+        raise _error(
+            f"{context} requires boolean input, not {_type_name(semantic_type)}.",
+            "Use a comparison or boolean expression in this position.",
+        )
+
+
+def _require_orderable(semantic_type: str, function_name: str) -> None:
+    if _canonical_type(semantic_type) not in _ORDERABLE_TYPES:
+        raise _error(
+            f"{function_name} requires an orderable scalar input, not {_type_name(semantic_type)}.",
+            "Use a numeric, string, date/time, or uuid Property instead of JSON or boolean data.",
+        )
+
+
+def _cast_output_type(expression: exp.Cast) -> str:
+    data_type = expression.args.get("to")
+    if not isinstance(data_type, exp.DataType):
+        raise _error("requires a portable CAST type.", "Use a documented portable CAST type such as DATE or DECIMAL.")
+    cast_name = data_type.sql(dialect="").split("(", 1)[0].upper()
+    try:
+        return _CAST_TYPES[cast_name]
+    except KeyError as exc:  # Profile validation normally rejects this first.
+        raise _error(
+            f"does not allow CAST type {cast_name!r}.",
+            "Use a documented portable CAST type such as DATE or DECIMAL.",
+        ) from exc
+
+
+def _enum_values_for_expression(expression: exp.Expression, scope: _Scope, output_labels: set[str]) -> tuple[str, ...] | None:
     if isinstance(expression, exp.Column):
-        return _resolve_column(expression, scope, output_labels)
-    if isinstance(expression, exp.Paren):
-        return _expression_type(expression.this, scope, output_labels)
-    if isinstance(expression, exp.Cast):
-        data_type = expression.args.get("to")
-        if isinstance(data_type, exp.DataType):
-            cast_name = data_type.sql(dialect="").split("(", 1)[0].upper()
-            return {
-                "BOOLEAN": "bool",
-                "SMALLINT": "int",
-                "INTEGER": "int",
-                "BIGINT": "int",
-                "DECIMAL": "decimal",
-                "NUMERIC": "decimal",
-                "REAL": "float",
-                "DOUBLE": "float",
-                "FLOAT": "float",
-                "CHAR": "string",
-                "VARCHAR": "string",
-                "DATE": "date",
-                "TIME": "string",
-                "TIMESTAMP": "datetime",
-            }.get(cast_name, "unknown")
+        return _column_enum_values(expression, scope, output_labels)
+    if isinstance(expression, (exp.Alias, exp.Paren, exp.Bracket)):
+        return _enum_values_for_expression(expression.this, scope, output_labels)
+    return None
+
+
+def _constrain_placeholder(
+    placeholder: exp.Placeholder,
+    expected_type: str | None,
+    expected_expression: exp.Expression | None,
+    scope: _Scope,
+    output_labels: set[str],
+    state: _ValidationState,
+) -> str:
+    if expected_type is None or _is_null(expected_type) or _canonical_type(expected_type) == "unknown":
+        raise _error(
+            f"cannot infer a semantic type for parameter :{_parameter_name(placeholder)}.",
+            "Compare each named parameter with a typed qualified Property or explicitly CAST it.",
+        )
+    _merge_parameter_type(
+        state,
+        _parameter_name(placeholder),
+        _canonical_type(expected_type),
+        _enum_values_for_expression(expected_expression, scope, output_labels) if expected_expression is not None else None,
+    )
+    return _canonical_type(expected_type)
+
+
+def _binary_expression_types(
+    left: exp.Expression,
+    right: exp.Expression,
+    scope: _Scope,
+    output_labels: set[str],
+    state: _ValidationState,
+    allowed_internal_columns: frozenset[int],
+) -> tuple[str, str]:
+    """Infer either operand first so a named parameter never becomes untyped."""
+    if isinstance(left, exp.Placeholder) and not isinstance(right, exp.Placeholder):
+        right_type = _expression_type(right, scope, output_labels, state, allowed_internal_columns)
+        left_type = _expression_type(left, scope, output_labels, state, allowed_internal_columns, right_type, right)
+        return left_type, right_type
+    left_type = _expression_type(left, scope, output_labels, state, allowed_internal_columns)
+    right_type = _expression_type(right, scope, output_labels, state, allowed_internal_columns, left_type, left)
+    return left_type, right_type
+
+
+def _ensure_compatible(left: str, right: str, context: str) -> str:
+    return _common_type((left, right), context)
+
+
+def _function_arguments(expression: exp.Expression) -> tuple[exp.Expression, ...]:
+    """Return SQLGlot's positional arguments across built-in function nodes."""
+    arguments: list[exp.Expression] = []
+    this = expression.args.get("this")
+    if isinstance(this, exp.Expression):
+        arguments.append(this)
+    arguments.extend(item for item in expression.args.get("expressions") or [] if isinstance(item, exp.Expression))
+    return tuple(arguments)
+
+
+def _aggregate_arguments(expression: exp.AggFunc) -> tuple[exp.Expression, ...]:
+    arguments = _function_arguments(expression)
+    if len(arguments) == 1 and isinstance(arguments[0], exp.Distinct):
+        return tuple(item for item in arguments[0].expressions if isinstance(item, exp.Expression))
+    return arguments
+
+
+def _relation_output_type(expression: exp.Expression, state: _ValidationState, context: str) -> str:
+    query = expression.this if isinstance(expression, exp.Subquery) else expression
+    relation = state.processed_relations.get(id(query))
+    if relation is None or len(relation.columns) != 1:
+        raise _error(
+            f"requires {context} to project exactly one typed column.",
+            "Project one explicit typed AS alias from the nested SELECT or UNION.",
+        )
+    return next(iter(relation.columns.values()))
+
+
+def _expression_type(
+    expression: exp.Expression,
+    scope: _Scope,
+    output_labels: set[str],
+    state: _ValidationState,
+    allowed_internal_columns: frozenset[int] = frozenset(),
+    expected_type: str | None = None,
+    expected_expression: exp.Expression | None = None,
+) -> str:
+    """Validate one expression recursively and return its catalog-derived type.
+
+    The profile owns all coercion policy.  Only numeric widening and the
+    string/enum family are implicit; every other conversion needs CAST.
+    """
+    if isinstance(expression, exp.Alias):
+        return _expression_type(
+            expression.this,
+            scope,
+            output_labels,
+            state,
+            allowed_internal_columns,
+            expected_type,
+            expected_expression,
+        )
+    if isinstance(expression, (exp.Paren, exp.Bracket)):
+        return _expression_type(
+            expression.this,
+            scope,
+            output_labels,
+            state,
+            allowed_internal_columns,
+            expected_type,
+            expected_expression,
+        )
+    if isinstance(expression, exp.Column):
+        return _canonical_type(_resolve_column(expression, scope, output_labels, allowed_internal_columns))
+    if isinstance(expression, exp.Placeholder):
+        return _constrain_placeholder(
+            expression,
+            expected_type,
+            expected_expression,
+            scope,
+            output_labels,
+            state,
+        )
+    if isinstance(expression, exp.Null):
+        return "null"
     if isinstance(expression, exp.Literal):
         if expression.is_string:
             return "string"
         return "int" if expression.is_int else "decimal"
     if isinstance(expression, exp.Boolean):
         return "bool"
-    return "unknown"
+    if isinstance(expression, exp.Cast):
+        target_type = _cast_output_type(expression)
+        if isinstance(expression.this, exp.Placeholder):
+            _expression_type(
+                expression.this,
+                scope,
+                output_labels,
+                state,
+                allowed_internal_columns,
+                target_type,
+                expression,
+            )
+        else:
+            source_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+            if _canonical_type(source_type) == "json":
+                raise _error(
+                    "does not allow CAST from json semantic data.",
+                    "Project a typed scalar Property instead of casting JSON data in Modeled SQL.",
+                )
+        return target_type
+    if isinstance(expression, (exp.And, exp.Or)):
+        left_type, right_type = _binary_expression_types(
+            expression.this, expression.expression, scope, output_labels, state, allowed_internal_columns
+        )
+        _require_boolean(left_type, expression.sql_name().upper())
+        _require_boolean(right_type, expression.sql_name().upper())
+        return "bool"
+    if isinstance(expression, exp.Not):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        _require_boolean(value_type, "NOT")
+        return "bool"
+    if isinstance(expression, (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)):
+        left_type, right_type = _binary_expression_types(
+            expression.this, expression.expression, scope, output_labels, state, allowed_internal_columns
+        )
+        common = _ensure_compatible(left_type, right_type, "comparison")
+        if isinstance(expression, (exp.GT, exp.GTE, exp.LT, exp.LTE)):
+            _require_orderable(common, "comparison")
+        return "bool"
+    if isinstance(expression, exp.Like):
+        left_type, right_type = _binary_expression_types(
+            expression.this, expression.expression, scope, output_labels, state, allowed_internal_columns
+        )
+        if not _is_string(left_type) or not _is_string(right_type):
+            raise _error(
+                f"LIKE requires string input, not {_type_name(left_type)} and {_type_name(right_type)}.",
+                "Use a string or enum Property and a string pattern, or explicitly CAST both operands.",
+            )
+        return "bool"
+    if isinstance(expression, exp.Between):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        low_type = _expression_type(
+            expression.args["low"], scope, output_labels, state, allowed_internal_columns, value_type, expression.this
+        )
+        high_type = _expression_type(
+            expression.args["high"], scope, output_labels, state, allowed_internal_columns, value_type, expression.this
+        )
+        common = _ensure_compatible(value_type, low_type, "BETWEEN")
+        common = _ensure_compatible(common, high_type, "BETWEEN")
+        _require_orderable(common, "BETWEEN")
+        return "bool"
+    if isinstance(expression, exp.In):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        query = expression.args.get("query")
+        if isinstance(query, exp.Expression):
+            _ensure_compatible(value_type, _relation_output_type(query, state, "IN subquery"), "IN")
+        else:
+            values = tuple(item for item in expression.expressions if isinstance(item, exp.Expression))
+            if not values:
+                raise _error("requires IN to contain at least one value.", "Use one or more typed values or a single-column subquery.")
+            for item in values:
+                item_type = _expression_type(
+                    item, scope, output_labels, state, allowed_internal_columns, value_type, expression.this
+                )
+                _ensure_compatible(value_type, item_type, "IN")
+        return "bool"
+    if isinstance(expression, exp.Exists):
+        return "bool"
+    if isinstance(expression, exp.Is):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        right = expression.expression
+        if isinstance(right, exp.Null):
+            return "bool"
+        right_type = _expression_type(right, scope, output_labels, state, allowed_internal_columns, value_type, expression.this)
+        _ensure_compatible(value_type, right_type, "IS")
+        return "bool"
+    if isinstance(expression, (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod)):
+        left_type, right_type = _binary_expression_types(
+            expression.this, expression.expression, scope, output_labels, state, allowed_internal_columns
+        )
+        _require_numeric(left_type, expression.sql_name().upper())
+        _require_numeric(right_type, expression.sql_name().upper())
+        return _common_type((left_type, right_type), expression.sql_name().upper())
+    if isinstance(expression, exp.Neg):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        _require_numeric(value_type, "unary -")
+        return value_type
+    if isinstance(expression, exp.Concat):
+        arguments = _function_arguments(expression)
+        if len(arguments) < 2:
+            raise _error("CONCAT requires at least two arguments.", "Pass two or more string expressions to CONCAT.")
+        for argument in arguments:
+            _require_string(_expression_type(argument, scope, output_labels, state, allowed_internal_columns), "CONCAT")
+        return "string"
+    if isinstance(expression, (exp.Upper, exp.Lower, exp.Trim)):
+        arguments = _function_arguments(expression)
+        if len(arguments) != 1:
+            raise _error(
+                f"{expression.sql_name().upper()} requires exactly one argument.",
+                "Pass one string or enum expression to this function.",
+            )
+        _require_string(_expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns), expression.sql_name().upper())
+        return "string"
+    if isinstance(expression, exp.Length):
+        arguments = _function_arguments(expression)
+        if len(arguments) != 1:
+            raise _error("LENGTH requires exactly one argument.", "Pass one string or enum expression to LENGTH.")
+        _require_string(_expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns), "LENGTH")
+        return "int"
+    if isinstance(expression, exp.Substring):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        _require_string(value_type, "SUBSTRING")
+        start = expression.args.get("start")
+        length = expression.args.get("length")
+        if not isinstance(start, exp.Expression):
+            raise _error("SUBSTRING requires a start position.", "Use SUBSTRING(string FROM integer [FOR integer]).")
+        _require_numeric(_expression_type(start, scope, output_labels, state, allowed_internal_columns), "SUBSTRING start")
+        if isinstance(length, exp.Expression):
+            _require_numeric(_expression_type(length, scope, output_labels, state, allowed_internal_columns), "SUBSTRING length")
+        return "string"
+    if isinstance(expression, (exp.Abs, exp.Ceil, exp.Floor)):
+        arguments = _function_arguments(expression)
+        if len(arguments) != 1:
+            raise _error(
+                f"{expression.sql_name().upper()} requires exactly one argument.",
+                "Pass one numeric expression to this function.",
+            )
+        value_type = _expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns)
+        _require_numeric(value_type, expression.sql_name().upper())
+        return value_type
+    if isinstance(expression, exp.Round):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        _require_numeric(value_type, "ROUND")
+        decimals = expression.args.get("decimals")
+        if isinstance(decimals, exp.Expression):
+            _require_numeric(_expression_type(decimals, scope, output_labels, state, allowed_internal_columns), "ROUND precision")
+        return value_type
+    if isinstance(expression, exp.Coalesce):
+        arguments = _function_arguments(expression)
+        if len(arguments) < 2:
+            raise _error("COALESCE requires at least two arguments.", "Pass two or more compatible typed expressions to COALESCE.")
+        types: list[str] = []
+        deferred: list[exp.Placeholder] = []
+        for argument in arguments:
+            if isinstance(argument, exp.Placeholder) and not types:
+                deferred.append(argument)
+                continue
+            types.append(
+                _expression_type(
+                    argument,
+                    scope,
+                    output_labels,
+                    state,
+                    allowed_internal_columns,
+                    types[0] if types else None,
+                    arguments[0] if types else None,
+                )
+            )
+        common = _common_type(tuple(types), "COALESCE")
+        for placeholder in deferred:
+            types.append(
+                _expression_type(placeholder, scope, output_labels, state, allowed_internal_columns, common, None)
+            )
+        return _common_type(tuple(types), "COALESCE")
+    if isinstance(expression, exp.Nullif):
+        left_type, right_type = _binary_expression_types(
+            expression.this, expression.expression, scope, output_labels, state, allowed_internal_columns
+        )
+        return _ensure_compatible(left_type, right_type, "NULLIF")
+    if isinstance(expression, exp.Case):
+        branch_types: list[str] = []
+        for condition in expression.args.get("ifs") or []:
+            if not isinstance(condition, exp.If):
+                continue
+            _require_boolean(
+                _expression_type(condition.this, scope, output_labels, state, allowed_internal_columns),
+                "CASE WHEN",
+            )
+            branch_types.append(_expression_type(condition.args["true"], scope, output_labels, state, allowed_internal_columns))
+        default = expression.args.get("default")
+        if isinstance(default, exp.Expression):
+            branch_types.append(_expression_type(default, scope, output_labels, state, allowed_internal_columns))
+        if not branch_types:
+            raise _error("requires CASE to return a typed branch.", "Provide at least one WHEN ... THEN typed expression.")
+        return _common_type(tuple(branch_types), "CASE")
+    if isinstance(expression, exp.Window):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        for partition in expression.args.get("partition_by") or []:
+            if isinstance(partition, exp.Expression):
+                _expression_type(partition, scope, output_labels, state, allowed_internal_columns)
+        order = expression.args.get("order")
+        if isinstance(order, exp.Order):
+            for ordered in order.expressions:
+                if isinstance(ordered, exp.Ordered):
+                    _expression_type(ordered.this, scope, output_labels, state, allowed_internal_columns)
+        return value_type
+    if isinstance(expression, exp.Count):
+        arguments = _aggregate_arguments(expression)
+        if not arguments:
+            raise _error("COUNT requires one explicit expression.", "Use COUNT(qualified_property) or COUNT(DISTINCT qualified_property).")
+        for argument in arguments:
+            _expression_type(argument, scope, output_labels, state, allowed_internal_columns)
+        return "int"
+    if isinstance(expression, (exp.Sum, exp.Avg)):
+        arguments = _aggregate_arguments(expression)
+        if len(arguments) != 1:
+            raise _error(
+                f"{expression.sql_name().upper()} requires exactly one argument.",
+                "Pass one numeric semantic expression to this aggregate.",
+            )
+        value_type = _expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns)
+        _require_numeric(value_type, expression.sql_name().upper())
+        return "decimal" if isinstance(expression, exp.Avg) else value_type
+    if isinstance(expression, (exp.Min, exp.Max)):
+        arguments = _aggregate_arguments(expression)
+        if len(arguments) != 1:
+            raise _error(
+                f"{expression.sql_name().upper()} requires exactly one argument.",
+                "Pass one orderable scalar semantic expression to this aggregate.",
+            )
+        value_type = _expression_type(arguments[0], scope, output_labels, state, allowed_internal_columns)
+        _require_orderable(value_type, expression.sql_name().upper())
+        return value_type
+    if isinstance(expression, (exp.FirstValue, exp.LastValue, exp.Lag, exp.Lead)):
+        value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
+        offset = expression.args.get("offset")
+        if isinstance(offset, exp.Expression):
+            _require_numeric(_expression_type(offset, scope, output_labels, state, allowed_internal_columns), "window offset")
+        default = expression.args.get("default")
+        if isinstance(default, exp.Expression):
+            _ensure_compatible(
+                value_type,
+                _expression_type(default, scope, output_labels, state, allowed_internal_columns, value_type, expression.this),
+                expression.sql_name().upper(),
+            )
+        return value_type
+    if isinstance(expression, (exp.RowNumber, exp.Rank, exp.DenseRank)):
+        return "int"
+    if isinstance(expression, exp.Subquery):
+        return _relation_output_type(expression, state, "scalar subquery")
+    raise _error(
+        f"cannot infer a semantic type for expression {expression.sql(dialect='')!r}.",
+        "Use documented typed Modeled SQL expressions and explicit portable CAST where needed.",
+    )
 
 
-def _parameter_types_in_comparisons(
-    statement: exp.Expression,
+def _is_output_alias_reference(expression: exp.Expression, output_labels: set[str]) -> bool:
+    return (
+        isinstance(expression, exp.Column)
+        and not _column_table_key(expression)
+        and _column_name_key(expression) in output_labels
+    )
+
+
+def _is_windowed_aggregate(aggregate: exp.AggFunc) -> bool:
+    parent = aggregate.parent
+    while parent is not None and not isinstance(parent, (exp.Select, exp.Union)):
+        if isinstance(parent, exp.Window):
+            return True
+        parent = parent.parent
+    return False
+
+
+def _has_nonwindowed_aggregate(expression: exp.Expression, excluded: set[int]) -> bool:
+    return any(
+        not _is_windowed_aggregate(aggregate)
+        for aggregate in _nodes_in_scope(expression, exp.AggFunc, excluded)
+    )
+
+
+def _nonaggregate_columns(expression: exp.Expression) -> tuple[exp.Column, ...]:
+    """Collect columns whose value remains visible after aggregate reduction."""
+    columns: list[exp.Column] = []
+
+    def visit(node: exp.Expression) -> None:
+        if node is not expression and isinstance(node, (exp.Select, exp.Union)):
+            return
+        if isinstance(node, exp.AggFunc) and not _is_windowed_aggregate(node):
+            return
+        if isinstance(node, exp.Column):
+            columns.append(node)
+            return
+        for child in node.iter_expressions():
+            visit(child)
+
+    visit(expression)
+    return tuple(columns)
+
+
+def _column_identity(column: exp.Column) -> tuple[str, str] | None:
+    alias = _column_table_key(column)
+    if not alias:
+        return None
+    return alias, _column_name_key(column)
+
+
+def _expression_key(expression: exp.Expression) -> str:
+    """Normalize unquoted identifiers so GROUP BY follows SQL identifier rules."""
+    normalized = expression.copy()
+    for identifier in normalized.find_all(exp.Identifier):
+        if not identifier.args.get("quoted"):
+            identifier.set("this", identifier.this.lower())
+    return normalized.sql(dialect="")
+
+
+def _validate_grouped_expression(
+    expression: exp.Expression,
+    group_expression_keys: frozenset[str],
+    direct_group_columns: frozenset[tuple[str, str]],
+    context: str,
+) -> None:
+    columns = _nonaggregate_columns(expression)
+    if not columns:
+        return
+    if _expression_key(expression) in group_expression_keys:
+        return
+    identities = {_column_identity(column) for column in columns}
+    if None not in identities and identities <= direct_group_columns:
+        return
+    raise _error(
+        f"requires {context} to use a GROUP BY expression or only direct GROUP BY columns.",
+        "Add each non-aggregate projection expression to GROUP BY, or group by its direct qualified Properties.",
+    )
+
+
+def _validate_grouping(statement: exp.Select, output_labels: set[str], excluded: set[int]) -> None:
+    """Enforce portable aggregate/project/order grouping rather than deferring to PostgreSQL."""
+    group = statement.args.get("group")
+    group_expressions = tuple(group.expressions) if isinstance(group, exp.Group) else ()
+    for expression in group_expressions:
+        if _has_nonwindowed_aggregate(expression, set()):
+            raise _error("does not allow aggregate expressions in GROUP BY.", "Group by a qualified dimension expression, never an aggregate.")
+
+    aggregate_present = _has_nonwindowed_aggregate(statement, excluded)
+    if not aggregate_present and not group_expressions:
+        return
+    group_expression_keys = frozenset(_expression_key(expression) for expression in group_expressions)
+    direct_group_columns = frozenset(
+        identity
+        for expression in group_expressions
+        if isinstance(expression, exp.Column)
+        if (identity := _column_identity(expression)) is not None
+    )
+
+    expressions: list[tuple[exp.Expression, str]] = [
+        (projection.this, "projection")
+        for projection in statement.expressions
+        if isinstance(projection, exp.Alias)
+    ]
+    having = statement.args.get("having")
+    if isinstance(having, exp.Having) and isinstance(having.this, exp.Expression):
+        expressions.append((having.this, "HAVING"))
+    order = statement.args.get("order")
+    if isinstance(order, exp.Order):
+        for ordered in order.expressions:
+            if isinstance(ordered, exp.Ordered) and not _is_output_alias_reference(ordered.this, output_labels):
+                expressions.append((ordered.this, "ORDER BY"))
+
+    for expression, context in expressions:
+        if not group_expressions and _nonaggregate_columns(expression):
+            raise _error(
+                f"requires GROUP BY for non-aggregate {context} expressions when an aggregate is present.",
+                "Add the qualified non-aggregate expression to GROUP BY, or remove it from the aggregate query.",
+            )
+        if group_expressions:
+            _validate_grouped_expression(expression, group_expression_keys, direct_group_columns, context)
+
+
+def _validate_select_expression_semantics(
+    statement: exp.Select,
     scope: _Scope,
     output_labels: set[str],
-    excluded: set[int],
     state: _ValidationState,
-) -> None:
-    comparison_types = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
-    for comparison in _nodes_in_scope(statement, comparison_types, excluded):
-        left, right = comparison.this, comparison.expression
-        if isinstance(left, exp.Column) and isinstance(right, exp.Placeholder):
-            _merge_parameter_type(
-                state,
-                _parameter_name(right),
-                _resolve_column(left, scope, output_labels),
-                _column_enum_values(left, scope, output_labels),
-            )
-        elif isinstance(right, exp.Column) and isinstance(left, exp.Placeholder):
-            _merge_parameter_type(
-                state,
-                _parameter_name(left),
-                _resolve_column(right, scope, output_labels),
-                _column_enum_values(right, scope, output_labels),
-            )
+    allowed_internal_columns: frozenset[int],
+) -> tuple[str, ...]:
+    """Type-check every expression owned by one SELECT after nested scopes exist."""
+    projection_types = tuple(
+        _expression_type(projection.this, scope, output_labels, state, allowed_internal_columns)
+        for projection in statement.expressions
+        if isinstance(projection, exp.Alias)
+    )
+    for join in statement.args.get("joins") or []:
+        if isinstance(join, exp.Join) and isinstance(join.args.get("on"), exp.Expression):
+            _expression_type(join.args["on"], scope, output_labels, state, allowed_internal_columns)
+    where = statement.args.get("where")
+    if isinstance(where, exp.Where) and isinstance(where.this, exp.Expression):
+        _require_boolean(_expression_type(where.this, scope, output_labels, state, allowed_internal_columns), "WHERE")
+    group = statement.args.get("group")
+    if isinstance(group, exp.Group):
+        for expression in group.expressions:
+            _expression_type(expression, scope, output_labels, state, allowed_internal_columns)
+    having = statement.args.get("having")
+    if isinstance(having, exp.Having) and isinstance(having.this, exp.Expression):
+        _require_boolean(_expression_type(having.this, scope, output_labels, state, allowed_internal_columns), "HAVING")
+    order = statement.args.get("order")
+    if isinstance(order, exp.Order):
+        for ordered in order.expressions:
+            if isinstance(ordered, exp.Ordered) and not _is_output_alias_reference(ordered.this, output_labels):
+                _expression_type(ordered.this, scope, output_labels, state, allowed_internal_columns)
+    return projection_types
 
 
 def _and_terms(expression: exp.Expression) -> tuple[exp.Expression, ...]:
@@ -1165,13 +1764,6 @@ def _validate_select(
 
     for column in _nodes_in_scope(statement, exp.Column, excluded):
         _resolve_column(column, scope, output_labels, frozenset(allowed_internal_columns))
-    _parameter_types_in_comparisons(statement, scope, output_labels, excluded, state)
-    _validate_aggregate_grain(statement, scope, root, tuple(state.joins[join_start:]))
-
-    columns = {
-        label: _expression_type(projection.this, scope, output_labels)
-        for label, projection in zip(labels, statement.expressions, strict=True)
-    }
     for nested in _nested_expression_queries(statement, excluded):
         _validate_query(
             nested,
@@ -1182,6 +1774,20 @@ def _validate_select(
             query_config,
             require_canonical_correlation=_is_exists_query(nested),
         )
+    projection_types = _validate_select_expression_semantics(
+        statement,
+        scope,
+        output_labels,
+        state,
+        frozenset(allowed_internal_columns),
+    )
+    _validate_grouping(statement, output_labels, excluded)
+    _validate_aggregate_grain(statement, scope, root, tuple(state.joins[join_start:]))
+
+    columns = {
+        label: semantic_type
+        for label, semantic_type in zip(labels, projection_types, strict=True)
+    }
     enum_values = {
         label: values
         for label, projection in zip(labels, statement.expressions, strict=True)
@@ -1194,10 +1800,19 @@ def _validate_select(
 def _combine_union_columns(left: _Relation, right: _Relation) -> _Relation:
     if tuple(left.columns) != tuple(right.columns):
         raise _error("requires UNION branches to have matching explicit output aliases.", "Give both UNION branches the same ordered AS aliases.")
-    columns = {
-        label: left.columns[label] if left.columns[label] == right.columns[label] else "unknown"
-        for label in left.columns
-    }
+    columns: dict[str, str] = {}
+    for label in left.columns:
+        try:
+            columns[label] = _common_type(
+                (left.columns[label], right.columns[label]),
+                f"UNION output {label!r}",
+            )
+        except OdaError as exc:
+            raise _error(
+                f"UNION output {label!r} has incompatible semantic types "
+                f"{_type_name(left.columns[label])} and {_type_name(right.columns[label])}.",
+                "Make both UNION branches project compatible semantic types, or explicitly CAST one branch.",
+            ) from exc
     return _Relation(
         columns,
         enum_values={
@@ -1222,9 +1837,15 @@ def _validate_union_owner(
     excluded = _excluded_scope_children(statement)
     for column in _nodes_in_scope(statement, exp.Column, excluded):
         _resolve_column(column, scope, set(relation.output_label_keys))
-    _parameter_types_in_comparisons(statement, scope, set(relation.output_label_keys), excluded, state)
     for nested in _nested_expression_queries(statement, excluded):
         _validate_query(nested, dict(ctes), scope.visible_aliases(), catalog, state, query_config)
+    order = statement.args.get("order")
+    if isinstance(order, exp.Order):
+        for ordered in order.expressions:
+            if isinstance(ordered, exp.Ordered) and not _is_output_alias_reference(
+                ordered.this, set(relation.output_label_keys)
+            ):
+                _expression_type(ordered.this, scope, set(relation.output_label_keys), state)
 
 
 def _validate_query(
