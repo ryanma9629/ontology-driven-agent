@@ -39,6 +39,7 @@ class ValidatedModeledQuery:
     """A query proven to stay inside one catalog-pinned read profile."""
 
     ast: exp.Expression
+    snapshot_hash: str
     output_labels: tuple[str, ...]
     parameter_types: dict[str, str]
     outer_limit: int | None
@@ -909,6 +910,7 @@ def _canonical_exists_correlation(
     statement: exp.Select,
     scope: _Scope,
     catalog: SemanticCatalog,
+    state: _ValidationState,
 ) -> frozenset[int]:
     """Allow hidden keys in EXISTS only for one outer/local Link correlation."""
     where = statement.args.get("where")
@@ -924,23 +926,40 @@ def _canonical_exists_correlation(
             raise _error(f"references unknown alias {alias!r}.", "Declare the Model or CTE in this query scope first.")
     visible = tuple(scope.visible_aliases().values())
     local_ids = {id(relation) for relation in scope.local_aliases.values()}
-    matches: list[tuple[JoinTemplate, Navigation, frozenset[int]]] = []
+    matches: list[
+        tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation, frozenset[int]]
+    ] = []
     outer = tuple(relation for relation in visible if id(relation) not in local_ids)
     local = tuple(relation for relation in visible if id(relation) in local_ids)
     for source in outer:
         for target in local:
             match = _canonical_match(terms, source, target, catalog, allow_non_key_terms=True)
             if match is not None:
-                matches.append(match)
+                template, navigation, allowed = match
+                matches.append((source, target, template, navigation, allowed))
     outer_aliases = frozenset(relation.alias for relation in outer)
     local_aliases = frozenset(relation.alias for relation in local)
     matches = [
         match
         for match in matches
-        if not _has_noncanonical_cross_scope_term(terms, outer_aliases, local_aliases, match[2])
+        if not _has_noncanonical_cross_scope_term(terms, outer_aliases, local_aliases, match[4])
     ]
     if len(matches) == 1:
-        return matches[0][2]
+        source, target, template, navigation, allowed = matches[0]
+        state.joins.append(
+            ValidatedJoin(
+                scope_id=scope.scope_id,
+                source_alias=source.alias,
+                target_alias=target.alias,
+                source_relation_id=source.relation_id,
+                target_relation_id=target.relation_id,
+                predicate_relation_ids=(source.relation_id, target.relation_id),
+                join_kind="EXISTS",
+                template=template,
+                navigation=navigation,
+            )
+        )
+        return allowed
     if len(matches) > 1:
         raise _error(
             "has an ambiguous canonical Link correlation.",
@@ -989,6 +1008,8 @@ def _validate_aggregate_grain(
     while True:
         additions: set[str] = set()
         for join in local_joins:
+            if join.join_kind not in {"INNER", "LEFT"}:
+                continue
             if join.source_relation_id in reachable:
                 additions.add(join.target_relation_id)
                 fanout = fanout or _navigation_is_to_many(join.navigation)
@@ -1105,7 +1126,7 @@ def _validate_select(
         )
     excluded = _excluded_scope_children(statement)
     if require_canonical_correlation:
-        allowed_internal_columns.update(_canonical_exists_correlation(statement, scope, catalog))
+        allowed_internal_columns.update(_canonical_exists_correlation(statement, scope, catalog, state))
 
     for column in _nodes_in_scope(statement, exp.Column, excluded):
         _resolve_column(column, scope, output_labels, frozenset(allowed_internal_columns))
@@ -1294,6 +1315,7 @@ def parse_and_validate_modeled_sql(
     )
     return ValidatedModeledQuery(
         ast=statement,
+        snapshot_hash=catalog.snapshot_hash,
         output_labels=tuple(relation.columns),
         parameter_types=state.parameter_types,
         outer_limit=outer_limit,

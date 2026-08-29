@@ -7,6 +7,7 @@ import pytest
 from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.abox.modeled_sql.rewrite import rewrite_modeled_sql
 from oda.abox.modeled_sql.validate import parse_and_validate_modeled_sql
+from oda.errors import OdaError
 from oda.runtime.config import QueryConfig
 from oda.tbox.loader import parse_tbox
 
@@ -42,6 +43,12 @@ def catalog():
                                 "visibility": "internal",
                                 "description": "Customer binding.",
                             },
+                            "shipping_customer_key": {
+                                "type": "int",
+                                "source": "shipping_customer_id",
+                                "visibility": "internal",
+                                "description": "Shipping customer binding.",
+                            },
                         },
                         "links": {
                             "customer": {
@@ -62,7 +69,29 @@ def catalog():
                                         ]
                                     }
                                 },
-                            }
+                            },
+                            "shipping_customer": {
+                                "target": "Customer",
+                                "description": "Shipping customer.",
+                                "multiplicity": {
+                                    "targets_per_source": "zero_or_one",
+                                    "sources_per_target": "zero_or_many",
+                                },
+                                "inverse": {
+                                    "name": "shipping_invoices",
+                                    "description": "Shipping invoices.",
+                                },
+                                "binding": {
+                                    "direct": {
+                                        "pairs": [
+                                            {
+                                                "source_property": "shipping_customer_key",
+                                                "target_property": "customer_id",
+                                            }
+                                        ]
+                                    }
+                                },
+                            },
                         },
                     },
                     "Playlist": {
@@ -133,6 +162,40 @@ def test_rewrite_uses_physical_mapping_without_exposing_it(catalog, query_config
     assert "__oda_customer_key" not in [column.name for column in physical.output_columns]
 
 
+def test_rewrite_materializes_only_hidden_keys_for_the_validated_link(catalog, query_config) -> None:
+    """An unused Link mapping must not be read into an otherwise valid Model CTE."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id, c.country AS country "
+        "FROM Invoice AS i JOIN Customer AS c "
+        "ON i.__oda_customer_key = c.__oda_customer_id",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert '"__oda_source_invoice"."customer_id" AS "__oda_customer_key"' in physical.sql
+    assert "shipping_customer_id" not in physical.sql
+
+
+def test_rewrite_materializes_exists_link_keys_but_not_unrelated_link_keys(catalog, query_config) -> None:
+    """Canonical EXISTS uses are validated relationship uses, not an exception to least exposure."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "WHERE EXISTS (SELECT c.customer_id AS customer_id FROM Customer AS c "
+        "WHERE i.__oda_customer_key = c.__oda_customer_id AND c.country = 'US')",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert '"__oda_source_invoice"."customer_id" AS "__oda_customer_key"' in physical.sql
+    assert "shipping_customer_id" not in physical.sql
+
+
 def test_rewrite_materializes_a_through_bridge_only_as_generated_cte(catalog, query_config) -> None:
     validated = parse_and_validate_modeled_sql(
         "SELECT p.playlist_id AS playlist_id, t.name AS track_name "
@@ -166,6 +229,124 @@ def test_rewrite_replaces_models_but_preserves_user_ctes(catalog, query_config) 
 
     assert '"recent" AS' in physical.sql
     assert 'FROM "__oda_model_invoice" AS "i"' in physical.sql
+
+
+def test_rewrite_keeps_a_model_named_cte_in_its_consumer_scope(catalog, query_config) -> None:
+    """A CTE body sees the Model, but its consumer sees the same-named CTE."""
+    validated = parse_and_validate_modeled_sql(
+        "WITH Customer AS (SELECT source.customer_id AS customer_id FROM Customer AS source) "
+        "SELECT c.customer_id AS customer_id FROM Customer AS c",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "__oda_model_customer" AS "source"' in physical.sql
+    assert 'FROM "Customer" AS "c"' in physical.sql
+    assert "__oda_ref_" not in physical.sql
+
+
+def test_rewrite_keeps_nested_cte_shadowing_local_to_its_subquery(catalog, query_config) -> None:
+    """An inner CTE named as a Model must not hide the outer semantic Model."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT c.customer_id AS customer_id FROM Customer AS c "
+        "WHERE c.customer_id IN ("
+        "WITH Customer AS (SELECT source.customer_id AS customer_id FROM Customer AS source) "
+        "SELECT inner_customer.customer_id AS customer_id FROM Customer AS inner_customer"
+        ")",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "__oda_model_customer" AS "c"' in physical.sql
+    assert 'FROM "__oda_model_customer" AS "source"' in physical.sql
+    assert 'FROM "Customer" AS "inner_customer"' in physical.sql
+
+
+def test_rewrite_distinct_non_key_projection_does_not_add_a_row_key(catalog, query_config) -> None:
+    """Adding a hidden key to DISTINCT would change the query's result grain."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT DISTINCT c.country AS country FROM Customer AS c",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert physical.key_columns == ()
+    assert "__oda_ref_" not in physical.sql
+    assert '"__oda_customer_id"' not in physical.sql
+
+
+def test_rewrite_distinct_full_key_projection_uses_the_visible_key(catalog, query_config) -> None:
+    """A DISTINCT projection may retain references only through an already-visible full key."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT DISTINCT c.customer_id AS customer_id, c.country AS country FROM Customer AS c",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert physical.key_columns == ("customer_id",)
+    assert "__oda_ref_" not in physical.sql
+
+
+def test_rewrite_retains_zero_as_a_semantic_limit(catalog, query_config) -> None:
+    """LIMIT 0 is an explicit empty result, not an absent LIMIT."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT c.country AS country FROM Customer AS c LIMIT 0",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert physical.effective_limit == 0
+    assert physical.sql.endswith("LIMIT 1")
+
+
+def test_rewrite_rejects_a_catalog_different_from_the_validated_snapshot(catalog, query_config) -> None:
+    """Semantic names alone cannot authorize a changed physical mapping."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT c.country AS country FROM Customer AS c",
+        {},
+        catalog,
+        query_config,
+    )
+    replacement_catalog = compile_semantic_catalog(
+        parse_tbox(
+            {
+                "version": 4,
+                "object_types": {
+                    "Customer": {
+                        "description": "A replacement mapping.",
+                        "source": "secret_customer",
+                        "key": {"parts": ["customer_id"]},
+                        "title": "customer_id",
+                        "properties": {
+                            "customer_id": {"type": "int", "description": "Identity."},
+                            "country": {"type": "string", "description": "Country."},
+                        },
+                    }
+                },
+            }
+        ),
+        "replacement-snapshot",
+    )
+
+    with pytest.raises(OdaError, match="different ontology snapshot") as raised:
+        rewrite_modeled_sql(validated, replacement_catalog)
+
+    assert "secret_customer" not in raised.value.message
 
 
 def test_rewrite_supports_a_composite_self_navigation(query_config) -> None:

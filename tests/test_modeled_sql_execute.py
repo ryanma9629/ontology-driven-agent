@@ -74,6 +74,73 @@ def test_executor_returns_flat_explicit_aliases_and_exact_limit(engine, catalog,
     assert all("__oda" not in key for item in result.items for key in item)
 
 
+def test_executor_preserves_an_explicit_zero_limit(engine, catalog, query_config) -> None:
+    """A zero row budget must not be widened by the physical truncation probe."""
+    result = execute_modeled_sql(
+        "SELECT c.country AS country FROM Customer AS c ORDER BY c.customer_id LIMIT 0",
+        {},
+        catalog,
+        engine,
+        query_config,
+    )
+
+    assert result.items == []
+    assert result.truncated is True
+    assert result.truncation_reasons == ("row_limit",)
+
+
+def test_executor_preserves_a_one_row_limit(engine, catalog, query_config) -> None:
+    result = execute_modeled_sql(
+        "SELECT c.country AS country FROM Customer AS c ORDER BY c.customer_id LIMIT 1",
+        {},
+        catalog,
+        engine,
+        query_config,
+    )
+
+    assert result.items == [{"country": "US"}]
+    assert result.truncation_reasons == ("row_limit",)
+
+
+def test_executor_distinguishes_an_exact_limit_from_the_default_row_cap(engine, catalog) -> None:
+    exact = execute_modeled_sql(
+        "SELECT c.country AS country FROM Customer AS c ORDER BY c.customer_id LIMIT 3",
+        {},
+        catalog,
+        engine,
+        QueryConfig(max_rows=3, max_offset=20, max_response_bytes=1024),
+    )
+    capped = execute_modeled_sql(
+        "SELECT c.country AS country FROM Customer AS c ORDER BY c.customer_id",
+        {},
+        catalog,
+        engine,
+        QueryConfig(max_rows=2, max_offset=20, max_response_bytes=1024),
+    )
+
+    assert exact.items == [{"country": "US"}, {"country": "CA"}, {"country": "GB"}]
+    assert exact.truncated is False
+    assert capped.items == [{"country": "US"}, {"country": "CA"}]
+    assert capped.truncation_reasons == ("row_limit",)
+
+
+def test_executor_preserves_distinct_result_grain(engine, catalog, query_config) -> None:
+    """Hidden row keys must not make duplicate visible values reappear under DISTINCT."""
+    with engine.begin() as connection:
+        connection.execute(sa.text("INSERT INTO customer (customer_id, country) VALUES (4, 'US')"))
+
+    result = execute_modeled_sql(
+        "SELECT DISTINCT c.country AS country FROM Customer AS c ORDER BY c.country",
+        {},
+        catalog,
+        engine,
+        QueryConfig(max_rows=10, max_offset=20, max_response_bytes=1024),
+    )
+
+    assert result.items == [{"country": "CA"}, {"country": "GB"}, {"country": "US"}]
+    assert result.keys is None
+
+
 def test_executor_binds_only_validated_named_parameters(engine, catalog, query_config) -> None:
     result = execute_modeled_sql(
         "SELECT c.country AS country FROM Customer AS c "
