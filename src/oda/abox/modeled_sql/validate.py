@@ -1074,9 +1074,10 @@ def _expression_type(
         left_type, right_type = _binary_expression_types(
             expression.this, expression.expression, scope, output_labels, state, allowed_internal_columns
         )
-        _require_numeric(left_type, expression.sql_name().upper())
-        _require_numeric(right_type, expression.sql_name().upper())
-        return _common_type((left_type, right_type), expression.sql_name().upper())
+        operator = expression.key.upper()
+        _require_numeric(left_type, operator)
+        _require_numeric(right_type, operator)
+        return _common_type((left_type, right_type), operator)
     if isinstance(expression, exp.Neg):
         value_type = _expression_type(expression.this, scope, output_labels, state, allowed_internal_columns)
         _require_numeric(value_type, "unary -")

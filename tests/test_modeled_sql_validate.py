@@ -122,6 +122,18 @@ def test_accepts_allowlisted_aggregate_scalar_and_window_nodes(catalog, query_co
     assert query.output_labels == ("absolute_total", "average_total", "upper_label", "row_number")
 
 
+def test_accepts_numeric_arithmetic_inside_an_aggregate(catalog, query_config) -> None:
+    """Revenue measures may multiply compatible numeric semantic properties."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT SUM(i.total * 2) AS revenue FROM Invoice AS i",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("revenue",)
+
+
 @pytest.mark.parametrize(
     ("sql", "message"),
     [
