@@ -5,6 +5,10 @@ from __future__ import annotations
 from typing import Optional
 
 
+_DRIFT_SQLSTATES = {"42P01", "42703"}
+_TIMEOUT_SQLSTATES = {"57014"}
+
+
 class OdaError(Exception):
     """Base error for the ontology service.
 
@@ -25,6 +29,35 @@ class OdaError(Exception):
         self.message = message
         self.hint = hint
         self.details = details
+
+
+def classify_database_error(exc: object) -> OdaError:
+    """Translate a driver exception into a safe, public database failure.
+
+    The driver may retain physical SQL, source expressions, or connection
+    details.  Only the SQLSTATE classification crosses the service boundary.
+    """
+    original = getattr(exc, "orig", None)
+    state = None
+    if original is not None:
+        state = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    if str(state) in _DRIFT_SQLSTATES:
+        return OdaError(
+            "schema_drift",
+            "the T-Box mapping no longer matches the database schema",
+            hint="run `oda drift-check` to list the broken mappings",
+        )
+    if str(state) in _TIMEOUT_SQLSTATES:
+        return OdaError(
+            "timeout",
+            "the statement exceeded its time limit",
+            hint="narrow the query with more specific filters",
+        )
+    return OdaError(
+        "db_error",
+        "database error; check the T-Box mapping or database state",
+        hint="a schema_drift or bad mapping usually surfaces here",
+    )
 
 
 def repair_hint(tool: str, code: str, message: str) -> Optional[str]:

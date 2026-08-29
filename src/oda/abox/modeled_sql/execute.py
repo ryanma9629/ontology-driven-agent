@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 import sqlalchemy as sa
 
-from ...errors import OdaError
+from ...errors import OdaError, classify_database_error
 from ...runtime.config import QueryConfig
 from .catalog import SemanticCatalog
 from .rewrite import PhysicalQuery, rewrite_modeled_sql
@@ -46,19 +46,23 @@ class ModeledSqlExecutor:
         try:
             with self._engine.connect() as connection:
                 rows = connection.execute(sa.text(physical.sql), dict(parameters)).mappings().all()
-            reasons: list[str] = []
-            if len(rows) > physical.effective_limit:
-                rows = rows[: physical.effective_limit]
-                reasons.append("row_limit")
+        except sa.exc.SQLAlchemyError as exc:
+            raise classify_database_error(exc) from None
+
+        reasons: list[str] = []
+        if len(rows) > physical.effective_limit:
+            rows = rows[: physical.effective_limit]
+            reasons.append("row_limit")
+        try:
             items = [
                 {column.name: row[column.name] for column in physical.output_columns}
                 for row in rows
             ]
             keys = _result_keys(rows, physical.key_columns)
-        except sa.exc.SQLAlchemyError:
+        except (KeyError, sa.exc.NoSuchColumnError):
             raise OdaError(
                 "query_execution_error",
-                "Modeled SQL query execution failed.",
+                "Modeled SQL result shaping failed.",
                 "Check the semantic Model and parameter values, then retry the read-only query.",
             ) from None
 

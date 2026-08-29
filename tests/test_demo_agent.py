@@ -468,6 +468,65 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
     assert "SELECT" in query_event["sql"]
 
 
+def test_public_query_trace_uses_an_allowlisted_event_dto() -> None:
+    """Agent and Web traces must never serialize trusted physical mappings."""
+    from oda.agent.tool_runner import _run_traced_tool
+
+    physical_token = "physical_secret_table__do_not_publish"
+
+    class Service:
+        def __init__(self) -> None:
+            self._listener = None
+
+        @contextmanager
+        def trace_listener(self, listener):
+            self._listener = listener
+            try:
+                yield
+            finally:
+                self._listener = None
+
+        def query(self, sql, parameters, *, digest=True, include_refs=False):
+            assert self._listener is not None
+            self._listener(
+                "query_abox",
+                {
+                    "modeled_sql": sql,
+                    "physical_sql": f"SELECT * FROM {physical_token}",
+                    "rows": 1,
+                    "truncated": False,
+                    "items": [{"nested": {"source": physical_token}}],
+                    "secret": {"connection": physical_token},
+                },
+            )
+            return {"items": [{"invoice_id": 1}], "truncated": False}
+
+    sse_events: list[dict] = []
+    _run_traced_tool(
+        Service(),
+        "call-public-event",
+        "query_abox",
+        {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+        lambda kind, payload: sse_events.append(
+            {"type": "trace", "kind": kind, "payload": payload}
+        ),
+    )
+
+    finished = next(event for event in sse_events if event["kind"] == "tool_finished")
+    query_event = finished["payload"]["service_events"]
+    assert query_event == [
+        {
+            "kind": "query_abox",
+            "payload": {
+                "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1",
+                "rows": 1,
+                "truncated": False,
+            },
+        }
+    ]
+    assert physical_token not in json.dumps(finished)
+
+
 def test_trace_pairs_tool_lifecycle_before_the_next_llm_request(service) -> None:
     """Tool lifecycle events belong to the current agent turn and are ordered."""
     from oda.agent import Conversation

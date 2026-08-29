@@ -19,6 +19,67 @@ from .prompts import TOOL_SPECS, WIND_DOWN_PROMPT
 logger = logging.getLogger(__name__)
 
 
+def _public_service_event(kind: str, payload: dict) -> dict | None:
+    """Return the small, explicitly safe service-event DTO for agent traces.
+
+    Service listeners are trusted diagnostics and can include generated physical
+    SQL or result samples.  Agent and Web traces are a public transport: they
+    receive only the fields named here, never a copy of a listener payload.
+    """
+    if kind == "query_abox":
+        return {
+            "kind": kind,
+            "payload": {
+                "sql": payload.get("modeled_sql"),
+                "rows": payload.get("rows", 0),
+                "truncated": bool(payload.get("truncated", False)),
+            },
+        }
+    if kind == "find_ontology_entities":
+        return {
+            "kind": kind,
+            "payload": {
+                "query": payload.get("query"),
+                "exact": payload.get("exact", 0),
+                "cards": len(payload.get("cards") or []),
+            },
+        }
+    if kind == "find_entity_paths":
+        return {
+            "kind": kind,
+            "payload": {
+                "a": payload.get("a"),
+                "b": payload.get("b"),
+                "paths": payload.get("paths", 0),
+            },
+        }
+    if kind == "get_ontology_entity":
+        return {"kind": kind, "payload": {"concept": payload.get("concept")}}
+    if kind == "inspect_abox":
+        return {
+            "kind": kind,
+            "payload": {
+                "mode": payload.get("mode"),
+                "concept": payload.get("concept"),
+                "property": payload.get("property"),
+                "rows": payload.get("rows"),
+                "values_count": payload.get("values_count"),
+            },
+        }
+    if kind == "invoke_action":
+        result = payload.get("result") or {}
+        return {
+            "kind": kind,
+            "payload": {
+                "concept": payload.get("concept"),
+                "action": payload.get("action"),
+                "rows": result.get("rows"),
+                "rowcount": result.get("rowcount"),
+            },
+        }
+    return None
+
+
 def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
     """Execute one tool; failures are returned as data, never raised."""
     try:
@@ -151,7 +212,9 @@ def _run_traced_tool(
     service_events: list[dict] = []
 
     def collect(kind: str, payload: dict) -> None:
-        service_events.append({"kind": kind, "payload": payload})
+        event = _public_service_event(kind, payload)
+        if event is not None:
+            service_events.append(event)
 
     with service.trace_listener(collect):
         outcome = _run_tool(service, name, arguments)

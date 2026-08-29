@@ -15,25 +15,9 @@ from typing import Any, Callable
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from ...errors import OdaError, repair_hint
+from ...errors import OdaError, classify_database_error, repair_hint
 
 logger = logging.getLogger(__name__)
-
-# PostgreSQL SQLSTATEs that map to specific SPEC §8 codes:
-# 42P01 undefined_table, 42703 undefined_column -> schema_drift
-# 57014 query_canceled (statement_timeout)       -> timeout
-_DRIFT_SQLSTATES = {"42P01", "42703"}
-_TIMEOUT_SQLSTATES = {"57014"}
-
-
-def _sqlstate(exc: SQLAlchemyError) -> str | None:
-    orig = getattr(exc, "orig", None)
-    if orig is not None:
-        state = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
-        if state:
-            return str(state)
-    return None
-
 
 def ok(data: Any) -> dict:
     return {"ok": True, "data": data}
@@ -118,36 +102,12 @@ def guard(fn: Callable, metrics: Any = None) -> Callable:
                 logger.exception("database error during tool call")
                 metrics.inc("oda_tool_calls_total", tool=tool, ok="false")
                 span.set_attribute("ok", "false")
-                state = _sqlstate(exc)
-                if state in _DRIFT_SQLSTATES:
-                    metrics.inc("oda_errors_total", tool=tool, code="schema_drift")
-                    span.set_attribute("code", "schema_drift")
-                    span.set_attribute("oda.ok", False)
-                    span.set_attribute("oda.error_code", "schema_drift")
-                    return err(
-                        "schema_drift",
-                        "the T-Box mapping no longer matches the database schema",
-                        hint="run `oda drift-check` to list the broken mappings",
-                    )
-                if state in _TIMEOUT_SQLSTATES:
-                    metrics.inc("oda_errors_total", tool=tool, code="timeout")
-                    span.set_attribute("code", "timeout")
-                    span.set_attribute("oda.ok", False)
-                    span.set_attribute("oda.error_code", "timeout")
-                    return err(
-                        "timeout",
-                        "the statement exceeded its time limit",
-                        hint="narrow the query with more specific filters",
-                    )
-                metrics.inc("oda_errors_total", tool=tool, code="db_error")
-                span.set_attribute("code", "db_error")
+                mapped = classify_database_error(exc)
+                metrics.inc("oda_errors_total", tool=tool, code=mapped.code)
+                span.set_attribute("code", mapped.code)
                 span.set_attribute("oda.ok", False)
-                span.set_attribute("oda.error_code", "db_error")
-                return err(
-                    "db_error",
-                    "database error; check the T-Box mapping or database state",
-                    hint="a schema_drift or bad mapping usually surfaces here",
-                )
+                span.set_attribute("oda.error_code", mapped.code)
+                return err(mapped.code, mapped.message, mapped.hint, mapped.details)
             except Exception:
                 logger.exception("internal error during tool call")
                 metrics.inc("oda_tool_calls_total", tool=tool, ok="false")

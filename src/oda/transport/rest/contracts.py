@@ -130,7 +130,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         "Use after identifying Models and public Properties. Write one SELECT or UNION query with explicit projection aliases, Model aliases, and named parameters; use only exact Link join fragments returned by get_ontology_entity. Enable refs when the answer needs data attribution.",
         QueryRequest,
         "Flat rows by explicit SQL projection alias, optional digest, and optional attribution references.",
-        "validation_error", "unknown_concept", "query_too_expensive", "schema_drift", "db_error",
+        "validation_error", "unknown_concept", "query_too_expensive", "schema_drift", "timeout", "db_error",
         examples=_QUERY_ONTOLOGY_EXAMPLES,
     ),
     _tool(

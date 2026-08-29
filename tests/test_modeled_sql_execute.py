@@ -334,3 +334,41 @@ def test_executor_hides_physical_identifiers_in_execution_errors(catalog, query_
 
     assert "customer" not in raised.value.message.lower()
     assert "customer" not in (raised.value.hint or "").lower()
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "expected_code"),
+    [
+        ("42P01", "schema_drift"),
+        ("57014", "timeout"),
+        ("22012", "db_error"),
+    ],
+)
+def test_executor_preserves_safe_sqlstate_classification(sqlstate, expected_code, query_config) -> None:
+    """Transport callers need canonical database codes without generated SQL."""
+    physical_token = "physical_secret_table__do_not_publish"
+
+    class DriverFailure(Exception):
+        def __init__(self, state: str) -> None:
+            self.sqlstate = state
+
+    class FailingEngine:
+        def connect(self):
+            raise sa.exc.OperationalError(
+                f"SELECT * FROM {physical_token}",
+                {},
+                DriverFailure(sqlstate),
+            )
+
+    physical = PhysicalQuery(
+        sql=f"SELECT * FROM {physical_token}",
+        output_columns=(PhysicalOutputColumn("value"),),
+        effective_limit=1,
+    )
+
+    with pytest.raises(OdaError) as raised:
+        ModeledSqlExecutor(FailingEngine()).execute(physical, {}, query_config)
+
+    assert raised.value.code == expected_code
+    assert physical_token not in raised.value.message
+    assert physical_token not in (raised.value.hint or "")

@@ -191,6 +191,7 @@
         "unknown_concept",
         "query_too_expensive",
         "schema_drift",
+        "timeout",
         "db_error"
       ],
       "examples": [
