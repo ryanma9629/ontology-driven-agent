@@ -22,6 +22,7 @@ from ..abox.actions.operations import ActionOperations, _action_key_params
 from ..abox.backends.relational.compiler import _JSONPATH_RE, _SIMPLE_IDENT_RE, build_query
 from ..abox.backends.relational.executor import QueryExecutor
 from ..abox.exploration import ExplorationOperations
+from ..abox.modeled_sql.catalog import compile_semantic_catalog
 from ..abox.query.dsl import Query
 from ..context.digest import build_digest
 from ..context.planning import QueryPlanner
@@ -93,6 +94,7 @@ class OdaService:
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
+        self.semantic_catalog = compile_semantic_catalog(tbox, self.snapshot_hash)
         self.allow_write_actions = allow_write_actions
         self._tenant = tenant
         self._engine = engine
@@ -357,7 +359,7 @@ class OdaService:
     ) -> dict:
         rc = self._config.relate
         paths = relate_paths(
-            self.tbox, concept_a, concept_b,
+            self.semantic_catalog, concept_a, concept_b,
             max_depth=rc.max_path_depth, max_paths=rc.max_paths,
             kind_start=kind_a, kind_goal=kind_b,
         )

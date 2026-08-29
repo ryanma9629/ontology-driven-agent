@@ -44,6 +44,11 @@ def test_relate_unknown_concept(tbox) -> None:
     assert exc.value.code == "unknown_concept"
 
 
+def test_relate_requires_snapshot_pinned_catalog(tbox) -> None:
+    with pytest.raises(OdaError, match="SemanticCatalog"):
+        relate_paths(tbox, "Customer", "Genre")
+
+
 def test_relate_same_concept_empty(tbox) -> None:
     assert relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Customer", "Customer") == []
 
@@ -51,30 +56,46 @@ def test_relate_same_concept_empty(tbox) -> None:
 def test_relate_caps_path_count() -> None:
     mini = parse_tbox(
         {
+            "version": 2,
             "object_types": {
                 "A": {
-                    "description": "a",
-                    "source": "a",
+                        "description": "a",
+                        "source": "a",
+                        "key": {"parts": ["a_id"]},
+                        "title": "a_id",
+                        "properties": {"a_id": {"type": "int", "description": "Identity."}},
                     "links": {
                         "to_b": {"target": "B", "cardinality": "1:N", "source": {"via": "b_id"}, "description": ""},
                         "to_c": {"target": "C", "cardinality": "1:N", "source": {"via": "c_id"}, "description": ""},
                     },
                 },
                 "B": {
-                    "description": "b",
-                    "source": "b",
+                        "description": "b",
+                        "source": "b",
+                        "key": {"parts": ["b_id"]},
+                        "title": "b_id",
+                        "properties": {"b_id": {"type": "int", "description": "Identity."}},
                     "links": {
                         "to_d": {"target": "D", "cardinality": "N:1", "source": {"via": "d_id"}, "description": ""},
                     },
                 },
                 "C": {
-                    "description": "c",
-                    "source": "c",
+                        "description": "c",
+                        "source": "c",
+                        "key": {"parts": ["c_id"]},
+                        "title": "c_id",
+                        "properties": {"c_id": {"type": "int", "description": "Identity."}},
                     "links": {
                         "to_d": {"target": "D", "cardinality": "N:1", "source": {"via": "d_id"}, "description": ""},
                     },
                 },
-                "D": {"description": "d", "source": "d"},
+                "D": {
+                    "description": "d",
+                    "source": "d",
+                    "key": {"parts": ["d_id"]},
+                    "title": "d_id",
+                    "properties": {"d_id": {"type": "int", "description": "Identity."}},
+                },
             }
         }
     )

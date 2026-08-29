@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from ..abox.modeled_sql.catalog import SemanticCatalog, compile_semantic_catalog
+from ..abox.modeled_sql.catalog import SemanticCatalog
 from ..errors import OdaError
-from ..tbox.model import TBox
 
 Node = str
 
@@ -41,7 +40,7 @@ def _adjacency(catalog: SemanticCatalog) -> dict[Node, list[dict[str, Any]]]:
 
 
 def relate_paths(
-    catalog: SemanticCatalog | TBox,
+    catalog: SemanticCatalog,
     start: str,
     goal: str,
     max_depth: Optional[int] = None,
@@ -59,10 +58,11 @@ def relate_paths(
         max_paths = rc.max_paths
     if kind_start not in (None, "object_type") or kind_goal not in (None, "object_type"):
         raise OdaError("validation_error", "find_entity_paths supports object type concepts only")
-    # Keep the pre-Modeled-SQL service entry point readable until Task 6 moves
-    # it to a snapshot-pinned catalog. New callers must pass a catalog.
-    if isinstance(catalog, TBox):
-        catalog = compile_semantic_catalog(catalog, "unversioned")
+    if not isinstance(catalog, SemanticCatalog):
+        raise OdaError(
+            "validation_error",
+            "relate_paths requires a snapshot-pinned SemanticCatalog",
+        )
     if start not in {model.name for model in catalog.models} or goal not in {
         model.name for model in catalog.models
     }:

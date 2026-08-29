@@ -127,6 +127,28 @@ def _legacy_via_property(via: str, target_property: PropertyDef) -> SemanticColu
     )
 
 
+def _legacy_scalar_referenced_key(
+    object_type: ObjectType,
+    object_name: str,
+    link_name: str,
+) -> tuple[str, PropertyDef]:
+    """Return the one declared key a legacy ``via`` may safely reference."""
+    if len(object_type.key_parts) != 1:
+        raise OdaError(
+            "validation_error",
+            f"legacy Link {link_name} uses via with composite referenced key {object_name}; use typed pairs",
+        )
+    key_part = object_type.key_parts[0]
+    key_property = object_type.properties.get(key_part)
+    if key_property is None:
+        raise OdaError(
+            "validation_error",
+            f"legacy Link {link_name} uses via with implicit key {object_name}.{key_part}; "
+            "declare the referenced key Property or migrate to typed pairs",
+        )
+    return key_part, key_property
+
+
 def _canonical_hidden(
     hidden: dict[str, dict[str, SemanticColumn]],
     model_name: str,
@@ -230,12 +252,17 @@ def _navigation(
     sources_per_target = multiplicity.sources_per_target if multiplicity else None
     if is_inverse:
         targets_per_source, sources_per_target = sources_per_target, targets_per_source
+    description = link.description
+    aliases = tuple(link.aliases)
+    if is_inverse and link.inverse is not None and not isinstance(link.inverse, str):
+        description = link.inverse.description
+        aliases = tuple(link.inverse.aliases)
     return Navigation(
         name=name,
         source_model=source,
         target_model=target,
-        description=link.description,
-        aliases=tuple(link.aliases),
+        description=description,
+        aliases=aliases,
         is_inverse=is_inverse,
         inverse_name=inverse_name,
         cardinality=link.cardinality,
@@ -290,6 +317,18 @@ def compile_semantic_catalog(tbox: TBox, snapshot_hash: str) -> SemanticCatalog:
     ) -> JoinTemplate:
         source_object = tbox.object_types[source_name]
         target_object = tbox.object_types[target_name]
+        if len(source_columns) != len(source_object.key_parts):
+            raise OdaError(
+                "validation_error",
+                f"Link {source_name}.{role} bridge source columns must match source key arity "
+                f"({len(source_object.key_parts)})",
+            )
+        if len(target_columns) != len(target_object.key_parts):
+            raise OdaError(
+                "validation_error",
+                f"Link {source_name}.{role} bridge target columns must match target key arity "
+                f"({len(target_object.key_parts)})",
+            )
         source_keys = tuple(
             _add_property_hidden(hidden, source_name, part, source_object)
             for part in source_object.key_parts
@@ -327,29 +366,38 @@ def compile_semantic_catalog(tbox: TBox, snapshot_hash: str) -> SemanticCatalog:
             return through_template(source_name, role, target_name, source.join_table, left, right)
 
         assert source.via is not None
-        target_object = tbox.object_types[target_name]
-        if len(target_object.key_parts) != 1:
+        if link.cardinality == "M:N":
             raise OdaError(
                 "validation_error",
-                f"legacy Link {source_name}.{role} uses via with composite target key {target_name}; use typed pairs",
+                f"legacy Link {source_name}.{role} uses unsupported M:N via; use a join_table or typed pairs",
             )
-        target_part = target_object.key_parts[0]
-        target_prop = target_object.properties.get(target_part)
-        if target_prop is None:
-            target_prop = PropertyDef(
-                type="string",
-                description="Generated legacy implicit key.",
-            )
-        foreign_column = _legacy_via_property(source.via, target_prop)
 
         if link.cardinality == "1:N":
+            referenced_name = source_name
+            referenced_object = tbox.object_types[source_name]
             foreign_model = target_name
+        else:
+            referenced_name = target_name
+            referenced_object = tbox.object_types[target_name]
+            foreign_model = source_name
+        referenced_part, referenced_property = _legacy_scalar_referenced_key(
+            referenced_object,
+            referenced_name,
+            f"{source_name}.{role}",
+        )
+        foreign_column = _legacy_via_property(source.via, referenced_property)
+
+        if link.cardinality == "1:N":
             foreign_key = _canonical_hidden(hidden, foreign_model, foreign_column)
-            owner_key = _add_property_hidden(hidden, source_name, tbox.object_types[source_name].key_parts[0], tbox.object_types[source_name])
+            owner_key = _add_property_hidden(
+                hidden, source_name, referenced_part, referenced_object
+            )
             return JoinTemplate(role, source_name, target_name, "direct", (owner_key,), (foreign_key,))
 
         foreign_key = _canonical_hidden(hidden, source_name, foreign_column)
-        target_key = _add_property_hidden(hidden, target_name, target_part, target_object)
+        target_key = _add_property_hidden(
+            hidden, target_name, referenced_part, referenced_object
+        )
         return JoinTemplate(role, source_name, target_name, "direct", (foreign_key,), (target_key,))
 
     if tbox.version == 4:

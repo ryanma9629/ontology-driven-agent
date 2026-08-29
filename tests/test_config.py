@@ -143,7 +143,9 @@ def test_engine_defaults_flow_from_config(monkeypatch) -> None:
 
     monkeypatch.setattr(DEFAULT_CONFIG.relate, "max_paths", 1)
     tbox = load_tbox("examples/chinook/tbox.yaml")
-    assert len(relate_paths(tbox, "Customer", "Genre")) == 1
+    from oda.abox.modeled_sql.catalog import compile_semantic_catalog
+
+    assert len(relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Customer", "Genre")) == 1
 
 
 def test_recall_defaults_flow_from_config(monkeypatch) -> None:

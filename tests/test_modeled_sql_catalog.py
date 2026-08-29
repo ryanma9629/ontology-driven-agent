@@ -45,7 +45,7 @@ V4_INVOICE_CUSTOMER = {
                         "targets_per_source": "zero_or_one",
                         "sources_per_target": "zero_or_many",
                     },
-                    "inverse": {"name": "invoices", "description": "Customer invoices."},
+                    "inverse": {"name": "invoices", "description": "Customer invoices.", "aliases": ["billed invoices"]},
                     "binding": {
                         "direct": {
                             "pairs": [
@@ -106,10 +106,107 @@ def test_catalog_builds_both_v4_navigation_roles(v4_tbox) -> None:
     assert not customer.is_inverse
     assert invoices.target_model == "Invoice"
     assert invoices.is_inverse
+    assert invoices.description == "Customer invoices."
+    assert invoices.aliases == ("billed invoices",)
     assert invoices.targets_per_source == "zero_or_many"
     assert invoices.sources_per_target == "zero_or_one"
     assert catalog.join_template("Customer", "invoices").source_keys == ("__oda_customer_id",)
     assert catalog.join_template("Customer", "invoices").target_keys == ("__oda_customer_key",)
+
+
+def test_catalog_uses_source_key_for_legacy_one_to_many_via() -> None:
+    catalog = compile_semantic_catalog(
+        parse_tbox(
+            {
+                "version": 2,
+                "object_types": {
+                    "Customer": {
+                        "description": "A customer.", "source": "customer",
+                        "key": {"parts": ["customer_id"]}, "title": "customer_id",
+                        "properties": {"customer_id": {"type": "uuid", "description": "Identity."}},
+                        "links": {"invoices": {"target": "Invoice", "cardinality": "1:N", "inverse": "customer", "description": "Customer invoices.", "source": {"via": "customer_id"}}},
+                    },
+                    "Invoice": {
+                        "description": "An invoice.", "source": "invoice",
+                        "key": {"parts": ["invoice_id"]}, "title": "invoice_id",
+                        "properties": {"invoice_id": {"type": "int", "description": "Identity."}},
+                        "links": {"customer": {"target": "Customer", "cardinality": "N:1", "inverse": "invoices", "description": "The billed customer.", "source": {"via": "customer_id"}}},
+                    },
+                },
+            }
+        ),
+        "snapshot",
+    )
+
+    customer_key = catalog.model("Customer").hidden[0]
+    invoice_key = catalog.model("Invoice").hidden[0]
+    assert customer_key.type == invoice_key.type == "uuid"
+    assert catalog.join_template("Customer", "invoices").target_keys == ("__oda_customer_key",)
+
+
+def test_catalog_rejects_legacy_via_with_composite_referenced_key() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Customer": {
+                    "description": "A customer.", "source": "customer",
+                    "key": {"parts": ["region_id", "customer_id"]}, "title": "customer_id",
+                    "properties": {
+                        "region_id": {"type": "int", "description": "Region."},
+                        "customer_id": {"type": "uuid", "description": "Identity."},
+                    },
+                    "links": {"invoices": {"target": "Invoice", "cardinality": "1:N", "description": "Customer invoices.", "source": {"via": "customer_id"}}},
+                },
+                "Invoice": {
+                    "description": "An invoice.", "source": "invoice",
+                    "key": {"parts": ["invoice_id"]}, "title": "invoice_id",
+                    "properties": {"invoice_id": {"type": "int", "description": "Identity."}},
+                },
+            },
+        }
+    )
+
+    with pytest.raises(OdaError, match="composite referenced key Customer"):
+        compile_semantic_catalog(tbox, "snapshot")
+
+
+def test_catalog_rejects_legacy_many_to_many_via() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Customer": {
+                    "description": "A customer.", "source": "customer",
+                    "key": {"parts": ["customer_id"]}, "title": "customer_id",
+                    "properties": {"customer_id": {"type": "uuid", "description": "Identity."}},
+                    "links": {"others": {"target": "Other", "cardinality": "M:N", "description": "Unsupported legacy mapping.", "source": {"via": "other_id"}}},
+                },
+                "Other": {
+                    "description": "Other.", "source": "other",
+                    "key": {"parts": ["other_id"]}, "title": "other_id",
+                    "properties": {"other_id": {"type": "int", "description": "Identity."}},
+                },
+            },
+        }
+    )
+
+    with pytest.raises(OdaError, match="M:N via"):
+        compile_semantic_catalog(tbox, "snapshot")
+
+
+def test_catalog_rejects_legacy_via_with_implicit_referenced_key() -> None:
+    tbox = parse_tbox(
+        {
+            "object_types": {
+                "Invoice": {"description": "An invoice.", "source": "invoice", "links": {"customer": {"target": "Customer", "cardinality": "N:1", "description": "The customer.", "source": {"via": "customer_id"}}}},
+                "Customer": {"description": "A customer.", "source": "customer"},
+            }
+        }
+    )
+
+    with pytest.raises(OdaError, match="implicit key.*declare"):
+        compile_semantic_catalog(tbox, "snapshot")
 
 
 def test_legacy_via_generates_hidden_typed_key(chinook_tbox) -> None:
@@ -202,6 +299,76 @@ def test_catalog_normalizes_composite_through_keys() -> None:
     assert template.bridge_name == "user_account"
     assert template.source_keys == ("__oda_user_id",)
     assert template.target_keys == ("__oda_region_id", "__oda_account_id")
+
+
+def test_catalog_normalizes_legacy_composite_through_keys() -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "User": {
+                    "description": "A user.", "source": "app_user",
+                    "key": {"parts": ["tenant_id", "user_id"]}, "title": "user_id",
+                    "properties": {
+                        "tenant_id": {"type": "int", "description": "Tenant."},
+                        "user_id": {"type": "int", "description": "Identity."},
+                    },
+                    "links": {"accounts": {"target": "Account", "cardinality": "M:N", "description": "Accounts.", "source": {"join_table": "user_account", "left": ["tenant_id", "user_id"], "right": ["region_id", "account_id"]}}},
+                },
+                "Account": {
+                    "description": "An account.", "source": "account",
+                    "key": {"parts": ["region_id", "account_id"]}, "title": "account_id",
+                    "properties": {
+                        "region_id": {"type": "int", "description": "Region."},
+                        "account_id": {"type": "int", "description": "Identity."},
+                    },
+                },
+            },
+        }
+    )
+
+    template = compile_semantic_catalog(tbox, "snapshot").join_template("User", "accounts")
+    assert template.bridge_source_columns == ("tenant_id", "user_id")
+    assert template.bridge_target_columns == ("region_id", "account_id")
+
+
+@pytest.mark.parametrize(
+    ("user_key_parts", "left", "right", "match"),
+    [
+        (["tenant_id", "user_id"], "user_id", "region_id", "bridge source columns"),
+        (["user_id"], "user_id", "account_id", "bridge target columns"),
+    ],
+)
+def test_catalog_rejects_legacy_through_columns_with_wrong_key_arity(
+    user_key_parts, left, right, match: str
+) -> None:
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "User": {
+                    "description": "A user.", "source": "app_user",
+                    "key": {"parts": user_key_parts}, "title": "user_id",
+                    "properties": {
+                        "tenant_id": {"type": "int", "description": "Tenant."},
+                        "user_id": {"type": "int", "description": "Identity."},
+                    },
+                    "links": {"accounts": {"target": "Account", "cardinality": "M:N", "description": "Accounts.", "source": {"join_table": "user_account", "left": left, "right": right}}},
+                },
+                "Account": {
+                    "description": "An account.", "source": "account",
+                    "key": {"parts": ["region_id", "account_id"]}, "title": "account_id",
+                    "properties": {
+                        "region_id": {"type": "int", "description": "Region."},
+                        "account_id": {"type": "int", "description": "Identity."},
+                    },
+                },
+            },
+        }
+    )
+
+    with pytest.raises(OdaError, match=match):
+        compile_semantic_catalog(tbox, "snapshot")
 
 
 def test_catalog_collapses_legacy_direct_pair_reciprocals() -> None:
