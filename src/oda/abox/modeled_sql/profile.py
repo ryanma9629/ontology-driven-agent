@@ -313,7 +313,8 @@ def _source_function_spellings(statement: exp.Expression, source_sql: str) -> di
     token_spellings = [
         token.text.upper()
         for index, (token, following) in enumerate(zip(tokens, tokens[1:]))
-        if following.token_type == TokenType.L_PAREN
+        if token.token_type == TokenType.VAR
+        and following.token_type == TokenType.L_PAREN
         and token.text.upper() not in _NON_FUNCTION_CALL_WORDS
         # ``AS DECIMAL(12, 2)`` and ``AS VARCHAR(20)`` are CAST type
         # parameters, not function calls.  SQLGlot's tokenizer represents
@@ -343,10 +344,10 @@ def validate_read_profile(statement: exp.Expression, *, source_sql: str | None =
 
     for node in statement.walk():
         node_name = type(node).__name__
-        if isinstance(node, exp.Star):
+        if isinstance(node, exp.Star) and not isinstance(node.parent, exp.Count):
             raise _profile_error(
-                "does not allow SELECT *.",
-                "Project each public Property explicitly and give every projection a unique AS alias.",
+                "does not allow wildcard projections.",
+                "Project each public Property explicitly; COUNT(*) is allowed for row counts.",
             )
         if isinstance(node, exp.Union):
             _validate_union_arguments(node)
@@ -355,7 +356,9 @@ def validate_read_profile(statement: exp.Expression, *, source_sql: str | None =
                 "does not allow PostgreSQL DISTINCT ON.",
                 "Use portable DISTINCT or GROUP BY with explicit projected expressions.",
             )
-        if node_name not in _ALLOWED_NODE_NAMES:
+        if node_name not in _ALLOWED_NODE_NAMES and not (
+            isinstance(node, exp.Star) and isinstance(node.parent, exp.Count)
+        ):
             raise _profile_error(
                 f"does not allow AST node {node_name}.",
                 "Use only the documented read profile: SELECT/UNION, non-recursive CTEs, expressions, and standard functions.",

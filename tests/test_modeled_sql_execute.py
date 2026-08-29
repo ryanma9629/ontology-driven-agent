@@ -77,6 +77,19 @@ def test_executor_returns_flat_explicit_aliases_and_exact_limit(engine, catalog,
     assert all("__oda" not in key for item in result.items for key in item)
 
 
+def test_executor_runs_count_star(engine, catalog, query_config) -> None:
+    """COUNT(*) is a portable row aggregate, not a wildcard projection."""
+    result = execute_modeled_sql(
+        "SELECT COUNT(*) AS customer_count FROM Customer AS c",
+        {},
+        catalog,
+        engine,
+        query_config,
+    )
+
+    assert result.items == [{"customer_count": 3}]
+
+
 def test_executor_preserves_an_explicit_zero_limit(engine, catalog, query_config) -> None:
     """A zero row budget must not be widened by the physical truncation probe."""
     result = execute_modeled_sql(

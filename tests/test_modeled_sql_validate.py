@@ -390,6 +390,7 @@ def test_rejects_postgres_only_distinct_and_cte_materialization(sql, message, ca
         "SELECT CHAR_LENGTH(c.country) AS result FROM Customer AS c",
         "SELECT COALESCE(i.total, 0) AS result FROM Invoice AS i",
         "SELECT CONCAT(c.country, '!') AS result FROM Customer AS c",
+        "SELECT COUNT(*) AS result FROM Invoice AS i",
         "SELECT COUNT(DISTINCT i.invoice_id) AS result FROM Invoice AS i",
         "SELECT DENSE_RANK() OVER () AS result FROM Invoice AS i",
         "SELECT FLOOR(i.total) AS result FROM Invoice AS i",
@@ -418,6 +419,19 @@ def test_accepts_every_documented_function_signature(sql, catalog, query_config)
     query = parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
 
     assert query.output_labels == ("result",)
+
+
+def test_accepts_max_inside_a_nested_subquery(catalog, query_config) -> None:
+    """Source-spelling validation must ignore a subquery opener before MAX."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+        "WHERE i.total = (SELECT MAX(i2.total) AS maximum_total FROM Invoice AS i2)",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("invoice_id",)
 
 
 @pytest.mark.parametrize(

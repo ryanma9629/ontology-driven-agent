@@ -1223,8 +1223,10 @@ def _expression_type(
         if len(arguments) != 1:
             raise _error(
                 "COUNT requires exactly one argument.",
-                "Use COUNT(qualified_property) or COUNT(DISTINCT qualified_property).",
+                "Use COUNT(*), COUNT(qualified_property), or COUNT(DISTINCT qualified_property).",
             )
+        if isinstance(arguments[0], exp.Star):
+            return "int"
         for argument in arguments:
             _expression_type(argument, scope, output_labels, state, allowed_internal_columns)
         return "int"
