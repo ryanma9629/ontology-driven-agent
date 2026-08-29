@@ -22,6 +22,7 @@ class SemanticColumn:
     type: str
     source: str
     description: str
+    enum_values: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,7 @@ def _property_column(name: str, prop: PropertyDef) -> SemanticColumn:
         type=prop.type,
         source=prop.source or name,
         description=prop.description,
+        enum_values=tuple(value.value for value in prop.values) if prop.values is not None else None,
     )
 
 
@@ -124,6 +126,9 @@ def _legacy_via_property(via: str, target_property: PropertyDef) -> SemanticColu
         type=target_property.type,
         source=via,
         description="Generated internal key for a legacy Link binding.",
+        enum_values=tuple(value.value for value in target_property.values)
+        if target_property.values is not None
+        else None,
     )
 
 
@@ -193,6 +198,7 @@ def _add_property_hidden(
             type=prop.type,
             source=prop.source or property_name,
             description=f"Generated internal key for {property_name}.",
+            enum_values=tuple(value.value for value in prop.values) if prop.values is not None else None,
         ),
     )
 

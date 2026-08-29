@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any, Mapping
 from uuid import UUID
 
 import sqlglot
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from sqlglot import exp
 
 from ...errors import OdaError
@@ -53,6 +53,8 @@ class ValidatedModeledQuery:
 class _Relation:
     columns: dict[str, str]
     model: SemanticModel | None = None
+    enum_values: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    output_label_keys: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,7 @@ class _ValidationState:
     next_scope_number: int = 0
     processed_relations: dict[int, _Relation] = field(default_factory=dict)
     parameter_types: dict[str, str] = field(default_factory=dict)
+    parameter_enum_values: dict[str, tuple[str, ...]] = field(default_factory=dict)
     model_aliases: dict[str, str] = field(default_factory=dict)
     joins: list[ValidatedJoin] = field(default_factory=list)
 
@@ -119,7 +122,10 @@ _TYPE_ADAPTERS: dict[str, TypeAdapter[Any]] = {
     "integer": TypeAdapter(int),
     "str": TypeAdapter(str),
     "string": TypeAdapter(str),
+    "time": TypeAdapter(time),
     "uuid": TypeAdapter(UUID),
+    "enum": TypeAdapter(str),
+    "json": TypeAdapter(JsonValue),
 }
 
 _NAMED_PARAMETER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -129,6 +135,26 @@ def _error(message: str, hint: str) -> OdaError:
     return OdaError("validation_error", f"Modeled SQL {message}", hint)
 
 
+def _identifier_key(identifier: exp.Identifier | None, value: str) -> str:
+    """Normalize portable SQL identifiers while retaining quoted case."""
+    if isinstance(identifier, exp.Identifier) and identifier.args.get("quoted"):
+        return value
+    return value.lower()
+
+
+def _alias_key(alias: exp.TableAlias, value: str) -> str:
+    identifier = alias.this if isinstance(alias.this, exp.Identifier) else None
+    return _identifier_key(identifier, value)
+
+
+def _column_table_key(column: exp.Column) -> str:
+    return _identifier_key(column.args.get("table"), column.table)
+
+
+def _column_name_key(column: exp.Column) -> str:
+    return _identifier_key(column.this if isinstance(column.this, exp.Identifier) else None, column.name)
+
+
 def _projection_label(projection: exp.Expression) -> str:
     if not isinstance(projection, exp.Alias) or not projection.alias:
         raise _error(
@@ -136,6 +162,12 @@ def _projection_label(projection: exp.Expression) -> str:
             "Write each projection as expression AS unique_output_label.",
         )
     return projection.alias
+
+
+def _projection_label_key(projection: exp.Expression) -> str:
+    assert isinstance(projection, exp.Alias)
+    alias = projection.args.get("alias")
+    return _identifier_key(alias if isinstance(alias, exp.Identifier) else None, projection.alias)
 
 
 def _literal_integer(expression: exp.Expression | None, field_name: str) -> int | None:
@@ -184,8 +216,9 @@ def _scope_budgets(statement: exp.Expression, query_config: QueryConfig) -> int 
 
 def _table_relation(table: exp.Table, ctes: Mapping[str, _Relation], catalog: SemanticCatalog) -> _Relation:
     name = table.name
-    if name in ctes:
-        return ctes[name]
+    cte_key = _identifier_key(table.this if isinstance(table.this, exp.Identifier) else None, name)
+    if cte_key in ctes:
+        return ctes[cte_key]
     try:
         model = catalog.model(name)
     except OdaError as exc:
@@ -193,7 +226,15 @@ def _table_relation(table: exp.Table, ctes: Mapping[str, _Relation], catalog: Se
             f"references unknown semantic Model {name!r}.",
             "Use an exact Model name returned by T-Box recall or get_ontology_entity; never use a physical table name.",
         ) from exc
-    return _Relation({column.name: column.type for column in model.columns}, model)
+    return _Relation(
+        {column.name: column.type for column in model.columns},
+        model,
+        {
+            column.name: column.enum_values
+            for column in model.columns
+            if column.enum_values is not None
+        },
+    )
 
 
 def _reject_alias_column_list(alias: exp.TableAlias) -> None:
@@ -218,6 +259,7 @@ def _add_source(
             raise _error("requires an explicit alias for every Model or CTE.", "Write FROM Model AS alias.")
         _reject_alias_column_list(explicit_alias)
         alias = source.alias
+        alias_key = _alias_key(explicit_alias, alias)
         relation = _table_relation(source, ctes, catalog)
     elif isinstance(source, exp.Subquery):
         explicit_alias = source.args.get("alias")
@@ -226,6 +268,7 @@ def _add_source(
         alias = source.alias
         if not alias:
             raise _error("requires an alias for every subquery.", "Write FROM (SELECT ...) AS alias.")
+        alias_key = _alias_key(explicit_alias, alias) if isinstance(explicit_alias, exp.TableAlias) else alias.lower()
         inner = source.this
         if not isinstance(inner, (exp.Select, exp.Union)):
             raise _error("allows only SELECT or UNION subqueries.", "Use a read-only SELECT subquery.")
@@ -235,10 +278,10 @@ def _add_source(
     else:
         raise _error("does not allow this FROM source.", "Use a semantic Model, CTE, or SELECT subquery with an alias.")
 
-    if alias in scope.local_aliases:
+    if alias_key in scope.local_aliases:
         raise _error(f"reuses alias {alias!r}.", "Use a distinct alias for every source relation in this query scope.")
     scoped = _ScopedRelation(scope.scope_number, alias, relation)
-    scope.local_aliases[alias] = scoped
+    scope.local_aliases[alias_key] = scoped
     if relation.model is not None:
         state.model_aliases[scoped.relation_id] = relation.model.name
     return scoped
@@ -250,8 +293,8 @@ def _resolve_column(column: exp.Column, scope: _Scope, output_labels: set[str]) 
             "does not allow qualified column identifiers.",
             "Qualify Properties only with their declared Model, CTE, or subquery alias.",
         )
-    alias = column.table
-    name = column.name
+    alias = _column_table_key(column)
+    name = _column_name_key(column)
     if not alias:
         if name in output_labels and isinstance(column.parent, exp.Ordered):
             return "unknown"
@@ -277,6 +320,16 @@ def _resolve_column(column: exp.Column, scope: _Scope, output_labels: set[str]) 
         ) from exc
 
 
+def _column_enum_values(column: exp.Column, scope: _Scope, output_labels: set[str]) -> tuple[str, ...] | None:
+    """Return trusted enum literals after normal column validation."""
+    _resolve_column(column, scope, output_labels)
+    if not column.table:
+        return None
+    scoped_relation = scope.relation(_column_table_key(column))
+    assert scoped_relation is not None
+    return scoped_relation.relation.enum_values.get(_column_name_key(column))
+
+
 def _parameter_name(placeholder: exp.Placeholder) -> str:
     name = placeholder.this
     if not isinstance(name, str) or not _NAMED_PARAMETER.fullmatch(name):
@@ -287,17 +340,29 @@ def _parameter_name(placeholder: exp.Placeholder) -> str:
     return name
 
 
-def _merge_parameter_type(parameter_types: dict[str, str], name: str, semantic_type: str) -> None:
+def _merge_parameter_type(
+    state: _ValidationState,
+    name: str,
+    semantic_type: str,
+    enum_values: tuple[str, ...] | None = None,
+) -> None:
     if semantic_type == "unknown":
         return
-    existing = parameter_types.get(name)
+    existing = state.parameter_types.get(name)
     if existing is None:
-        parameter_types[name] = semantic_type
+        state.parameter_types[name] = semantic_type
+        if semantic_type.lower() == "enum" and enum_values is not None:
+            state.parameter_enum_values[name] = enum_values
         return
     if existing != semantic_type:
         raise _error(
             f"uses parameter :{name} with incompatible semantic types {existing} and {semantic_type}.",
             "Use separate named parameters for Properties with different semantic types.",
+        )
+    if semantic_type.lower() == "enum" and state.parameter_enum_values.get(name) != enum_values:
+        raise _error(
+            f"uses parameter :{name} with incompatible enum value sets.",
+            "Use separate named parameters for enum Properties with different allowed values.",
         )
 
 
@@ -397,15 +462,25 @@ def _parameter_types_in_comparisons(
     scope: _Scope,
     output_labels: set[str],
     excluded: set[int],
-    parameter_types: dict[str, str],
+    state: _ValidationState,
 ) -> None:
     comparison_types = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
     for comparison in _nodes_in_scope(statement, comparison_types, excluded):
         left, right = comparison.this, comparison.expression
         if isinstance(left, exp.Column) and isinstance(right, exp.Placeholder):
-            _merge_parameter_type(parameter_types, _parameter_name(right), _resolve_column(left, scope, output_labels))
+            _merge_parameter_type(
+                state,
+                _parameter_name(right),
+                _resolve_column(left, scope, output_labels),
+                _column_enum_values(left, scope, output_labels),
+            )
         elif isinstance(right, exp.Column) and isinstance(left, exp.Placeholder):
-            _merge_parameter_type(parameter_types, _parameter_name(left), _resolve_column(right, scope, output_labels))
+            _merge_parameter_type(
+                state,
+                _parameter_name(left),
+                _resolve_column(right, scope, output_labels),
+                _column_enum_values(right, scope, output_labels),
+            )
 
 
 def _validate_join_metadata(join: exp.Join, target: _ScopedRelation, scope: _Scope, state: _ValidationState) -> None:
@@ -414,7 +489,7 @@ def _validate_join_metadata(join: exp.Join, target: _ScopedRelation, scope: _Sco
         raise _error("requires every JOIN to have an ON predicate.", "Use JOIN Model AS alias ON an explicit relationship predicate.")
     aliases: list[_ScopedRelation] = []
     for column in _nodes_in_scope(on, exp.Column, set()):
-        alias = column.table
+        alias = _column_table_key(column)
         if not alias:
             continue
         relation = scope.local_aliases.get(alias)
@@ -456,17 +531,18 @@ def _validate_with(
         cte_name = cte.alias
         if not cte_name:
             raise _error("requires every CTE to have an alias.", "Write WITH name AS (SELECT ...).")
-        if cte_name in declared_cte_names:
-            raise _error(f"reuses CTE alias {cte_name!r}.", "Use a distinct alias for every CTE in one WITH clause.")
-        declared_cte_names.add(cte_name)
         cte_alias = cte.args.get("alias")
+        cte_key = _alias_key(cte_alias, cte_name) if isinstance(cte_alias, exp.TableAlias) else cte_name.lower()
+        if cte_key in declared_cte_names:
+            raise _error(f"reuses CTE alias {cte_name!r}.", "Use a distinct alias for every CTE in one WITH clause.")
+        declared_cte_names.add(cte_key)
         if isinstance(cte_alias, exp.TableAlias):
             _reject_alias_column_list(cte_alias)
         cte_query = cte.this
         if not isinstance(cte_query, (exp.Select, exp.Union)):
             raise _error("allows only SELECT or UNION CTE bodies.", "Use a read-only SELECT CTE body.")
         # CTEs are non-recursive and cannot correlate to their consumer.
-        visible_ctes[cte_name] = _validate_query(cte_query, visible_ctes, {}, catalog, state, query_config)
+        visible_ctes[cte_key] = _validate_query(cte_query, visible_ctes, {}, catalog, state, query_config)
     return visible_ctes
 
 
@@ -483,9 +559,10 @@ def _validate_select(
     if not isinstance(from_expression, exp.From) or from_expression.this is None:
         raise _error("requires a FROM semantic Model or CTE.", "Start the query with FROM Model AS alias.")
     labels = tuple(_projection_label(projection) for projection in statement.expressions)
-    if len(labels) != len(set(labels)):
+    output_label_keys = tuple(_projection_label_key(projection) for projection in statement.expressions)
+    if len(output_label_keys) != len(set(output_label_keys)):
         raise _error("requires unique projection aliases.", "Give every projected expression a distinct AS alias.")
-    output_labels = set(labels)
+    output_labels = set(output_label_keys)
     _add_source(from_expression.this, ctes, catalog, scope, state, query_config)
 
     for join in statement.args.get("joins") or []:
@@ -503,7 +580,7 @@ def _validate_select(
 
     for column in _nodes_in_scope(statement, exp.Column, excluded):
         _resolve_column(column, scope, output_labels)
-    _parameter_types_in_comparisons(statement, scope, output_labels, excluded, state.parameter_types)
+    _parameter_types_in_comparisons(statement, scope, output_labels, excluded, state)
 
     columns = {
         label: _expression_type(projection.this, scope, output_labels)
@@ -511,18 +588,49 @@ def _validate_select(
     }
     for nested in _nested_expression_queries(statement, excluded):
         _validate_query(nested, dict(ctes), scope.visible_aliases(), catalog, state, query_config)
-    return _Relation(columns)
+    enum_values = {
+        label: values
+        for label, projection in zip(labels, statement.expressions, strict=True)
+        if isinstance(projection.this, exp.Column)
+        and (values := _column_enum_values(projection.this, scope, output_labels)) is not None
+    }
+    return _Relation(columns, enum_values=enum_values, output_label_keys=frozenset(output_label_keys))
 
 
 def _combine_union_columns(left: _Relation, right: _Relation) -> _Relation:
     if tuple(left.columns) != tuple(right.columns):
         raise _error("requires UNION branches to have matching explicit output aliases.", "Give both UNION branches the same ordered AS aliases.")
+    columns = {
+        label: left.columns[label] if left.columns[label] == right.columns[label] else "unknown"
+        for label in left.columns
+    }
     return _Relation(
-        {
-            label: left.columns[label] if left.columns[label] == right.columns[label] else "unknown"
-            for label in left.columns
-        }
+        columns,
+        enum_values={
+            label: values
+            for label, values in left.enum_values.items()
+            if right.enum_values.get(label) == values
+        },
+        output_label_keys=left.output_label_keys,
     )
+
+
+def _validate_union_owner(
+    statement: exp.Union,
+    relation: _Relation,
+    ctes: Mapping[str, _Relation],
+    scope: _Scope,
+    catalog: SemanticCatalog,
+    state: _ValidationState,
+    query_config: QueryConfig,
+) -> None:
+    """Validate ORDER BY and nested expressions owned by a UNION node itself."""
+    excluded = _excluded_scope_children(statement)
+    for column in _nodes_in_scope(statement, exp.Column, excluded):
+        _resolve_column(column, scope, set(relation.output_label_keys))
+    _parameter_types_in_comparisons(statement, scope, set(relation.output_label_keys), excluded, state)
+    for nested in _nested_expression_queries(statement, excluded):
+        _validate_query(nested, dict(ctes), scope.visible_aliases(), catalog, state, query_config)
 
 
 def _validate_query(
@@ -549,13 +657,18 @@ def _validate_query(
         left = _validate_query(statement.left, dict(visible_ctes), outer_aliases, catalog, state, query_config)
         right = _validate_query(statement.right, dict(visible_ctes), outer_aliases, catalog, state, query_config)
         relation = _combine_union_columns(left, right)
+        _validate_union_owner(statement, relation, visible_ctes, scope, catalog, state, query_config)
     else:
         relation = _validate_select(statement, visible_ctes, outer_aliases, catalog, state, query_config, scope)
     state.processed_relations[id(statement)] = relation
     return relation
 
 
-def _validate_parameters(parameters: Mapping[str, object], parameter_types: Mapping[str, str]) -> None:
+def _validate_parameters(
+    parameters: Mapping[str, object],
+    parameter_types: Mapping[str, str],
+    parameter_enum_values: Mapping[str, tuple[str, ...]],
+) -> None:
     expected = set(parameter_types)
     supplied = set(parameters)
     missing = expected - supplied
@@ -569,14 +682,29 @@ def _validate_parameters(parameters: Mapping[str, object], parameter_types: Mapp
     for name, semantic_type in parameter_types.items():
         adapter = _TYPE_ADAPTERS.get(semantic_type.lower())
         if adapter is None:
-            continue
+            raise _error(
+                f"cannot safely validate parameter :{name} with semantic type {semantic_type!r}.",
+                "Use a Property with a supported declared scalar type before binding this parameter.",
+            )
         try:
-            adapter.validate_python(parameters[name])
+            value = adapter.validate_python(parameters[name])
         except ValidationError as exc:
             raise _error(
                 f"has invalid value for parameter :{name}; expected {semantic_type}.",
                 f"Pass a value compatible with the semantic Property type {semantic_type}.",
             ) from exc
+        if semantic_type.lower() == "enum":
+            allowed_values = parameter_enum_values.get(name)
+            if not allowed_values:
+                raise _error(
+                    f"cannot safely validate enum parameter :{name} without allowed values.",
+                    "Declare enum value metadata on the semantic Property before binding this parameter.",
+                )
+            if value not in allowed_values:
+                raise _error(
+                    f"has invalid value for parameter :{name}; expected one of the declared enum values.",
+                    f"Pass one of: {', '.join(allowed_values)}.",
+                )
 
 
 def parse_and_validate_modeled_sql(
@@ -611,7 +739,7 @@ def parse_and_validate_modeled_sql(
             f"cannot infer a semantic type for parameter(s): {names}.",
             "Compare each named parameter directly with one qualified public Property.",
         )
-    _validate_parameters(parameters, state.parameter_types)
+    _validate_parameters(parameters, state.parameter_types, state.parameter_enum_values)
     outer_limit = _literal_integer(
         statement.args["limit"].expression if isinstance(statement.args.get("limit"), exp.Limit) else None,
         "LIMIT",

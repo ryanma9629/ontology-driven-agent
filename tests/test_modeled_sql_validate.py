@@ -455,3 +455,109 @@ def test_rejects_alias_column_lists_and_duplicate_cte_names(sql, catalog, query_
     """Accepted aliases must expose exactly the columns used for validation."""
     with pytest.raises(OdaError, match="alias column list|reuses CTE alias"):
         parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+def test_rejects_physical_relation_in_union_owned_order_expression(catalog, query_config) -> None:
+    """Skipping UNION-owned ORDER BY traversal leaks a physical nested query."""
+    sql = (
+        "SELECT i.invoice_id AS id FROM Invoice AS i "
+        "UNION SELECT c.customer_id AS id FROM Customer AS c "
+        "ORDER BY (SELECT p.secret AS secret FROM physical_table AS p) "
+        "LIMIT 20 OFFSET 50"
+    )
+
+    with pytest.raises(OdaError, match="unknown semantic Model"):
+        parse_and_validate_modeled_sql(sql, {}, catalog, query_config)
+
+
+@pytest.fixture()
+def scalar_catalog():
+    tbox = parse_tbox(
+        {
+            "version": 4,
+            "object_types": {
+                "Event": {
+                    "description": "An event with typed values.",
+                    "source": "event",
+                    "key": {"parts": ["event_id"]},
+                    "title": "event_id",
+                    "properties": {
+                        "event_id": {"type": "int", "description": "Identity."},
+                        "starts_at": {"type": "time", "description": "Start time."},
+                        "state": {
+                            "type": "enum",
+                            "description": "Event lifecycle state.",
+                            "values": {
+                                "open": {"description": "Open event."},
+                                "closed": {"description": "Closed event."},
+                            },
+                        },
+                        "payload": {"type": "json", "description": "JSON payload."},
+                    },
+                },
+            },
+        }
+    )
+    return compile_semantic_catalog(tbox, "scalar-snapshot")
+
+
+@pytest.mark.parametrize(
+    ("sql", "parameters"),
+    [
+        (
+            "SELECT e.event_id AS id FROM Event AS e WHERE e.starts_at = :value",
+            {"value": {"not": "a time"}},
+        ),
+        (
+            "SELECT e.event_id AS id FROM Event AS e WHERE e.state = :value",
+            {"value": "deleted"},
+        ),
+        (
+            "SELECT e.event_id AS id FROM Event AS e WHERE e.payload = :value",
+            {"value": {"not": {"serializable"}}},
+        ),
+    ],
+)
+def test_rejects_invalid_time_enum_and_json_parameter_values(sql, parameters, scalar_catalog, query_config) -> None:
+    """Skipping a declared scalar adapter must never make an unsafe bind valid."""
+    with pytest.raises(OdaError, match="invalid value"):
+        parse_and_validate_modeled_sql(sql, parameters, scalar_catalog, query_config)
+
+
+def test_folds_unquoted_aliases_but_preserves_quoted_alias_case(catalog, query_config) -> None:
+    """Case-sensitive duplicate checks would return colliding flat response keys."""
+    with pytest.raises(OdaError, match="unique projection aliases"):
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS id, i.total AS ID FROM Invoice AS i",
+            {},
+            catalog,
+            query_config,
+        )
+
+    with pytest.raises(OdaError, match="reuses alias"):
+        parse_and_validate_modeled_sql(
+            "SELECT I.invoice_id AS id FROM Invoice AS I "
+            "JOIN Customer AS i ON I.invoice_id = i.customer_id",
+            {},
+            catalog,
+            query_config,
+        )
+
+    with pytest.raises(OdaError, match="reuses CTE alias"):
+        parse_and_validate_modeled_sql(
+            "WITH Q AS (SELECT i.invoice_id AS id FROM Invoice AS i), "
+            "q AS (SELECT c.customer_id AS id FROM Customer AS c) "
+            "SELECT q.id AS id FROM q AS q",
+            {},
+            catalog,
+            query_config,
+        )
+
+    query = parse_and_validate_modeled_sql(
+        'SELECT i.invoice_id AS "ID", i.total AS "id" FROM Invoice AS i',
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("ID", "id")
