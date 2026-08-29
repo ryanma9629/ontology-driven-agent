@@ -42,6 +42,7 @@ class ValidatedModeledQuery:
     output_labels: tuple[str, ...]
     parameter_types: dict[str, str]
     outer_limit: int | None
+    max_rows: int
     model_aliases: dict[str, str]
     validated_joins: tuple[ValidatedJoin, ...]
 
@@ -1296,6 +1297,7 @@ def parse_and_validate_modeled_sql(
         output_labels=tuple(relation.columns),
         parameter_types=state.parameter_types,
         outer_limit=outer_limit,
+        max_rows=query_config.max_rows,
         model_aliases=state.model_aliases,
         validated_joins=tuple(state.joins),
     )
