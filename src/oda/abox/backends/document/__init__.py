@@ -1,7 +1,7 @@
 """Document A-Box backend placeholder.
 
-Future document adapters should live here when ODA supports document-store
-query compilation, for example DSL-to-Mongo aggregation.
+Future document adapters will physically render validated Modeled SQL into
+document-store query models, such as MongoDB aggregation pipelines.
 """
 
 BACKEND_FAMILY = "document"

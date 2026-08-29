@@ -1,7 +1,7 @@
 """Graph A-Box backend placeholder.
 
-Future graph adapters should live here when ODA supports graph query
-compilation, for example DSL-to-Cypher or DSL-to-Gremlin.
+Future graph adapters will physically render validated Modeled SQL into graph
+query languages, such as Cypher or Gremlin.
 """
 
 BACKEND_FAMILY = "graph"

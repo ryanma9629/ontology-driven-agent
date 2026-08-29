@@ -53,6 +53,7 @@ def test_canonical_transport_runtime_modules_are_importable() -> None:
 
 
 def test_canonical_abox_context_modules_are_importable() -> None:
+    from oda.abox.backends import document, graph
     from oda.abox.actions import ensure_tables
     from oda.abox.actions.operations import ActionOperations
     from oda.abox.backends.document import BACKEND_FAMILY as document_family
@@ -76,6 +77,10 @@ def test_canonical_abox_context_modules_are_importable() -> None:
     assert document_family == "document"
     assert RecallIndex.__module__ == "oda.context.recall.index"
     assert relate_paths.__module__ == "oda.context.relate"
+    assert "validated Modeled SQL" in (document.__doc__ or "")
+    assert "validated Modeled SQL" in (graph.__doc__ or "")
+    assert "DSL-to-" not in (document.__doc__ or "")
+    assert "DSL-to-" not in (graph.__doc__ or "")
 
 
 def test_canonical_support_modules_are_importable() -> None:
