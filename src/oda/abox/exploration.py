@@ -17,6 +17,8 @@ from .modeled_sql.execute import ExecutedModeledQuery
 
 
 _VALUE_SOURCE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$")
+_ORDERABLE_STAT_TYPES = frozenset({"string", "int", "float", "decimal", "date", "datetime", "time", "enum"})
+_DISTINCT_STAT_TYPES = frozenset((*_ORDERABLE_STAT_TYPES, "boolean", "uuid"))
 
 
 def _normalize_limit(value: Any, field: str) -> int:
@@ -49,6 +51,7 @@ class _ResolvedPath:
     alias: str
     column: SemanticColumn
     from_and_joins: str
+    has_joins: bool
 
 
 class ExplorationOperations:
@@ -129,25 +132,29 @@ class ExplorationOperations:
         root = self._catalog.model(concept)
         if property is not None:
             path = self._resolve_path(concept, property)
-            resolved = [(property, path.column.type, _column(path.alias, path.column.name), path.from_and_joins)]
+            resolved = [
+                (property, path.column.type, _column(path.alias, path.column.name), path.from_and_joins, path.has_joins)
+            ]
         else:
             if not root.columns:
                 raise OdaError("validation_error", f"object type {concept!r} has no public properties to profile")
             base = f"FROM {_identifier(root.name)} AS m0"
             resolved = [
-                (column.name, column.type, _column("m0", column.name), base)
+                (column.name, column.type, _column("m0", column.name), base, False)
                 for column in root.columns
             ]
 
         from_and_joins = resolved[0][3]
-        row_column = self._row_count_column(root)
-        selects = [f"COUNT({_column('m0', row_column)}) AS __rows"]
-        labels: list[tuple[str, str, bool]] = []
-        for index, (name, column_type, expression, _) in enumerate(resolved, start=1):
+        selects = [f"{self._row_count_expression(root, resolved[0][4])} AS __rows"]
+        labels: list[tuple[str, str, bool, bool, bool]] = []
+        for index, (name, column_type, expression, _, _) in enumerate(resolved, start=1):
             numeric = column_type in ("int", "float", "decimal")
-            labels.append((name, column_type, numeric))
+            orderable = column_type in _ORDERABLE_STAT_TYPES
+            distinct = column_type in _DISTINCT_STAT_TYPES
+            labels.append((name, column_type, numeric, orderable, distinct))
             selects.append(f"COUNT({expression}) AS __nn_{index}")
-            selects.append(f"COUNT(DISTINCT {expression}) AS __di_{index}")
+            if distinct:
+                selects.append(f"COUNT(DISTINCT {expression}) AS __di_{index}")
             if numeric:
                 selects.extend(
                     [
@@ -156,25 +163,26 @@ class ExplorationOperations:
                         f"AVG({expression}) AS __avg_{index}",
                     ]
                 )
-            else:
+            elif orderable:
                 selects.extend([f"MIN({expression}) AS __min_{index}", f"MAX({expression}) AS __max_{index}"])
 
         rows = self._query_items(f"SELECT {', '.join(selects)} {from_and_joins}")
         row = rows[0]
         total_rows = row["__rows"]
         columns = []
-        for index, (name, column_type, numeric) in enumerate(labels, start=1):
+        for index, (name, column_type, numeric, orderable, distinct) in enumerate(labels, start=1):
             non_null = row[f"__nn_{index}"]
             column: dict[str, Any] = {
                 "property": name,
                 "type": column_type,
                 "rows": total_rows,
                 "non_null": non_null,
-                "distinct": row[f"__di_{index}"],
+                "distinct": row[f"__di_{index}"] if distinct else None,
                 "null_rate": round((total_rows - non_null) / total_rows, 4) if total_rows else None,
-                "min": row[f"__min_{index}"],
-                "max": row[f"__max_{index}"],
             }
+            if orderable:
+                column["min"] = row[f"__min_{index}"]
+                column["max"] = row[f"__max_{index}"]
             if numeric:
                 column["avg"] = float(row[f"__avg_{index}"]) if row[f"__avg_{index}"] is not None else None
             columns.append(column)
@@ -232,12 +240,77 @@ class ExplorationOperations:
         self._emit("get_ontology_entity", concept=concept)
         return {
             "concept": {
-                **object_type.model_dump(),
                 "name": concept,
+                "description": object_type.description,
+                "domain": object_type.domain,
+                "aliases": list(object_type.aliases),
+                "properties": self._public_properties(object_type),
+                "links": self._public_links(object_type),
+                "actions": self._public_actions(object_type),
                 "incoming_links": self._incoming_links(concept),
                 "row_count": self.count_concept(concept),
                 "modeled_sql": self._modeled_sql_definition(model),
             }
+        }
+
+    @staticmethod
+    def _public_properties(object_type: Any) -> dict[str, dict[str, Any]]:
+        """Serialize only agent-facing Property metadata, never authoring mappings."""
+        return {
+            name: {
+                "type": prop.type,
+                "description": prop.description,
+                **({"aliases": list(prop.aliases)} if prop.aliases else {}),
+                **({"values": [value.model_dump(exclude_none=True) for value in prop.values]} if prop.values else {}),
+            }
+            for name, prop in object_type.properties.items()
+            if prop.visibility == "public"
+        }
+
+    @staticmethod
+    def _public_links(object_type: Any) -> dict[str, dict[str, Any]]:
+        """Expose semantic navigation contracts without Link binding metadata."""
+        links: dict[str, dict[str, Any]] = {}
+        for name, link in object_type.links.items():
+            definition: dict[str, Any] = {
+                "target": link.target,
+                "description": link.description,
+                **({"aliases": list(link.aliases)} if link.aliases else {}),
+            }
+            if link.cardinality is not None:
+                definition["cardinality"] = link.cardinality
+            if link.multiplicity is not None:
+                definition["multiplicity"] = link.multiplicity.model_dump()
+            if link.inverse is not None:
+                definition["inverse"] = (
+                    link.inverse if isinstance(link.inverse, str) else link.inverse.model_dump()
+                )
+            links[name] = definition
+        return links
+
+    @staticmethod
+    def _public_actions(object_type: Any) -> dict[str, dict[str, Any]]:
+        """Retain an Action's semantic contract while omitting executable effects."""
+        def parameters(values: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+            return {
+                name: {
+                    "type": param.type,
+                    "required": param.required,
+                    **({"description": param.description} if param.description is not None else {}),
+                    **({"values": list(param.values)} if param.values is not None else {}),
+                }
+                for name, param in values.items()
+            }
+
+        return {
+            name: {
+                "description": action.description,
+                "inputs": parameters(action.inputs),
+                "outputs": parameters(action.outputs),
+                "effect": action.effect,
+                "idempotent": action.idempotent,
+            }
+            for name, action in object_type.actions.items()
         }
 
     def _incoming_links(self, concept: str) -> list[dict]:
@@ -305,24 +378,24 @@ class ExplorationOperations:
         """Return a semantic Model row count, or ``None`` when it cannot run."""
         try:
             model = self._catalog.model(concept)
-            row_column = self._row_count_column(model)
             rows = self._query_items(
-                f"SELECT COUNT({_column('m0', row_column)}) AS count FROM {_identifier(model.name)} AS m0"
+                f"SELECT COUNT(1) AS count FROM {_identifier(model.name)} AS m0"
             )
             return rows[0]["count"]
         except OdaError:
             return None
 
     @staticmethod
-    def _row_count_column(model: SemanticModel) -> str:
-        public_names = {column.name for column in model.columns}
-        for hidden_key in model.key_columns:
-            public_key = hidden_key.removeprefix("__oda_")
-            if public_key in public_names:
-                return public_key
-        if model.columns:
-            return model.columns[0].name
-        raise OdaError("validation_error", f"Model {model.name!r} has no public column suitable for counting")
+    def _row_count_expression(model: SemanticModel, has_joins: bool) -> str:
+        """Count root rows without relying on a nullable public projection."""
+        if not has_joins:
+            return "COUNT(1)"
+        keys = [_column("m0", key) for key in model.key_columns]
+        if len(keys) == 1:
+            return f"COUNT(DISTINCT {keys[0]})"
+        if not keys:
+            raise OdaError("validation_error", f"Model {model.name!r} has no key suitable for linked statistics")
+        return f"COUNT(DISTINCT ({', '.join(keys)}))"
 
     def _resolve_path(self, concept: str, path: str) -> _ResolvedPath:
         if not isinstance(path, str) or not path or any(not part for part in path.split(".")):
@@ -336,9 +409,10 @@ class ExplorationOperations:
             template = self._catalog.join_template(current.name, role)
             target = self._catalog.model(navigation.target_model)
             target_alias = f"m{index}"
+            join_kind = "LEFT JOIN" if navigation.targets_per_source in {"zero_or_one", "zero_or_many"} else "JOIN"
             if template.kind == "direct":
                 joins.append(
-                    f"JOIN {_identifier(target.name)} AS {target_alias} ON "
+                    f"{join_kind} {_identifier(target.name)} AS {target_alias} ON "
                     + " AND ".join(
                         f"{_column(alias, source_key)} = {_column(target_alias, target_key)}"
                         for source_key, target_key in zip(template.source_keys, template.target_keys, strict=True)
@@ -348,7 +422,7 @@ class ExplorationOperations:
                 assert template.bridge_model is not None
                 bridge_alias = f"b{index}"
                 joins.append(
-                    f"JOIN {_identifier(template.bridge_model)} AS {bridge_alias} ON "
+                    f"{join_kind} {_identifier(template.bridge_model)} AS {bridge_alias} ON "
                     + " AND ".join(
                         f"{_column(alias, source_key)} = {_column(bridge_alias, bridge_key)}"
                         for source_key, bridge_key in zip(
@@ -357,7 +431,7 @@ class ExplorationOperations:
                     )
                 )
                 joins.append(
-                    f"JOIN {_identifier(target.name)} AS {target_alias} ON "
+                    f"{join_kind} {_identifier(target.name)} AS {target_alias} ON "
                     + " AND ".join(
                         f"{_column(bridge_alias, bridge_key)} = {_column(target_alias, target_key)}"
                         for bridge_key, target_key in zip(
@@ -369,4 +443,4 @@ class ExplorationOperations:
             alias = target_alias
         column = current.column(parts[-1])
         from_and_joins = " ".join([f"FROM {_identifier(self._catalog.model(concept).name)} AS m0", *joins])
-        return _ResolvedPath(current, alias, column, from_and_joins)
+        return _ResolvedPath(current, alias, column, from_and_joins, bool(joins))

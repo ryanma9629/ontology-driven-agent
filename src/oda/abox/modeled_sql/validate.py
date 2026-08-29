@@ -990,17 +990,37 @@ def _root_key_property_names(root: _ScopedRelation) -> frozenset[str]:
     return frozenset(key.removeprefix("__oda_") for key in root.relation.model.key_columns)
 
 
-def _count_distinct_root_key(aggregate: exp.Expression, root: _ScopedRelation) -> bool:
+def _count_distinct_root_key_columns(
+    aggregate: exp.Expression,
+    root: _ScopedRelation,
+) -> tuple[exp.Column, ...]:
+    """Return a complete root-key DISTINCT count, including generated keys.
+
+    Generated exploration statements use hidden keys only inside this aggregate
+    shape.  They remain unavailable to arbitrary user projections and filters.
+    """
     if not isinstance(aggregate, exp.Count) or not isinstance(aggregate.this, exp.Distinct):
-        return False
+        return ()
     expressions = tuple(aggregate.this.expressions)
-    if len(expressions) != 1 or not isinstance(expressions[0], exp.Column):
-        return False
-    column = expressions[0]
-    return (
-        _column_table_key(column) == root.alias
-        and _column_name_key(column) in _root_key_property_names(root)
-    )
+    if len(expressions) == 1 and isinstance(expressions[0], exp.Tuple):
+        expressions = tuple(expressions[0].expressions)
+    if not expressions or not all(isinstance(expression, exp.Column) for expression in expressions):
+        return ()
+    columns = tuple(expressions)
+    if any(_column_table_key(column) != root.alias for column in columns):
+        return ()
+    if root.relation.model is None:
+        return ()
+    names = tuple(_column_name_key(column) for column in columns)
+    hidden_keys = root.relation.model.key_columns
+    public_keys = tuple(key.removeprefix("__oda_") for key in hidden_keys)
+    if names in (hidden_keys, public_keys):
+        return columns
+    return ()
+
+
+def _count_distinct_root_key(aggregate: exp.Expression, root: _ScopedRelation) -> bool:
+    return bool(_count_distinct_root_key_columns(aggregate, root))
 
 
 def _validate_aggregate_grain(
@@ -1134,6 +1154,11 @@ def _validate_select(
     excluded = _excluded_scope_children(statement)
     if require_canonical_correlation:
         allowed_internal_columns.update(_canonical_exists_correlation(statement, scope, catalog, state))
+
+    for aggregate in _nodes_in_scope(statement, exp.AggFunc, excluded):
+        for column in _count_distinct_root_key_columns(aggregate, root):
+            if _column_name_key(column).startswith("__oda_"):
+                allowed_internal_columns.add(id(column))
 
     for column in _nodes_in_scope(statement, exp.Column, excluded):
         _resolve_column(column, scope, output_labels, frozenset(allowed_internal_columns))

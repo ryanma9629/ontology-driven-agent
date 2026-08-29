@@ -79,6 +79,7 @@ _ALLOWED_NODE_NAMES = frozenset(
         "Table",
         "TableAlias",
         "Trim",
+        "Tuple",
         "Union",
         "Upper",
         "Where",

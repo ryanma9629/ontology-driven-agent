@@ -458,6 +458,23 @@ def rewrite_modeled_sql(
     required_hidden = _required_hidden_columns(validated, root_ref_model)
     user_ctes = _user_cte_names(statement)
     models, bridges = _referenced_semantic_relations(resolved)
+    for column in statement.find_all(exp.Column):
+        if not column.name.startswith("__oda_"):
+            continue
+        alias = _column_table_key(column)
+        for relation_id, model_name in validated.model_aliases.items():
+            if relation_id.rsplit(".", 1)[-1] != alias:
+                continue
+            if column.name not in catalog.model(model_name).hidden_columns:
+                continue
+            # Exploration may use a complete generated key only inside
+            # COUNT(DISTINCT ...) to keep linked statistics at the root grain.
+            # Keep least-privilege CTE materialisation by adding that exact
+            # referenced hidden column, never every hidden mapping on a Model.
+            required_hidden.setdefault(model_name, frozenset())
+            required_hidden[model_name] = frozenset(
+                {*required_hidden[model_name], column.name}
+            )
     model_names, bridge_names = _generated_names(models, bridges, user_ctes)
     _replace_validated_relations(statement, resolved, model_names, bridge_names)
     generated = [

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import json
 
 import sqlalchemy as sa
 
+from oda.abox.modeled_sql.execute import ExecutedModeledQuery
 from oda.application.service import OdaService
 from oda.tbox.loader import parse_tbox
 
@@ -76,3 +78,160 @@ def test_stats_and_link_values_execute_as_modeled_sql() -> None:
     assert stats["rows"] == 2
     assert stats["distinct"] == 2
     assert values["values"] == [{"value": "Ada", "count": 2}]
+
+
+def _v4_service() -> OdaService:
+    """A v4 fixture with intentionally distinctive physical mapping values."""
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE physical_items (private_id INTEGER PRIMARY KEY, private_label TEXT, owner_fk INTEGER)"))
+        connection.execute(sa.text("CREATE TABLE physical_owners (owner_pk INTEGER PRIMARY KEY, owner_name TEXT)"))
+        connection.execute(sa.text("INSERT INTO physical_owners (owner_pk, owner_name) VALUES (1, 'Ada')"))
+        connection.execute(
+            sa.text("INSERT INTO physical_items (private_id, private_label, owner_fk) VALUES (1, 'shown', 1), (2, NULL, NULL), (3, NULL, NULL)")
+        )
+    tbox = parse_tbox(
+        {
+            "version": 4,
+            "object_types": {
+                "Owner": {
+                    "description": "An owner.", "source": "physical_owners",
+                    "key": {"parts": ["id"]}, "title": "name",
+                    "properties": {
+                        "id": {"type": "int", "source": "owner_pk", "visibility": "internal", "description": "Owner identity."},
+                        "name": {"type": "string", "source": "owner_name", "description": "Owner name."},
+                    },
+                },
+                "Item": {
+                    "description": "An item.", "source": "physical_items",
+                    "key": {"parts": ["id"]}, "title": "label",
+                    "properties": {
+                        "id": {"type": "int", "source": "private_id", "visibility": "internal", "description": "Item identity."},
+                        "label": {"type": "string", "source": "private_label", "description": "Item label."},
+                        "owner_key": {"type": "int", "source": "owner_fk", "visibility": "internal", "description": "Owner binding."},
+                    },
+                    "links": {
+                        "owner": {
+                            "target": "Owner", "description": "The item's owner.",
+                            "multiplicity": {"targets_per_source": "zero_or_one", "sources_per_target": "zero_or_many"},
+                            "inverse": {"name": "items", "description": "Items owned."},
+                            "binding": {"direct": {"pairs": [{"source_property": "owner_key", "target_property": "id"}]}},
+                        }
+                    },
+                    "actions": {
+                        "archive": {
+                            "description": "Archive an item.", "effect": "sql", "idempotent": True,
+                            "sql": {"statement": "UPDATE physical_items SET private_label = NULL", "write": True},
+                        }
+                    },
+                },
+            },
+        }
+    )
+    return OdaService(tbox, engine)
+
+
+def test_expand_returns_only_semantic_metadata() -> None:
+    """Removing the explicit DTO must expose the authoring-model mappings again."""
+    expansion = _v4_service().expand("Item")["concept"]
+    serialized = json.dumps(expansion, sort_keys=True)
+
+    for physical_mapping in (
+        "physical_items", "private_id", "private_label", "owner_fk", "physical_owners",
+        "owner_pk", "owner_name", "UPDATE physical_items",
+    ):
+        assert physical_mapping not in serialized
+    assert expansion["properties"] == {"label": {"type": "string", "description": "Item label."}}
+    assert expansion["links"]["owner"]["target"] == "Owner"
+    assert expansion["actions"]["archive"] == {
+        "description": "Archive an item.", "inputs": {}, "outputs": {}, "effect": "sql", "idempotent": True,
+    }
+
+
+def test_stats_count_all_rows_when_public_columns_are_nullable() -> None:
+    """Replacing COUNT(1) with a public field would undercount internal-key Models."""
+    stats = _v4_service().profile_property_stats("Item", "label")
+
+    assert stats["rows"] == 3
+    assert stats["non_null"] == 1
+    assert stats["null_rate"] == 0.6667
+
+
+def test_optional_direct_link_stats_preserve_root_rows() -> None:
+    """Changing LEFT JOIN back to JOIN would discard the Item without an owner."""
+    stats = _v4_service().profile_property_stats("Item", "owner.name")
+
+    assert stats["rows"] == 3
+    assert stats["non_null"] == 1
+    assert stats["null_rate"] == 0.6667
+
+
+def test_optional_through_link_stats_preserve_root_rows() -> None:
+    """Both hops of an optional through Link must retain an unmatched root row."""
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE physical_users (user_pk INTEGER PRIMARY KEY, label TEXT)"))
+        connection.execute(sa.text("CREATE TABLE physical_groups (group_pk INTEGER PRIMARY KEY, label TEXT)"))
+        connection.execute(sa.text("CREATE TABLE private_membership (user_fk INTEGER, group_fk INTEGER)"))
+        connection.execute(sa.text("INSERT INTO physical_users (user_pk, label) VALUES (1, 'Ada'), (2, 'Bea')"))
+        connection.execute(sa.text("INSERT INTO physical_groups (group_pk, label) VALUES (10, 'Core')"))
+        connection.execute(sa.text("INSERT INTO private_membership (user_fk, group_fk) VALUES (1, 10)"))
+    service = OdaService(parse_tbox({
+        "version": 4,
+        "object_types": {
+            "Group": {
+                "description": "A group.", "source": "physical_groups", "key": {"parts": ["id"]}, "title": "label",
+                "properties": {"id": {"type": "int", "source": "group_pk", "visibility": "internal", "description": "Identity."}, "label": {"type": "string", "description": "Label."}},
+            },
+            "User": {
+                "description": "A user.", "source": "physical_users", "key": {"parts": ["id"]}, "title": "label",
+                "properties": {"id": {"type": "int", "source": "user_pk", "visibility": "internal", "description": "Identity."}, "label": {"type": "string", "description": "Label."}},
+                "links": {"groups": {
+                    "target": "Group", "description": "User groups.",
+                    "multiplicity": {"targets_per_source": "zero_or_many", "sources_per_target": "zero_or_many"},
+                    "inverse": {"name": "users", "description": "Group users."},
+                    "binding": {"through": {"join_table": "private_membership", "source_columns": ["user_fk"], "target_columns": ["group_fk"]}},
+                }},
+            },
+        },
+    }), engine)
+
+    stats = service.profile_property_stats("User", "groups.label")
+
+    assert stats["rows"] == 2
+    assert stats["non_null"] == 1
+    assert stats["null_rate"] == 0.5
+
+
+def test_stats_omit_unsupported_boolean_and_json_extrema() -> None:
+    """PostgreSQL has no MIN/MAX aggregate for bool or json semantic values."""
+    engine = sa.create_engine("sqlite://")
+    service = OdaService(parse_tbox({
+        "version": 4,
+        "object_types": {"Flag": {
+            "description": "A feature flag.", "source": "flags", "key": {"parts": ["id"]}, "title": "enabled",
+            "properties": {
+                "id": {"type": "int", "visibility": "internal", "description": "Identity."},
+                "enabled": {"type": "boolean", "description": "Whether enabled."},
+                "payload": {"type": "json", "description": "JSON payload."},
+            },
+        }},
+    }), engine)
+    generated_sql: list[str] = []
+
+    def capture(sql: str, _parameters: dict[str, object]):
+        generated_sql.append(sql)
+        return "", "", ExecutedModeledQuery(
+            items=[{"__rows": 2, "__nn_1": 2, "__di_1": 2, "__nn_2": 1}],
+            truncated=False,
+            truncation_reasons=(),
+        )
+
+    service._exploration._query_modeled_sql = capture
+
+    stats = {column["property"]: column for column in service.profile_property_stats("Flag")["columns"]}
+
+    assert "MIN(" not in generated_sql[0] and "MAX(" not in generated_sql[0]
+    assert "min" not in stats["enabled"] and "max" not in stats["enabled"]
+    assert "min" not in stats["payload"] and "max" not in stats["payload"]
+    assert stats["payload"]["distinct"] is None
