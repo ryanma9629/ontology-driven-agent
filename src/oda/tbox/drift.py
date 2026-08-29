@@ -115,7 +115,41 @@ def check_mapping(engine: sa.Engine, tbox: TBox) -> list[MappingIssue]:
                     )
 
             for lname, link in ot.links.items():
+                if tbox.version == 4:
+                    assert link.binding is not None
+                    through = link.binding.through
+                    if through is None:
+                        # Direct bindings use declared Properties.  Their physical
+                        # columns are checked above, including internal keys.
+                        continue
+                    if not _relation_exists(conn, through.join_table):
+                        issues.append(
+                            MappingIssue(
+                                f"{base}.links.{lname}",
+                                "missing_table",
+                                f"join table {through.join_table!r} not found",
+                            )
+                        )
+                        continue
+                    for side, columns in (
+                        ("source", through.source_columns),
+                        ("target", through.target_columns),
+                    ):
+                        for column in columns:
+                            if _column_exists(conn, through.join_table, column):
+                                continue
+                            issues.append(
+                                MappingIssue(
+                                    f"{base}.links.{lname}",
+                                    "missing_column",
+                                    f"{side} column {column!r} not found on "
+                                    f"{through.join_table!r}",
+                                )
+                            )
+                    continue
+
                 source = link.source
+                assert source is not None
                 if source.via is not None:
                     if link.cardinality in ("1:1", "N:1"):
                         table = ot.source

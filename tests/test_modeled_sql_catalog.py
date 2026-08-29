@@ -225,9 +225,38 @@ def test_raw_condition_is_not_a_modeled_sql_binding(condition_tbox) -> None:
         compile_semantic_catalog(condition_tbox, "snapshot")
 
 
-def test_legacy_reciprocal_mappings_must_be_isomorphic(chinook_tbox) -> None:
-    raw = chinook_tbox.model_dump(mode="json")
-    raw["object_types"]["Album"]["links"]["artist"]["source"] = {"via": "performer_id"}
+def test_legacy_reciprocal_mappings_must_be_isomorphic() -> None:
+    raw = {
+        "version": 2,
+        "object_types": {
+            "Artist": {
+                "description": "An artist.",
+                "source": "artist",
+                "key": {"parts": ["artist_id"]},
+                "title": "artist_id",
+                "properties": {"artist_id": {"type": "int", "description": "Identity."}},
+                "links": {
+                    "albums": {
+                        "target": "Album", "cardinality": "1:N", "inverse": "artist",
+                        "description": "Artist albums.", "source": {"via": "artist_id"},
+                    }
+                },
+            },
+            "Album": {
+                "description": "An album.",
+                "source": "album",
+                "key": {"parts": ["album_id"]},
+                "title": "album_id",
+                "properties": {"album_id": {"type": "int", "description": "Identity."}},
+                "links": {
+                    "artist": {
+                        "target": "Artist", "cardinality": "N:1", "inverse": "albums",
+                        "description": "Album artist.", "source": {"via": "performer_id"},
+                    }
+                },
+            },
+        },
+    }
 
     with pytest.raises(OdaError, match="incompatible reciprocal"):
         compile_semantic_catalog(parse_tbox(raw), "snapshot")

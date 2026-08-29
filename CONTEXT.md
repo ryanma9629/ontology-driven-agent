@@ -9,7 +9,7 @@ A formal description of a domain, split into a schema layer (T-Box) and an insta
 _Avoid_: taxonomy, knowledge graph
 
 **T-Box**:
-The schema layer of an ontology — the object types, properties, links, actions, and rules. Declared declaratively (YAML/DSL) and versioned in git.
+The schema layer of an ontology — the object types, properties, links, actions, and rules. Declared declaratively in YAML and versioned in git.
 _Avoid_: schema, metamodel
 
 **A-Box**:
@@ -17,7 +17,7 @@ The instance layer of an ontology — the actual objects and the links between t
 _Avoid_: data, records
 
 **Virtual mapping**:
-The binding from a T-Box to an existing PostgreSQL schema so that A-Box instances are existing rows and no data is migrated. Projection-style: an Object Type's `source` is a table or view; a Property's source is a column, JSON path, or SQL expression; a Link's source is a foreign key, join table, property pairs, or join condition. Ontology queries are rewritten into SQL.
+The binding from a T-Box to an existing PostgreSQL schema so that A-Box instances are existing rows and no data is migrated. Projection-style: an Object Type's `source` is a table or view; a Property's source is a column, JSON path, or SQL expression; a canonical Link uses typed direct pairs or a pure-association through binding. Modeled SQL is rewritten into physical SQL.
 _Avoid_: ETL, ingestion, materialization
 
 **Typed object model**:
@@ -48,14 +48,14 @@ _Avoid_: view, table
 The constrained, read-only SQL surface over Semantic Models. It is ordinary SQL
 over business model and Property names derived from the T-Box, rather than a
 custom query language or physical database SQL.
-_Avoid_: query DSL, generated SQL
+_Avoid_: custom query language, physical SQL
 
 **Key**:
-The ordered local Properties that identify a single A-Box instance of an Object Type. In T-Box v2, every key part is a declared Property, so semantic identity is distinct from its physical PostgreSQL mapping; a key may be composite or natural.
+The ordered local Properties that identify a single A-Box instance of an Object Type. Every v4 key part is a declared Property, so semantic identity is distinct from its physical PostgreSQL mapping; a key may be composite or natural.
 _Avoid_: id, identifier, primary key
 
 **Title**:
-The local Property used as a compact human-readable label for an A-Box instance. It is distinct from the Key and required for T-Box v2 Object Types.
+The local Property used as a compact human-readable label for an A-Box instance. It is distinct from the Key and required for T-Box v4 Object Types.
 _Avoid_: display column, name field
 
 **Action**:
@@ -63,15 +63,15 @@ A named, permissioned operation on an object type with typed inputs and outputs,
 _Avoid_: method, function, command
 
 **Rule**:
-A retrievable T-Box business definition that clarifies a named business concept and its criteria. Its required authoring fields are `name` and `definition`; optional metadata includes `code`, `purpose`, `aliases`, and `domains`. Rules guide an Agent's ordinary A-Box query planning but are not independently executable and do not imply that data satisfies the definition.
+A retrievable T-Box business definition that clarifies a named business concept and its criteria. Its required authoring fields are `name` and `definition`; optional metadata includes `code`, `purpose`, `aliases`, and `domains`. Rules guide an Agent's ordinary Modeled SQL evidence gathering but are not independently executable and do not imply that data satisfies the definition.
 _Avoid_: saved query, rule trigger, database constraint, data match
 
 **Recall**:
 Discovering which T-Box concepts are relevant to the current task, by exact match plus semantic similarity. Targets the T-Box only.
 _Avoid_: lookup, search
 
-**Structured query**:
-A deterministic fetch of A-Box instances by submitting a typed query against the T-Box; results are rows, not similarity matches.
+**Modeled query**:
+A deterministic fetch of A-Box instances by submitting validated Modeled SQL against Semantic Models; results are flat rows, not similarity matches.
 _Avoid_: retrieval, recall
 
 **T-Box snapshot**:

@@ -1,18 +1,18 @@
 # ontology-driven-agent
 
 Oda is an ontology service layer for agents. It lets an agent discover the
-business concepts in a T-Box, retrieve grounded A-Box evidence from PostgreSQL,
-plan analytical queries, and invoke permissioned actions through a stable tool
+business concepts in a T-Box, retrieve grounded A-Box evidence through
+read-only Modeled SQL, and invoke permissioned actions through a stable tool
 contract. Semantic Rules [experimental] are retrievable business definitions
-that guide normal A-Box planning; Oda does not execute Rules as a separate rule
-engine.
+that guide ordinary Modeled SQL evidence gathering; Oda does not execute Rules
+as a separate rule engine.
 
 The main product form is an MCP / REST backend. The Web and CLI demo agent are
 reference front-ends for testing the service locally.
 
 Oda is currently a working framework and demo for an ontology service layer,
 not a complete industrial-grade ontology platform. It intentionally focuses on
-the core service contract, T-Box grounding, safe DSL-based A-Box access, and
+the core service contract, T-Box grounding, safe Modeled SQL A-Box access, and
 local reproducibility; production hardening and broader backend coverage should
 be added according to deployment needs.
 
@@ -84,7 +84,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks T-Box/A-Box/pgvector
-readiness, lists the 9 tools, and runs one `find_ontology_entities` call.
+readiness, lists the 8 tools, and runs one `find_ontology_entities` call.
 
 ## Run the service
 
@@ -118,13 +118,13 @@ uv run oda mcp \
 
 ## What agents get
 
-Oda exposes 9 ontology tools:
+Oda exposes 8 ontology tools:
 
 | Area | Tools |
 |---|---|
 | Discover | `find_ontology_entities`, `list_ontology_entities`, `find_properties` |
 | Understand | `get_ontology_entity`, `find_entity_paths`, `inspect_abox` |
-| Analyze | `plan_abox_query`, `query_abox` |
+| Analyze | `query_abox` (read-only Modeled SQL) |
 | Act | `invoke_action` |
 
 The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).

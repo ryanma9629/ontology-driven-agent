@@ -1,7 +1,7 @@
 """Read-only T-Box and A-Box exploration through the Modeled SQL catalog.
 
 Exploration generates fixed, bounded Modeled SQL from an immutable catalog. It
-never compiles a caller-provided DSL or accesses physical mappings directly.
+never compiles caller-provided SQL or accesses physical mappings directly.
 """
 
 from __future__ import annotations

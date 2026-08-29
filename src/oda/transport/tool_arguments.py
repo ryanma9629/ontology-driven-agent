@@ -35,12 +35,12 @@ def normalize_tool_arguments(tool: str, arguments: Mapping[str, Any]) -> dict[st
 
 
 def normalize_query_abox_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Reject the retired DSL wrapper instead of translating it to SQL."""
+    """Reject the retired structured-query wrapper instead of translating it."""
     raw = dict(arguments)
     if "query" in raw:
         raise OdaError(
             "validation_error",
-            "query_abox no longer accepts the structured query DSL.",
+            "query_abox no longer accepts a structured query object.",
             "Pass Modeled SQL as sql plus a separate parameters object; use get_ontology_entity to inspect Models and Links first.",
         )
     return raw

@@ -114,17 +114,15 @@ pool behavior.
 
 ```yaml
 query:
-  max_depth: 4
   max_rows: 100
   max_offset: 10000
-  max_projection_columns: 30
-  max_traverse_links: 4
-  max_deferred_traverse_rows: 500
   max_response_bytes: 1048576
 ```
 
-Static excesses return `query_too_expensive`. Runtime trimming returns
-`truncated: true` with `truncation_reasons`.
+Modeled SQL validates every `LIMIT` against `max_rows` and every `OFFSET`
+against `max_offset`; excesses return `query_too_expensive`. The executor also
+enforces the row and response-byte budgets and returns `truncated: true` when
+it trims a response.
 
 ## Rate limits
 

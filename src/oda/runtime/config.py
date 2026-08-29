@@ -3,7 +3,7 @@
 Precedence (highest wins):
 
 1. Environment variables ``ODA_<SECTION>_<KEY>`` (e.g.
-   ``ODA_RECALL_THRESHOLD``, ``ODA_QUERY_MAX_DEPTH``)
+   ``ODA_RECALL_THRESHOLD``, ``ODA_QUERY_MAX_ROWS``)
 2. YAML config file (default ``./oda.config.yaml``; override with
    ``--config`` or ``ODA_CONFIG``)
 3. Code defaults below
@@ -18,7 +18,7 @@ import os
 from typing import Optional, Type
 
 import yaml
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 _SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "rate_limit", "agent", "embedding", "chat")
 
@@ -40,12 +40,12 @@ class RecallConfig(BaseModel):
 
 
 class QueryConfig(BaseModel):
-    max_depth: int = Field(default=4, ge=0)
+    """Budgets for validated read-only Modeled SQL execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
     max_rows: int = Field(default=100, ge=1)
     max_offset: int = Field(default=10000, ge=0)
-    max_projection_columns: int = Field(default=30, ge=1)
-    max_traverse_links: int = Field(default=4, ge=0)
-    max_deferred_traverse_rows: int = Field(default=500, ge=1)
     max_response_bytes: int = Field(default=1048576, ge=1)
 
 

@@ -1,7 +1,7 @@
 # A T-Box for the Chinook sample database (README: Test environment).
 # Models ten Chinook business object types. The playlist_track association is
 # represented as a bidirectional Playlist/Track M:N link, not an object type.
-version: 3
+version: 4
 
 domains:
   catalog: "The music catalog: artists, albums, tracks, genres, formats."
@@ -24,14 +24,6 @@ object_types:
       name:
         type: string
         description: "The artist's name."
-    links:
-      albums:
-        target: Album
-        cardinality: "1:N"
-        inverse: artist
-        description: "Albums released by this artist."
-        source: { via: artist_id }
-
   Album:
     description: "A collection of tracks released under a title."
     domain: catalog
@@ -46,19 +38,26 @@ object_types:
       title:
         type: string
         description: "The album title."
+      artist_key:
+        type: int
+        source: artist_id
+        visibility: internal
+        description: "Internal binding key for the album artist."
     links:
       artist:
         target: Artist
-        cardinality: "N:1"
-        inverse: albums
         description: "The artist who released this album."
-        source: { via: artist_id }
-      tracks:
-        target: Track
-        cardinality: "1:N"
-        inverse: album
-        description: "Tracks on this album."
-        source: { via: album_id }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: albums
+          description: "Albums released by this artist."
+        binding:
+          direct:
+            pairs:
+              - source_property: artist_key
+                target_property: artist_id
 
   Track:
     description: "A single piece of music."
@@ -90,37 +89,64 @@ object_types:
         type: boolean
         description: "Whether the track is free (price zero)."
         source: "unit_price = 0"
+      album_key:
+        type: int
+        source: album_id
+        visibility: internal
+        description: "Internal binding key for the track album."
+      genre_key:
+        type: int
+        source: genre_id
+        visibility: internal
+        description: "Internal binding key for the track genre."
+      media_type_key:
+        type: int
+        source: media_type_id
+        visibility: internal
+        description: "Internal binding key for the track format."
     links:
       album:
         target: Album
-        cardinality: "N:1"
-        inverse: tracks
         description: "The album this track appears on."
-        source: { via: album_id }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: tracks
+          description: "Tracks on this album."
+        binding:
+          direct:
+            pairs:
+              - source_property: album_key
+                target_property: album_id
       genre:
         target: Genre
-        cardinality: "N:1"
-        inverse: tracks
         description: "The genre of this track."
-        source: { via: genre_id }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: tracks
+          description: "Tracks in this genre."
+        binding:
+          direct:
+            pairs:
+              - source_property: genre_key
+                target_property: genre_id
       media_type:
         target: MediaType
-        cardinality: "N:1"
-        inverse: tracks
         description: "The format this track is stored as."
-        source: { via: media_type_id }
-      playlists:
-        target: Playlist
-        cardinality: "M:N"
-        inverse: tracks
-        description: "Playlists that include this track."
-        source: { join_table: chinook.playlist_track, left: track_id, right: playlist_id }
-      invoice_lines:
-        target: InvoiceLine
-        cardinality: "1:N"
-        inverse: track
-        description: "Invoice lines selling this track."
-        source: { via: track_id }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: tracks
+          description: "Tracks stored in this format."
+        binding:
+          direct:
+            pairs:
+              - source_property: media_type_key
+                target_property: media_type_id
     actions:
       rename:
         description: "Rename this track."
@@ -173,14 +199,6 @@ object_types:
       name:
         type: string
         description: "The genre name."
-    links:
-      tracks:
-        target: Track
-        cardinality: "1:N"
-        inverse: genre
-        description: "Tracks in this genre."
-        source: { via: genre_id }
-
   MediaType:
     description: "The format a track is stored as."
     domain: catalog
@@ -195,14 +213,6 @@ object_types:
       name:
         type: string
         description: "The format name."
-    links:
-      tracks:
-        target: Track
-        cardinality: "1:N"
-        inverse: media_type
-        description: "Tracks stored in this format."
-        source: { via: media_type_id }
-
   Playlist:
     description: "A curated list of tracks."
     domain: catalog
@@ -220,10 +230,18 @@ object_types:
     links:
       tracks:
         target: Track
-        cardinality: "M:N"
-        inverse: playlists
         description: "Tracks in this playlist."
-        source: { join_table: chinook.playlist_track, left: playlist_id, right: track_id }
+        multiplicity:
+          targets_per_source: zero_or_many
+          sources_per_target: zero_or_many
+        inverse:
+          name: playlists
+          description: "Playlists that include this track."
+        binding:
+          through:
+            join_table: chinook.playlist_track
+            source_columns: [playlist_id]
+            target_columns: [track_id]
     actions:
       rename:
         description: "Rename this playlist."
@@ -298,19 +316,26 @@ object_types:
       email:
         type: string
         description: "Contact email."
+      support_rep_key:
+        type: int
+        source: support_rep_id
+        visibility: internal
+        description: "Internal binding key for the assigned support employee."
     links:
-      invoices:
-        target: Invoice
-        cardinality: "1:N"
-        inverse: customer
-        description: "Invoices issued to this customer."
-        source: { via: customer_id }
       support_rep:
         target: Employee
-        cardinality: "N:1"
-        inverse: customers
         description: "The support employee assigned to this customer."
-        source: { via: support_rep_id }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: customers
+          description: "Customers this employee supports."
+        binding:
+          direct:
+            pairs:
+              - source_property: support_rep_key
+                target_property: employee_id
     actions:
       lookup_invoices:
         description: "List the invoices issued to this customer (read-only)."
@@ -363,19 +388,26 @@ object_types:
       total:
         type: decimal
         description: "Total amount billed."
+      customer_key:
+        type: int
+        source: customer_id
+        visibility: internal
+        description: "Internal binding key for the billed customer."
     links:
       customer:
         target: Customer
-        cardinality: "N:1"
-        inverse: invoices
         description: "The customer billed."
-        source: { via: customer_id }
-      lines:
-        target: InvoiceLine
-        cardinality: "1:N"
-        inverse: invoice
-        description: "Line items on this invoice."
-        source: { via: invoice_id }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: invoices
+          description: "Invoices issued to this customer."
+        binding:
+          direct:
+            pairs:
+              - source_property: customer_key
+                target_property: customer_id
   InvoiceLine:
     description: "One purchased item on an invoice."
     domain: sales
@@ -393,19 +425,45 @@ object_types:
       quantity:
         type: int
         description: "How many units were sold."
+      invoice_key:
+        type: int
+        source: invoice_id
+        visibility: internal
+        description: "Internal binding key for the parent invoice."
+      track_key:
+        type: int
+        source: track_id
+        visibility: internal
+        description: "Internal binding key for the sold track."
     links:
       invoice:
         target: Invoice
-        cardinality: "N:1"
-        inverse: lines
         description: "The invoice this line belongs to."
-        source: { via: invoice_id }
+        multiplicity:
+          targets_per_source: exactly_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: lines
+          description: "Line items on this invoice."
+        binding:
+          direct:
+            pairs:
+              - source_property: invoice_key
+                target_property: invoice_id
       track:
         target: Track
-        cardinality: "N:1"
-        inverse: invoice_lines
         description: "The track sold."
-        source: { via: track_id }
+        multiplicity:
+          targets_per_source: exactly_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: invoice_lines
+          description: "Invoice lines selling this track."
+        binding:
+          direct:
+            pairs:
+              - source_property: track_key
+                target_property: track_id
 
   # --------------------------------------------------------------- support
   Employee:
@@ -462,25 +520,26 @@ object_types:
       email:
         type: string
         description: "Work email."
+      reports_to_key:
+        type: int
+        source: reports_to
+        visibility: internal
+        description: "Internal binding key for the employee's manager."
     links:
-      customers:
-        target: Customer
-        cardinality: "1:N"
-        inverse: support_rep
-        description: "Customers this employee supports."
-        source: { via: support_rep_id }
       reports_to:
         target: Employee
-        cardinality: "N:1"
-        inverse: direct_reports
         description: "The manager this employee reports to."
-        source: { via: reports_to }
-      direct_reports:
-        target: Employee
-        cardinality: "1:N"
-        inverse: reports_to
-        description: "Employees who report to this employee."
-        source: { via: reports_to }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: direct_reports
+          description: "Employees who report to this employee."
+        binding:
+          direct:
+            pairs:
+              - source_property: reports_to_key
+                target_property: employee_id
 
 rules:
   high_value_invoice:

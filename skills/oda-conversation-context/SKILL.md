@@ -14,11 +14,11 @@ search. Prefer the most recent compatible result, but preserve its scope:
 - the relevant T-Box definitions and Rule interpretations.
 
 Translate “these customers” or “those transactions” into the exact prior set
-or filter, then use that binding in the next `query_abox` or
-`plan_abox_query` request. Keep a reference to the query evidence, not merely
-the prose answer. When the prior result was truncated, sampled, ambiguous, or
-from a different entity type, say so and ask for clarification or rerun a
-properly scoped query.
+or filter, then carry that binding into the next `query_abox` Modeled SQL
+statement. Keep a reference to the SQL and its evidence, not merely the prose
+answer. When the prior result was truncated, sampled, ambiguous, or from a
+different entity type, say so and ask for clarification or rerun a properly
+scoped query.
 
 Do not silently widen a prior cohort to the whole A-Box, substitute a related
 but different cohort, or carry state into a new user session. A new question

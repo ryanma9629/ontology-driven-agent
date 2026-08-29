@@ -12,7 +12,7 @@ uv run oda serve \
   --api-key dev
 ```
 
-REST exposes the same 9 ontology tools at `POST /tools/<tool-name>`.
+REST exposes the same 8 ontology tools at `POST /tools/<tool-name>`.
 
 Useful endpoints:
 
@@ -76,8 +76,8 @@ the service boundary only; it does not query business data or evaluate Rules.
 
 Rules are T-Box business definitions, not an executable rule engine. Agents
 discover them with `find_ontology_entities`, inspect them with
-`get_ontology_entity`, and use their definitions when planning ordinary A-Box
-queries. Rule retrieval has no independent database execution, pagination,
+`get_ontology_entity`, and use their definitions when writing ordinary Modeled
+SQL A-Box queries. Rule retrieval has no independent database execution, pagination,
 runtime budget, or Rule-specific metrics.
 
 ## Metrics and alerts

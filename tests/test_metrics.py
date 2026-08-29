@@ -45,7 +45,11 @@ def test_metrics_registry_renders_prometheus_format() -> None:
 
 def test_tool_calls_and_errors_recorded(client) -> None:
     _post(client, "/tools/find_ontology_entities", {"query": "bill"})
-    _post(client, "/tools/query_abox", {"query": {"select": "Nope"}})
+    _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT nope.id AS id FROM Nope AS nope LIMIT 1", "parameters": {}},
+    )
     rendered = client.get("/metrics").text
     assert 'oda_tool_calls_total{ok="true",tool="find_ontology_entities"} 1' in rendered
     assert 'oda_tool_calls_total{ok="false",tool="query_abox"} 1' in rendered
@@ -56,7 +60,11 @@ def test_tool_calls_and_errors_recorded(client) -> None:
 
 
 def test_query_rows_metric(client) -> None:
-    _post(client, "/tools/query_abox", {"query": {"select": "Employee"}})
+    _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT e.employee_id AS employee_id FROM Employee AS e LIMIT 100", "parameters": {}},
+    )
     assert 'oda_query_rows_total{tool="query_abox"} 8' in client.get("/metrics").text
 
 
@@ -87,44 +95,11 @@ def test_runtime_truncation_is_counted_by_reason(engine) -> None:
     body = _post(
         client,
         "/tools/query_abox",
-        {"query": {"select": "Invoice", "project": ["billing_address"], "limit": 5}},
+        {"sql": "SELECT i.billing_address AS billing_address FROM Invoice AS i LIMIT 5", "parameters": {}},
     ).json()
 
     assert "response_bytes" in body["data"]["truncation_reasons"]
     assert 'oda_query_truncations_total{reason="response_bytes"} 1' in client.get("/metrics").text
-
-
-def test_deferred_traverse_metric_does_not_export_a_tbox_link_name(engine) -> None:
-    from oda.runtime.config import OdaConfig
-    from oda.runtime.metrics import reset_metrics
-
-    reset_metrics()
-    registry = TenantRegistry()
-    registry.register_service(
-        API_KEY,
-        OdaService(
-            load_tbox("examples/chinook/tbox.yaml"),
-            engine,
-            config=OdaConfig(query={"max_deferred_traverse_rows": 1}),
-        ),
-    )
-    client = TestClient(create_app(registry))
-
-    _post(
-        client,
-        "/tools/query_abox",
-        {
-            "query": {
-                "select": "Invoice",
-                "where": {"invoice_id": 1},
-                "traverse": [{"link": "lines", "project": ["quantity"]}],
-            }
-        },
-    )
-
-    rendered = client.get("/metrics").text
-    assert 'oda_query_truncations_total{reason="deferred_traverse_rows"} 1' in rendered
-    assert "deferred_traverse_rows:lines" not in rendered
 
 
 def test_request_logging_is_structured_json(client, caplog) -> None:
@@ -190,7 +165,7 @@ def test_query_budget_rejection_metric_has_only_budget_label(client) -> None:
     body = _post(
         client,
         "/tools/query_abox",
-        {"query": {"select": "Invoice", "offset": 10001}},
+        {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1 OFFSET 10001", "parameters": {}},
     ).json()
 
     assert body["error"]["code"] == "query_too_expensive"

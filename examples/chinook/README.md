@@ -150,7 +150,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks the T-Box/A-Box/pgvector
-readiness, lists the 9 MCP tools, and runs one `find_ontology_entities` call.
+readiness, lists the 8 MCP tools, and runs one `find_ontology_entities` call.
 
 Copy the generated JSON into Claude Desktop, Cursor, pi, or another
 MCP-capable client's configuration file. You can also start from

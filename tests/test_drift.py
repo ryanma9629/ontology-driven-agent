@@ -45,10 +45,10 @@ def test_missing_column_reported(engine, tmp_path) -> None:
 
 def test_missing_fk_column_reported(engine, tmp_path) -> None:
     tbox = load_tbox("examples/chinook/tbox.yaml")
-    tbox.object_types["Invoice"].links["customer"].source.via = "no_such_fk"
+    tbox.object_types["Invoice"].properties["customer_key"].source = "no_such_fk"
     issues = check_mapping(engine, tbox)
     paths = [i.path for i in issues]
-    assert "object_types.Invoice.links.customer" in paths
+    assert "object_types.Invoice.properties.customer_key" in paths
 
 
 def test_jsonpath_base_column_checked(engine, tmp_path) -> None:
@@ -82,7 +82,7 @@ def test_jsonpath_base_column_checked(engine, tmp_path) -> None:
 
 def test_missing_join_table_reported(engine, tmp_path) -> None:
     tbox = load_tbox("examples/chinook/tbox.yaml")
-    tbox.object_types["Playlist"].links["tracks"].source.join_table = "no_join_table"
+    tbox.object_types["Playlist"].links["tracks"].binding.through.join_table = "no_join_table"
     issues = check_mapping(engine, tbox)
     assert "object_types.Playlist.links.tracks" in [i.path for i in issues]
 

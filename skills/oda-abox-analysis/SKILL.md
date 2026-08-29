@@ -8,9 +8,16 @@ description: Use when answering a data-backed lookup, comparison, ranking, trend
 First ground entities and properties with `oda-ontology-discovery` when their
 meaning or relationship is not already known.
 
-Use `query_abox` for a direct, well-scoped lookup. Use `plan_abox_query` for
-multi-entity analysis, aggregation, comparison, or dependent stages; execute
-its validated workflow rather than replacing it with guessed query structure.
+Use `query_abox` with one read-only Modeled SQL statement. Write exact Model
+and public Property names returned by ontology discovery, qualify each column,
+give every output an explicit `AS` alias, and pass values in a separate
+`parameters` object. Use the exact generated Link join fragment from
+`get_ontology_entity`; do not invent a physical foreign key or alter its
+`JOIN ... ON` predicate.
+
+For multi-entity analysis, aggregation, comparison, or dependent stages, use
+ordinary SQL joins, correlated `EXISTS`, subqueries, or non-recursive CTEs.
+Protect root grain before aggregating a root measure after a to-many join.
 
 Use `inspect_abox` only when evidence about a property is needed before
 filtering or grouping: `sample` for shape, `stats` for coverage/range, and
@@ -26,5 +33,5 @@ simplify, choose a different valid approach, or state the missing capability;
 never repeat the same failing call. Report observed data separately from
 interpretation and recommendations.
 
-Example: “does duration affect sales?” needs a grouped comparison or a
-planned analysis, not a sample of tracks and an unsupported causal claim.
+Example: “does duration affect sales?” needs a grouped Modeled SQL comparison,
+not a sample of tracks and an unsupported causal claim.

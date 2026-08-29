@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 from oda.runtime.config import load_config
 
 
@@ -15,9 +18,10 @@ def test_defaults_without_file_or_env(monkeypatch) -> None:
     config = load_config(path="/nonexistent.yaml")
     assert config.recall.threshold == 0.4
     assert config.recall.token_budget == 2000
-    assert config.query.max_depth == 4
     assert config.query.max_rows == 100
     assert config.query.max_offset == 10000
+    assert not hasattr(config.query, "max_depth")
+    assert not hasattr(config.query, "max_traverse_links")
     assert config.engine.pool_size == 5
     assert config.rate_limit.requests_per_minute == 120
     assert config.agent.max_parallel_tools == 4
@@ -34,7 +38,7 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
         "  threshold: 0.55\n"
         "  top_k: 12\n"
         "query:\n"
-        "  max_depth: 6\n"
+        "  max_rows: 60\n"
         "  max_response_bytes: 2048\n"
         "rate_limit:\n"
         "  max_concurrent_queries: 2\n"
@@ -46,10 +50,18 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
     assert config.recall.threshold == 0.55
     assert config.recall.top_k == 12
     assert config.recall.token_budget == 2000  # untouched default
-    assert config.query.max_depth == 6
+    assert config.query.max_rows == 60
     assert config.query.max_response_bytes == 2048
     assert config.rate_limit.max_concurrent_queries == 2
     assert config.agent.max_parallel_tools == 8
+
+
+def test_retired_query_dsl_budgets_are_rejected(tmp_path) -> None:
+    path = tmp_path / "oda.yaml"
+    path.write_text("query:\n  max_traverse_links: 1\n")
+
+    with pytest.raises(ValidationError, match="max_traverse_links"):
+        load_config(str(path))
 
 
 def test_example_configuration_file_is_loadable(monkeypatch) -> None:
@@ -88,15 +100,15 @@ def test_env_overrides_yaml(monkeypatch, tmp_path) -> None:
     assert config.recall.threshold == 0.75  # env wins over yaml
 
 
-def test_env_uses_section_key_names(monkeypatch) -> None:
-    monkeypatch.setenv("ODA_QUERY_MAX_DEPTH", "8")
+def test_env_uses_active_section_key_names(monkeypatch) -> None:
+    monkeypatch.setenv("ODA_QUERY_MAX_ROWS", "80")
     monkeypatch.setenv("ODA_SERVICE_SAMPLE_LIMIT", "9")
     monkeypatch.setenv("ODA_AGENT_CHAT_TIMEOUT", "60")
     monkeypatch.setenv("ODA_ENGINE_POOL_SIZE", "7")
     monkeypatch.setenv("ODA_QUERY_MAX_OFFSET", "123")
     monkeypatch.setenv("ODA_RATE_LIMIT_ENABLED", "false")
     config = load_config(path="/nonexistent.yaml")
-    assert config.query.max_depth == 8
+    assert config.query.max_rows == 80
     assert config.service.sample_limit == 9
     assert config.agent.chat_timeout == 60.0
     assert config.engine.pool_size == 7

@@ -34,7 +34,7 @@ The same source table can support several business concepts, and a concept shoul
 ## Minimal shape
 
 ```yaml
-version: 2
+version: 4
 domains:
   sales: "Customers, invoices, and commercial activity."
 object_types:
@@ -51,13 +51,6 @@ object_types:
         type: string
         description: "The customer's display name."
         source: "first_name || ' ' || last_name"
-    links:
-      invoices:
-        target: Invoice
-        cardinality: "1:N"
-        inverse: customer
-        description: "Invoices issued to this customer."
-        source: {via: customer_id}
   Invoice:
     description: "A bill issued for a customer's purchase."
     domain: sales
@@ -67,13 +60,26 @@ object_types:
     properties:
       invoice_id: {type: int, description: "Stable invoice identity."}
       total: {type: decimal, description: "Total amount billed."}
+      customer_key:
+        type: int
+        source: customer_id
+        visibility: internal
+        description: "Internal binding key for the billed customer."
     links:
       customer:
         target: Customer
-        cardinality: "N:1"
-        inverse: invoices
         description: "The customer billed by this invoice."
-        source: {via: customer_id}
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: invoices
+          description: "Invoices issued to this customer."
+        binding:
+          direct:
+            pairs:
+              - source_property: customer_key
+                target_property: customer_id
 ```
 
 ## Object types
@@ -82,26 +88,26 @@ Use PascalCase object type names. Each object type needs a business `description
 
 ## Properties
 
-Use snake_case property names. A property has a scalar `type` such as `string`, `int`, `decimal`, `datetime`, `boolean`, `uuid`, `enum`, or `json`, plus a business `description`. Use `source` only when the source expression or column differs from the property name. Do not expose technical fields unless necessary for an answer or attribution.
+Use snake_case property names. A property has a scalar `type` such as `string`, `int`, `decimal`, `datetime`, `boolean`, `uuid`, `enum`, or `json`, plus a business `description`. Use `source` only when the source expression or column differs from the property name. Public Properties are recallable and projectable in Modeled SQL. Use `visibility: internal` only for a key or a typed direct-Link binding; internal Properties are never recalled or projected.
 
 ## Links
 
-Links are semantic relationships between object types. Every link needs `target`, `cardinality`, `description`, and `source`; add `inverse` where users naturally ask questions in both directions.
+Links are semantic relationships between object types. In T-Box v4, declare each relationship exactly once on its canonical owner. It needs `target`, `description`, two-sided `multiplicity`, an object-form `inverse`, and one `binding`. The inverse navigation is generated for the target; do not declare a reciprocal Link.
 
-Supported source forms include `{via: fk_column}`, `{join_table: table_name, left: source_id, right: target_id}`, `{pairs: [{source_property, target_property}]}`, and `{condition: "..."}` as an escape hatch. Prefer names such as `customer`, `invoices`, `tracks`, or `support_rep` over physical foreign-key names.
+Use `binding.direct.pairs` for ordered, typed Property equalities. Use `binding.through` for a pure association table, whose `source_columns` and `target_columns` follow the source and target key order. If the association has business fields, lifecycle, or policies, make it an Object Type with two Links instead. Raw SQL conditions, `via`, and independent reciprocal mappings are legacy-only and cannot be authored in v4. Prefer business roles such as `customer`, `invoices`, `tracks`, or `support_rep` over physical foreign-key names.
 
 ## Actions
 
 Actions expose permissioned operations. Each action needs a `description`, `effect` (`sql` or `http`), matching backend configuration, and explicit `idempotent` behavior for writes. Describe inputs and outputs. Use `dry_run` through `invoke_action` for previews; write actions are approval-gated unless policy permits them.
 
-## Rules (T-Box v3) [experimental]
+## Rules (T-Box v4) [experimental]
 
-A Rule is a retrievable business definition. It gives an agent a shared and precise interpretation of a domain term, then the agent uses ordinary `plan_abox_query` and `query_abox` calls to obtain data evidence. Rules are not independently executable and do not introduce a second condition language.
+A Rule is a retrievable business definition. It gives an agent a shared and precise interpretation of a domain term, then the agent writes ordinary Modeled SQL with `query_abox` to obtain data evidence. Rules are not independently executable and do not introduce a second condition language.
 
-Rules require `version: 3`; v1 and v2 T-Boxes remain readable but cannot declare top-level `rules`. Rule map keys use `snake_case` and are the canonical identifiers used by tools. `name` and `definition` are required; `code`, `purpose`, `aliases`, and `domains` are optional.
+Rules require version 3 or later; new canonical Link authoring uses `version: 4`. Rule map keys use `snake_case` and are the canonical identifiers used by tools. `name` and `definition` are required; `code`, `purpose`, `aliases`, and `domains` are optional.
 
 ```yaml
-version: 3
+version: 4
 domains:
   customer: "Customer profiles and review criteria."
 object_types:
@@ -123,7 +129,7 @@ rules:
     domains: [customer]
 ```
 
-Put the complete business definition in `definition`, including relevant thresholds, period, and scope when they are part of the term. `purpose` says why the term exists; it is not a substitute for the definition. Do not embed SQL, DSL snippets, code, or evaluation instructions in Rules: the agent should discover related object types and construct a normal A-Box query using the definition as context.
+Put the complete business definition in `definition`, including relevant thresholds, period, and scope when they are part of the term. `purpose` says why the term exists; it is not a substitute for the definition. Do not embed SQL, code, or evaluation instructions in Rules: the agent should discover related object types and construct a normal Modeled SQL A-Box query using the definition as context.
 
 ## Strict validation versus linting
 

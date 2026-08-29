@@ -7,17 +7,15 @@ Status: accepted (grilling session consensus). Companion to the glossary in [`..
 Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 
 - T-Box loader/validator (`oda validate`, `oda validate --strict`) — §4
-- Backend-neutral Query DSL (`oda.abox.query`) plus the relational backend
-  compiler/executor (`oda.abox.backends.relational`) with pagination — §6, §9
+- T-Box-grounded Modeled SQL validated with SQLGlot and rewritten to PostgreSQL
+  CTEs with bounded execution — §6, §9
 - Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
-- REST + MCP transports with 9 agent-facing tools and the §8 envelope — §7, §8
+- REST + MCP transports with 8 agent-facing tools and the §8 envelope — §7, §8
 - T-Box/A-Box retrieval: `find_entity_paths` (path search), `find_properties` (field ownership),
   `list_ontology_entities` (domain and ontology browsing), `inspect_abox` (samples, value domains, and data-shape statistics),
-  `plan_abox_query` (grounded query authoring),
   `query_abox.digest` (result summary) — §7
-- Query DSL: aggregation (`group_by`/`aggregate`/`having`), `top_n` per group,
-  `distinct`, `median`, cross-row metric comparison (`compare`/`where_compare`),
-  1:N/M:N N+1 traverse — §6
+- Modeled SQL: explicit joins, `EXISTS`, aggregation, subqueries, CTEs, and
+  window functions within a read-only semantic profile — §6
 - Multi-tenancy with API-key auth (`ODA_TENANTS`) — §12
 - Action audit (writes mandatory, failures recorded via savepoints), approval flow (`oda approvals`), idempotency keys — §10, §13, ADR-0006
 - Snapshot registry + GC (`oda index`, `oda snapshots`) — §11, ADR-0005
@@ -63,8 +61,9 @@ Deviations from this document, as implemented:
 
 - **`internal_error` error code added** — the §8 list gains one code for unexpected failures; `db_error` is reserved for database-originated errors and is always sanitized.
 - **`http_error` error code added** — HTTP action failures (transport errors, non-2xx responses) use this code; it is never sanitized.
-- **Inline `traverse` only for 1:1/N:1 links**; 1:N/M:N traversal is executed
-  as a follow-up (N+1) query and returned as a list under the link name.
+- **Flat Modeled SQL results only** — relationship navigation uses explicit
+  canonical joins or correlated subqueries; nested traversal response shaping
+  is not part of the read profile.
 - **Filtering by the instance key is always allowed** even when the key is not a declared property.
 - **Exact-match vocabulary is `name` + `aliases` only** — property/link/action names participate semantically, never as exact hits (prevents a query word that coincides with a link name from hijacking the top slot).
 - **Domain browsing is folded into `list_ontology_entities(include_domains=true)`**.
@@ -78,9 +77,9 @@ Deviations from this document, as implemented:
 
 ontology-driven-agent is a **general-purpose, ontology-driven agent** product. It lets an agent query a project's ontology at runtime and inject the relevant schema and data into its context, so the agent can write reports, make decisions, and call tools grounded in a shared domain model.
 
-It is **not** a natural-language-to-SQL / text-to-SQL product. The ontology is the agent's *world model*, not a thin BI semantic layer. ontology-driven-agent is agent-agnostic: it hosts no agent of its own and integrates with any agent that can call tools.
+It is **not** a standalone natural-language-to-physical-SQL product. The ontology is the agent's *world model*, not a thin BI semantic layer. An agent grounds its question in the T-Box before it writes Modeled SQL; Oda remains agent-agnostic and hosts no agent of its own.
 
-**In scope (v1)**: object types, properties, links, actions, and experimental Rules; projection-style virtual mapping onto an existing PostgreSQL schema; hybrid (exact + semantic) recall over the T-Box; deterministic structured queries over the A-Box; permissioned actions.
+**In scope (v1)**: object types, properties, links, actions, and experimental Rules; projection-style virtual mapping onto an existing PostgreSQL schema; hybrid (exact + semantic) recall over the T-Box; deterministic read-only Modeled SQL over the A-Box; permissioned actions.
 
 **Out of scope (v1)**: see [§14](#14-out-of-scope-v1).
 
@@ -96,7 +95,7 @@ The authoritative definitions live in [`CONTEXT.md`](../CONTEXT.md). The terms t
 | **Typed object model** | The metamodel — five primitives: Object Type, Property, Link, Action, Rule. |
 | **Virtual mapping** | Projection-style binding of a T-Box onto an existing schema; no data is migrated. |
 | **Recall** | Discovering relevant T-Box concepts by exact match + semantic similarity. T-Box only. |
-| **Structured query** | Deterministic fetch of A-Box instances via a typed query, rewritten to SQL. |
+| **Modeled SQL** | Deterministic read-only SQL over T-Box Models and public Properties, rewritten to PostgreSQL. |
 | **Concept card** | The unit returned by recall: one Object Type or Rule's compact summary. |
 | **Schema drift** | A T-Box mapping no longer matches the physical schema. |
 | **T-Box snapshot** | An immutable, content-hash-pinned version of a T-Box. |
@@ -108,10 +107,10 @@ ontology-driven-agent does not host its own agent. It is an agent-agnostic servi
 | Layer | Choice |
 |---|---|
 | Service | Python + FastAPI |
-| Mapping / query rewrite | SQLAlchemy Core (programmatic SQL; owns no schema) |
-| Schema validation | Pydantic (T-Box, DSL, tool arguments) |
+| Mapping / query rewrite | SQLGlot AST validation/rewrite + SQLAlchemy bound execution (owns no schema) |
+| Schema validation | Pydantic (T-Box and tool arguments) |
 | T-Box embeddings | pgvector, in the same PostgreSQL instance |
-| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 9 tool contracts |
+| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 8 tool contracts |
 | Embedding model | Pluggable OpenAI-compatible or deterministic hash embedder; vector dimension is probed automatically and stored in pgvector |
 
 **Deployment**: SaaS multi-tenant (`tenant_id → (oda.yaml path, PostgreSQL connection, API key)`) **and** a self-hostable image for customers who will not expose their production database to an external service. Self-hosted installs connect over local stdio or in-network HTTP.
@@ -123,7 +122,7 @@ ontology-driven-agent does not host its own agent. It is an agent-agnostic servi
 Source of truth, versioned in git. Names: **Object Type = PascalCase; Property / Link / Action = snake_case.**
 
 ```yaml
-version: 2
+version: 4
 
 domains:                          # optional; powers the opt-in domain index
   order_management: "Receiving and fulfilling orders."
@@ -135,9 +134,9 @@ object_types:
     domain: order_management                         # optional
     aliases: [purchase, sale_order]                  # optional, exact-match recall
     source: orders                                    # REQUIRED: table | view
-    key:                                             # REQUIRED in v2: ordered Property references
+    key:                                             # REQUIRED in v4: ordered Property references
       parts: [tenant_id, order_number]
-    title: order_number                              # REQUIRED in v2: human-readable Property
+    title: order_number                              # REQUIRED in v4: human-readable Property
     properties:
       tenant_id:
         type: uuid
@@ -162,19 +161,26 @@ object_types:
         type: json
         description: "Unmodeled source-system metadata."
         source: metadata
+      customer_key:
+        type: uuid
+        source: customer_id
+        visibility: internal
+        description: "Internal binding key for the customer."
     links:
       customer:
         target: Customer
-        cardinality: "N:1"                 # 1:1 | 1:N | N:1 | M:N
-        inverse: orders
         description: "Who placed this order."
-        source: { via: customer_id }       # FK
-      items:
-        target: OrderItem
-        cardinality: "1:N"
-        inverse: order
-        description: "Items included in this order."
-        source: { via: order_id }
+        multiplicity:
+          targets_per_source: zero_or_one
+          sources_per_target: zero_or_many
+        inverse:
+          name: orders
+          description: "Orders placed by this customer."
+        binding:
+          direct:
+            pairs:
+              - source_property: customer_key
+                target_property: customer_id
     actions:
       cancel:
         description: "Cancel the order and restock items."   # REQUIRED
@@ -196,11 +202,11 @@ object_types:
 
 ### Field reference
 
-**Object Type**: `description` (required), `domain`, `aliases`, `source` (required), `key`, `title`, `properties`, `links`, `actions`. In v2, `key.parts` is a non-empty ordered list of local Property names, and `title` is a local Property name. The v1 scalar `key: column_name` remains accepted only for compatibility.
+**Object Type**: `description` (required), `domain`, `aliases`, `source` (required), `key`, `title`, `properties`, `links`, `actions`. In v4, `key.parts` is a non-empty ordered list of local Property names, and `title` is a local Property name. The v1 scalar `key: column_name` remains accepted only for compatibility.
 
-**Property**: `type` (required), `source`, `description` (required), `aliases`, `values` (when `type: enum`). In v2, enum `values` is a mapping from literal to `{description, aliases?}`; the v1 list syntax remains accepted for compatibility.
+**Property**: `type` (required), `source`, `description` (required), `visibility` (`public` by default), `aliases`, `values` (when `type: enum`). Internal Properties may be keys or typed direct-Link bindings but are never recalled or projectable in Modeled SQL.
 
-**Link**: `target` (required), `cardinality` (required), `source` (required), `inverse`, `description`, `aliases`. A direct composite Link uses `source.pairs`, an ordered list of `{source_property, target_property}` pairs. An M:N composite Link uses equally sized `left` and `right` join-column lists, ordered to the source and target key parts.
+**Link (v4)**: `target` (required), `description`, `aliases`, two-sided `multiplicity`, object-form `inverse`, and one `binding`. A direct binding has ordered typed `{source_property, target_property}` pairs. A pure M:N binding has `through.join_table`, `source_columns`, and `target_columns`, ordered to the source and target keys. The inverse navigation is generated; do not declare a reciprocal Link. Versions 1–3 remain loadable only through catalog normalization.
 
 **Action**: `description` (required), `inputs`, `outputs`, `effect` (required), `idempotent`, plus exactly one of `sql` (`write`, `statement` or `procedure`) or `http` (`method`, `url`, `auth`).
 
@@ -221,112 +227,80 @@ A business concept is not assumed to equal a table. Every mapping is a projectio
 |---|---|
 | Object Type | table name · view name |
 | Property | column name · JSON path (`meta.tier`) · SQL expression (`SUM(orders.total)`) |
-| Link | foreign key `{via: col}` · join table · property pairs · join condition |
+| Link (v4) | typed direct Property pairs · pure-association `through` binding |
 
-Simple cases degrade to syntax sugar (`source: <table>`, `source: <column>`, `source: {via: <fk>}`). The escape hatch is a customer-maintained SQL view. Rationale: [`0004-projection-mapping.md`](./adr/0004-projection-mapping.md).
+Simple cases use `source: <table>` and `source: <column>` syntax. A mapping too involved for typed pairs or a pure association must be a customer-maintained SQL view. Raw Link conditions are not part of v4. Rationale: [`0004-projection-mapping.md`](./adr/0004-projection-mapping.md).
 
-### Identity and relationship mappings in v2
+### Identity and relationship mappings in v4
 
-`key.parts` is semantic identity, not a list of physical columns: every part names a local Property, whose own `source` decides how it reaches PostgreSQL. A composite direct relationship therefore makes its business equality explicit:
+`key.parts` is semantic identity, not a list of physical columns: every part names a local Property, whose own `source` decides how it reaches PostgreSQL. A canonical direct relationship declares its business equality once:
 
 ```yaml
 links:
   customer:
     target: Customer
-    cardinality: "N:1"
     description: "Customer that placed this order."
-    source:
-      pairs:
-        - { source_property: tenant_id, target_property: tenant_id }
-        - { source_property: customer_number, target_property: customer_number }
+    multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+    inverse: {name: orders, description: "Orders placed by this customer."}
+    binding:
+      direct:
+        pairs:
+          - { source_property: tenant_id, target_property: tenant_id }
+          - { source_property: customer_number, target_property: customer_number }
 ```
 
 Each pair must reference declared Properties with the same scalar type. This is the generic alternative to relationship attributes: model a relationship that needs attributes as its own Object Type and link to it.
 
-## 6. Query DSL
+## 6. Modeled SQL
 
-`query_abox` takes a JSON query over the typed object model; the service validates it against the T-Box and rewrites it to SQL.
-
-```json
-{
-  "select": "Order",
-  "where": {
-    "customer.id": "c_123",
-    "status": ["paid", "shipped"]
-  },
-  "traverse": [
-    { "link": "customer", "project": ["name"] }
-  ],
-  "project": ["amount", "status"],
-  "order_by": [{ "property": "amount", "direction": "desc" }],
-  "limit": 20
-}
-```
-
-- `select`: Object Type name (required).
-- `where`: filters keyed by property path (`link.property` supported). A scalar means equality; a list means `IN`; `{"$eq"|"$ne"|"$gt"|"$lt"|"$gte"|"$lte"|"$in"|"$contains": v}` expresses operators.
-- `traverse`: inline linked objects, each `{link, project?, select?}`. 1:1/N:1
-  links are inlined as a single nested object; 1:N/M:N links are executed as
-  a follow-up query (N+1) and returned as a list under the link name. The
-  LIMIT applies to base objects, and each item carries its full linked list.
-- `project`: properties to return. Default: key + all scalar properties.
-- `order_by`, `limit` (≤ guardrail), `offset`.
-
-Results are returned under T-Box names only — no physical column names leak.
-
-### Aggregation
-
-Analytical queries use `group_by` + `aggregate` (a `project`/`traverse` are
-forbidden in this mode; `where` filters rows before grouping, `having`
-filters groups after).
+`query_abox` accepts one read-only Modeled SQL statement and a separate named
+parameter map. A snapshot-pinned T-Box compiles to Semantic Models and
+canonical Link templates; SQLGlot parses and validates the SQL profile before
+Oda renders PostgreSQL CTEs and executes bound parameters.
 
 ```json
 {
-  "select": "Invoice",
-  "group_by": ["customer.country"],
-  "aggregate": [
-    { "function": "sum", "property": "total" },
-    { "function": "count" }
-  ],
-  "having": { "sum_total": { "$gt": 100 } },
-  "order_by": [{ "property": "sum_total", "direction": "desc" }],
-  "limit": 10
+  "sql": "SELECT i.invoice_id AS invoice_id, c.country AS country FROM Invoice AS i JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id WHERE i.invoice_date >= :from_date ORDER BY i.invoice_id LIMIT 20",
+  "parameters": {"from_date": "2026-01-01"},
+  "include_refs": true
 }
 ```
 
-- `group_by`: dotted property paths (`link.property`); the path itself is
-  the output key (e.g. `customer.country`).
-- `aggregate`: `{function: sum|avg|count|min|max|median, property?, distinct?, alias?}`.
-  `sum`/`avg`/`median` require a numeric property (`median` compiles to
-  `percentile_cont(0.5) WITHIN GROUP (ORDER BY ...)`); `count` may omit
-  `property` (`COUNT(*)`); `distinct: true` emits `COUNT(DISTINCT property)`
-  (requires a property); aliases default to `{function}_{property}` with dots
-  flattened to underscores (or `count`).
-- `top_n`: `{partition_by: [group keys], order_by: [aliases|group keys],
-  per_group: n}` — keeps the top-n rows per partition group via
-  `ROW_NUMBER()` over the aggregated result. The overall `limit` still caps
-  the total rows returned (page with the cursor for more).
-- `having`: same operator syntax as `where`, keyed by aggregate aliases.
-- `order_by` may reference group keys or aggregate aliases.
-- Results are flat rows: `{"customer.country": "USA", "sum_total": 523.06}`
-  (no nesting), with the same pagination/truncation semantics.
+Input uses T-Box Model and public Property names, not physical tables or
+columns. Every projection has an explicit alias and every column reference is
+qualified. Parameters are named and supplied separately. The profile permits a
+single `SELECT` or `UNION`, non-recursive CTEs, nested subqueries, explicit
+joins, correlated `EXISTS`, standard scalar/aggregate/window functions,
+`CASE`, casts, ordering, and bounded `LIMIT`/`OFFSET`.
+
+It rejects `SELECT *`, DML, DDL, commands, external sources, table-valued
+functions, multiple statements, physical identifiers, unqualified columns,
+internal Properties, and noncanonical join predicates. `__oda_*` keys may
+appear only in the exact `JOIN ... ON` fragment supplied for a canonical Link;
+they cannot be projected, filtered, grouped, or ordered.
+
+The outer `FROM` Model establishes root grain. Aggregating a root measure after
+a to-many Link join is rejected unless the query protects its grain with a
+pre-aggregation CTE or a semantically valid `DISTINCT`; child measures and
+child counts remain valid. Results are flat objects keyed by the explicit SQL
+aliases. The first physical target is PostgreSQL; the input profile is
+ANSI-like portable syntax, not a multi-database execution promise.
 
 ## 7. Tool contract
 
-Nine tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+Eight tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
 `get_ontology_entity` also returns `incoming_links` (reverse edges) and `row_count`.
 
 | Tool | Purpose | Returns |
 |---|---|---|
 | `find_ontology_entities` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[]}` |
 | `get_ontology_entity` | Full definition of a concept | full Object Type definition |
-| `query_abox` | Deterministic A-Box fetch (optional `digest` summary) | `{items, truncated, next_cursor?, digest?}` |
+| `query_abox` | Validated read-only Modeled SQL fetch (optional `digest` summary) | `{items, truncated, digest?, ref?}` |
 | `invoke_action` | Permissioned execution | result or approval request |
 | `find_entity_paths` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary}]}` |
 | `find_properties` | Find object types that declare a named property | `{matches: [...]}` |
 | `list_ontology_entities` | List domains, object types, or Rules [experimental] | `{domains?: [...], concepts: [...]}` |
 | `inspect_abox` | A-Box inspection with `mode=sample|stats|values` | `{items: [...]}`, property statistics, or `{values: [...]}` / `{properties: ...}` |
-| `plan_abox_query` | Compile explicit analytical hints into validated candidate DSLs or return path-disambiguation candidates | `{candidates: [{dsl, rationale, confidence}]}` or `{cannot_plan: …}` |
 
 **ConceptCard** (recall unit): `{name, domain?, description, properties: {name→type}, links: {name→{target, cardinality}}, actions: {name→summary}, score}`.
 
@@ -343,7 +317,7 @@ Error codes (machine-readable):
 
 | code | meaning |
 |---|---|
-| `validation_error` | invalid YAML, DSL, or arguments |
+| `validation_error` | invalid YAML, Modeled SQL, or arguments |
 | `unknown_concept` | unknown Object Type / Property / Link / Action |
 | `schema_drift` | mapping no longer matches the physical schema |
 | `permission_denied` | tenant or action not authorized |
@@ -367,10 +341,12 @@ Error codes (machine-readable):
 | Recall hard cap | 16 cards |
 | Exact-match priority | always — `name` + `aliases` matches rank above semantic score |
 | Query max rows | 100 |
-| Query traverse depth | ≤ 4 |
+| Query max offset | 10,000 |
 | Query statement timeout | 5 s |
 
-Over-limit queries return `{truncated: true, next_cursor}` rather than failing silently.
+An explicit SQL limit above the configured budget is rejected; a response
+trimmed by row or byte budgets returns `{truncated: true}`. Initial Modeled SQL
+has no opaque cursor.
 
 ## 10. Actions and safety
 

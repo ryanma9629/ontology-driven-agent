@@ -132,7 +132,14 @@ def test_failure_records_mark_a_failure_repaired_only_by_later_successful_same_t
 
     failures = helper._failure_records(
         [
-            ("tool_started", {"call_id": "bad", "name": "query_abox", "arguments": {"query": {}}}),
+            (
+                "tool_started",
+                {
+                    "call_id": "bad",
+                    "name": "query_abox",
+                    "arguments": {"sql": "SELECT bad.id AS id FROM Bad AS bad LIMIT 1", "parameters": {}},
+                },
+            ),
             (
                 "tool_finished",
                 {
@@ -141,7 +148,14 @@ def test_failure_records_mark_a_failure_repaired_only_by_later_successful_same_t
                     "result": {"ok": False, "error": {"code": "validation_error", "message": "bad query"}},
                 },
             ),
-            ("tool_started", {"call_id": "fixed", "name": "query_abox", "arguments": {"query": {}}}),
+            (
+                "tool_started",
+                {
+                    "call_id": "fixed",
+                    "name": "query_abox",
+                    "arguments": {"sql": "SELECT a.album_id AS album_id FROM Album AS a LIMIT 1", "parameters": {}},
+                },
+            ),
             ("tool_finished", {"call_id": "fixed", "name": "query_abox", "result": {"ok": True, "data": {}}}),
         ]
     )
@@ -150,7 +164,7 @@ def test_failure_records_mark_a_failure_repaired_only_by_later_successful_same_t
         {
             "call_id": "bad",
             "tool": "query_abox",
-            "arguments": {"query": {}},
+            "arguments": {"sql": "SELECT bad.id AS id FROM Bad AS bad LIMIT 1", "parameters": {}},
             "error_code": "validation_error",
             "message": "bad query",
             "hint": None,
@@ -173,7 +187,10 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
                     [
                         {
                             "name": "query_abox",
-                            "arguments": {"query": {"select": "Nope"}},
+                            "arguments": {
+                                "sql": "SELECT nope.id AS id FROM Nope AS nope LIMIT 1",
+                                "parameters": {},
+                            },
                         }
                     ],
                     call_id="call_bad",
@@ -186,7 +203,10 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
                     [
                         {
                             "name": "query_abox",
-                            "arguments": {"query": {"select": "Album", "limit": 1}},
+                            "arguments": {
+                                "sql": "SELECT a.album_id AS album_id FROM Album AS a LIMIT 1",
+                                "parameters": {},
+                            },
                         }
                     ],
                     call_id="call_fixed",
@@ -224,9 +244,12 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
         {
             "call_id": "call_bad",
             "tool": "query_abox",
-            "arguments": {"query": {"select": "Nope"}},
+            "arguments": {
+                "sql": "SELECT nope.id AS id FROM Nope AS nope LIMIT 1",
+                "parameters": {},
+            },
             "error_code": "unknown_concept",
-            "message": "unknown object type 'Nope'",
+            "message": "unknown semantic Model 'Nope'",
             "hint": (
                 "Use find_ontology_entities, list_ontology_entities, or find_properties to find "
                 "the exact T-Box concept/property name, then retry query_abox "

@@ -37,7 +37,7 @@ def build_digest(
     for key in columns:
         values = [item.get(key) for item in items]
         if any(isinstance(v, (dict, list)) for v in values):
-            continue  # nested (traverse) values are not distributed
+            continue  # structured values are not distributed
         counts = Counter(values)
         if 0 < len(counts) <= max_distinct and len(counts) < len(items):
             distributions[key] = [

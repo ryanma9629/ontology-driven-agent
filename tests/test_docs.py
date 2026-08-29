@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.tbox.loader import load_tbox
 
 
-def test_chinook_v3_rule_smoke_fixture_is_a_business_definition() -> None:
-    tbox = load_tbox("examples/chinook/tbox.yaml")
+def test_chinook_v4_rule_smoke_fixture_is_a_business_definition() -> None:
+    tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
     rule = tbox.rules["high_value_invoice"]
-    assert tbox.version == 3
+    assert tbox.version == 4
+    assert compile_semantic_catalog(tbox, "chinook").navigation("Customer", "invoices").is_inverse
     assert rule.name == "High-value invoice"
     assert "recorded total" in rule.definition
     assert rule.purpose
@@ -43,6 +45,22 @@ def test_generated_contract_excludes_rule_evaluation() -> None:
     contract = json.loads(Path("docs/generated/tool-contracts.json").read_text(encoding="utf-8"))
     assert "## `evaluate_rule`" not in tools
     assert all(tool["name"] != "evaluate_rule" for tool in contract["tools"])
+
+
+def test_current_guidance_uses_modeled_sql_and_has_no_query_planner() -> None:
+    current_guidance = [
+        Path("README.md"),
+        Path("CAPABILITIES.md"),
+        Path("docs/SPEC.md"),
+        Path("docs/AUTHORING_TBOX.md"),
+        Path("skills/oda-abox-analysis/SKILL.md"),
+        Path("skills/oda-conversation-context/SKILL.md"),
+    ]
+    content = "\n".join(path.read_text(encoding="utf-8") for path in current_guidance)
+
+    assert "Modeled SQL" in content
+    assert "plan_abox_query" not in content
+    assert "Query DSL" not in content
 
 
 def test_external_agent_skills_are_documented_and_rules_remain_semantic() -> None:

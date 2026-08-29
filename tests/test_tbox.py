@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from oda.tbox.loader import TBoxError, load_tbox, parse_tbox
+from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.tbox.model import TBox
 
 VALID = {
@@ -50,13 +51,15 @@ def test_minimal_valid() -> None:
     assert tbox.object_types["Order"].links["customer"].inverse is None
 
 
-def test_chinook_models_playlist_membership_bidirectionally_without_demo_actions() -> None:
+def test_chinook_v4_exposes_generated_inverse_navigation_without_demo_actions() -> None:
     assert not Path("examples/chinook.yaml").exists()
-    tbox = load_tbox("examples/chinook/tbox.yaml")
-    assert tbox.object_types["Track"].links["album"].target == "Album"
-    assert tbox.object_types["Playlist"].links["tracks"].inverse == "playlists"
-    assert tbox.object_types["Track"].links["playlists"].target == "Playlist"
-    assert tbox.object_types["Track"].links["playlists"].cardinality == "M:N"
+    tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
+    catalog = compile_semantic_catalog(tbox, "chinook")
+
+    assert tbox.version == 4
+    assert tbox.object_types["Invoice"].links["customer"].inverse.name == "invoices"
+    assert catalog.navigation("Customer", "invoices").is_inverse
+    assert catalog.navigation("Track", "playlists").is_inverse
     assert "bump_price" in tbox.object_types["Track"].actions
     assert "apply_percent_discount" not in tbox.object_types["Invoice"].actions
     assert "top_countries_by_spend" not in tbox.object_types["Invoice"].actions
@@ -66,7 +69,7 @@ def test_chinook_models_playlist_membership_bidirectionally_without_demo_actions
 
 def test_example_file_is_strict_valid() -> None:
     tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
-    assert tbox.version == 3
+    assert tbox.version == 4
     assert "high_value_invoice" in tbox.rules
 
 
@@ -78,10 +81,10 @@ def test_chinook_tbox_uses_chinook_schema_sources() -> None:
         for object_type in tbox.object_types.values()
     )
     join_tables = [
-        link.source.join_table
+        link.binding.through.join_table
         for object_type in tbox.object_types.values()
         for link in object_type.links.values()
-        if link.source.join_table is not None
+        if link.binding is not None and link.binding.through is not None
     ]
     assert join_tables
     assert all(join_table.startswith("chinook.") for join_table in join_tables)

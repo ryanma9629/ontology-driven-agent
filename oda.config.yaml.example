@@ -21,21 +21,9 @@ recall:
   hard_cap: 16          # absolute result cap
 
 query:
-  max_depth: 4          # max link-chain / join depth
   max_rows: 100         # hard row cap per query
   max_offset: 10000
-  max_projection_columns: 30
-  max_traverse_links: 4
-  max_deferred_traverse_rows: 500
   max_response_bytes: 1048576
-
-rules:
-  max_steps: 12
-  max_dependency_depth: 5
-  max_subjects_per_call: 1000
-  max_intermediate_rows: 10000
-  max_matches_per_page: 500
-  timeout_seconds: 30
 
 rate_limit:
   enabled: true

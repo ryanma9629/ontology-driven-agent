@@ -10,11 +10,11 @@ Metrics may use only bounded labels: `tool`, `ok`, experimental Rule
 evaluation `status` and `step_type`, HTTP `method`, normalized HTTP `route`,
 numeric HTTP `status`, `code`, readiness `check`, query `budget`, truncation
 `reason`, and admission `reason`. Do not add tenant IDs, API keys, request
-IDs, DSL, SQL, concepts, Rule names, object keys, or result values as metric
+IDs, Modeled SQL, concepts, Rule names, object keys, or result values as metric
 labels.
 Use the request ID in structured logs and traces to investigate an individual
 request instead. The in-process registry rejects the known sensitive label
-names `tenant`, `tenant_id`, `api_key`, `request_id`, `query`, `dsl`, `sql`,
+names `tenant`, `tenant_id`, `api_key`, `request_id`, `query`, `sql`,
 `concept`, `object_id`, `row_key`, and `value` as a regression guard.
 
 ## HTTP and tool signals
@@ -39,14 +39,13 @@ not an exported metric label.
 | `oda_readiness_check_latency_seconds` | summary count/sum | `check` | Individual readiness-check duration. |
 | `oda_rate_limited_total` | counter | `tool`, `reason` | Per-tenant in-process admission rejections. |
 | `oda_query_rows_total` | counter | `tool` | Top-level A-Box rows returned by `query_abox`. |
-| `oda_query_budget_rejections_total` | counter | `budget` | Static query rejection before DB execution: `max_offset`, `max_depth`, `max_projection_columns`, or `max_traverse_links`. |
-| `oda_query_truncations_total` | counter | `reason` | Runtime trimming class such as `row_limit`, `response_bytes`, or `deferred_traverse_rows`. |
+| `oda_query_budget_rejections_total` | counter | `budget` | Static Modeled SQL rejection before DB execution, such as `max_offset` or `max_rows`. |
+| `oda_query_truncations_total` | counter | `reason` | Runtime trimming class such as `row_limit` or `response_bytes`. |
 | `oda_recall_cards_total` | counter | `tool` | Recall cards returned to an agent. |
 | `oda_recall_exact_total` | counter | `tool` | Exact recall matches returned to an agent. |
-The response field may retain a detailed value such as
-`deferred_traverse_rows:lines`, but the metric normalizes it to
-`deferred_traverse_rows`. This prevents arbitrary T-Box link names from
-becoming metric labels in a multi-tenant deployment.
+The metric normalizes runtime trimming to a bounded reason rather than carrying
+Model or Link names. This prevents arbitrary T-Box identifiers from becoming
+metric labels in a multi-tenant deployment.
 
 ## Derived queries
 

@@ -96,7 +96,7 @@ def test_expand_exposes_model_not_physical_mapping(service: OdaService) -> None:
 def test_service_listener_receives_only_modeled_and_trusted_physical_sql(
     service: OdaService,
 ) -> None:
-    """A listener should observe the compiled path, never a caller DSL payload."""
+    """A listener observes the compiled path, never a caller SQL payload."""
     events: list[tuple[str, dict]] = []
     service.set_listener(lambda kind, payload: events.append((kind, payload)))
 
