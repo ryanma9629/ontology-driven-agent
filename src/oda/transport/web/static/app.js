@@ -226,6 +226,33 @@ function chipList(values) {
   return wrap;
 }
 
+function formatLinkMultiplicity(link) {
+  const multiplicity = link?.multiplicity;
+  if (multiplicity && typeof multiplicity === "object") {
+    const targetsPerSource = multiplicity.targets_per_source;
+    const sourcesPerTarget = multiplicity.sources_per_target;
+    if (targetsPerSource != null || sourcesPerTarget != null) {
+      return [
+        `targets/source: ${targetsPerSource ?? "—"}`,
+        `sources/target: ${sourcesPerTarget ?? "—"}`,
+      ].join(" · ");
+    }
+  }
+  return link?.cardinality || "—";
+}
+
+function formatLinkInverse(inverse) {
+  if (typeof inverse === "string") return inverse || "—";
+  if (!inverse || typeof inverse !== "object") return "—";
+
+  const parts = [];
+  if (inverse.name) parts.push(inverse.name);
+  if (inverse.description) parts.push(inverse.description);
+  const aliases = Array.isArray(inverse.aliases) ? inverse.aliases.filter(Boolean) : [];
+  if (aliases.length) parts.push(`aliases: ${aliases.join(", ")}`);
+  return parts.length ? parts.join(" · ") : "—";
+}
+
 function renderOverview(data) {
   clear(ontologyOverviewEl);
   const t = data.tbox.summary;
@@ -285,8 +312,14 @@ function renderConceptDetail(concept) {
 
   detail.appendChild(elem("div", "ontology-section-title", "links"));
   detail.appendChild(smallTable(
-    ["name", "cardinality", "target", "inverse", "description"],
-    (concept.links || []).map((l) => [l.name, l.cardinality, l.target, l.inverse || "—", l.description]),
+    ["name", "multiplicity", "target", "inverse", "description"],
+    (concept.links || []).map((l) => [
+      l.name,
+      formatLinkMultiplicity(l),
+      l.target,
+      formatLinkInverse(l.inverse),
+      l.description,
+    ]),
   ));
 
   detail.appendChild(elem("div", "ontology-section-title", "actions"));

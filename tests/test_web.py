@@ -641,6 +641,44 @@ def test_ontology_endpoint_returns_tbox_and_abox_structure(engine) -> None:
     assert "Track" in table["mapped_concepts"]
 
 
+def test_ontology_endpoint_serializes_v4_link_display_metadata_without_bindings(engine) -> None:
+    """The browser receives semantic v4 Link data, never physical bindings."""
+    body = TestClient(_fixed_app(engine)).get("/ontology").json()
+    track = next(concept for concept in body["tbox"]["concepts"] if concept["name"] == "Track")
+    album = next(link for link in track["links"] if link["name"] == "album")
+
+    assert album["multiplicity"] == {
+        "targets_per_source": "zero_or_one",
+        "sources_per_target": "zero_or_many",
+    }
+    assert album["inverse"] == {
+        "name": "tracks",
+        "description": "Tracks on this album.",
+        "aliases": [],
+    }
+    assert "cardinality" not in album
+    assert "source" not in album
+    assert "binding" not in album
+
+
+def test_ontology_link_renderer_formats_v4_objects_and_keeps_legacy_shapes() -> None:
+    """Relationship cells must never stringify a v4 Link object as [object Object]."""
+    source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")
+
+    assert "function formatLinkMultiplicity(link)" in source
+    assert '`targets/source: ${targetsPerSource ?? "—"}`' in source
+    assert '`sources/target: ${sourcesPerTarget ?? "—"}`' in source
+    assert "function formatLinkInverse(inverse)" in source
+    assert "inverse.name" in source
+    assert "inverse.description" in source
+    assert "inverse.aliases" in source
+    assert '["name", "multiplicity", "target", "inverse", "description"]' in source
+    assert "formatLinkMultiplicity(l)" in source
+    assert "formatLinkInverse(l.inverse)" in source
+    assert "link?.cardinality" in source  # legacy payload fallback
+    assert "l.inverse || \"—\"" not in source
+
+
 def test_ontology_endpoint_returns_read_only_rule_metadata(engine) -> None:
     app, created_services = _app_with_rules(engine)
     response = TestClient(app).get("/ontology")
