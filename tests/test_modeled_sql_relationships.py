@@ -137,8 +137,106 @@ def relationship_catalog():
 
 
 @pytest.fixture()
+def derived_relation_catalog():
+    """Independent Models deliberately share no asserted business Link."""
+    return compile_semantic_catalog(
+        parse_tbox(
+            {
+                "version": 4,
+                "object_types": {
+                    "Employee": {
+                        "description": "An employee.",
+                        "source": "employee",
+                        "key": {"parts": ["employee_id"]},
+                        "title": "employee_id",
+                        "properties": {
+                            "employee_id": {"type": "int", "description": "Identity."},
+                            "email": {"type": "string", "description": "Work email."},
+                        },
+                    },
+                    "Customer": {
+                        "description": "A customer.",
+                        "source": "customer",
+                        "key": {"parts": ["customer_id"]},
+                        "title": "customer_id",
+                        "properties": {
+                            "customer_id": {"type": "int", "description": "Identity."},
+                            "email": {"type": "string", "description": "Customer email."},
+                        },
+                    },
+                },
+            }
+        ),
+        "derived-relations",
+    )
+
+
+@pytest.fixture()
 def query_config() -> QueryConfig:
     return QueryConfig(max_rows=20, max_offset=50)
+
+
+def test_accepts_typed_cte_to_cte_derived_relation_comparison(derived_relation_catalog, query_config) -> None:
+    """Two labelled analytical results may compare public compatible outputs."""
+    query = parse_and_validate_modeled_sql(
+        "WITH employee_email AS (SELECT LOWER(e.email) AS email FROM Employee AS e), "
+        "customer_email AS (SELECT LOWER(c.email) AS email FROM Customer AS c) "
+        "SELECT employee_email.email AS email FROM employee_email AS employee_email "
+        "JOIN customer_email AS customer_email ON employee_email.email = customer_email.email",
+        {},
+        derived_relation_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("email",)
+    assert query.validated_joins == ()
+
+
+def test_accepts_typed_subquery_to_subquery_derived_relation_comparison(derived_relation_catalog, query_config) -> None:
+    """The same constrained comparison works for explicitly aliased subqueries."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT employee_email.email AS email "
+        "FROM (SELECT LOWER(e.email) AS email FROM Employee AS e) AS employee_email "
+        "LEFT JOIN (SELECT LOWER(c.email) AS email FROM Customer AS c) AS customer_email "
+        "ON employee_email.email = customer_email.email",
+        {},
+        derived_relation_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("email",)
+    assert query.validated_joins == ()
+
+
+@pytest.mark.parametrize(
+    ("sql", "message"),
+    [
+        (
+            "WITH employee_email AS (SELECT e.email AS email FROM Employee AS e) "
+            "SELECT e.employee_id AS employee_id FROM Employee AS e "
+            "JOIN employee_email AS employee_email ON e.email = employee_email.email",
+            "Model-to-Derived Relation",
+        ),
+        (
+            "WITH employee_email AS (SELECT e.email AS email FROM Employee AS e), "
+            "customer_id AS (SELECT c.customer_id AS email FROM Customer AS c) "
+            "SELECT employee_email.email AS email FROM employee_email AS employee_email "
+            "JOIN customer_id AS customer_id ON employee_email.email = customer_id.email",
+            "incompatible semantic types",
+        ),
+        (
+            "WITH employee_email AS (SELECT e.email AS email FROM Employee AS e), "
+            "customer_email AS (SELECT c.email AS email FROM Customer AS c) "
+            "SELECT employee_email.email AS email FROM employee_email AS employee_email "
+            "JOIN customer_email AS customer_email ON LOWER(employee_email.email) = customer_email.email",
+            "Derived Relation JOIN.*direct output-column equalities",
+        ),
+    ],
+)
+def test_rejects_unsafe_derived_relation_join(sql, message, derived_relation_catalog, query_config) -> None:
+    """Derived comparisons never become an inferred Model relationship."""
+    with pytest.raises(OdaError, match=message):
+        parse_and_validate_modeled_sql(sql, {}, derived_relation_catalog, query_config)
 
 
 def test_catalog_join_allows_only_its_exact_hidden_key_predicate(relationship_catalog, query_config) -> None:

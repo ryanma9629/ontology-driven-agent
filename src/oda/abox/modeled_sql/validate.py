@@ -1706,6 +1706,72 @@ def _canonical_join(
     )
 
 
+def _validate_derived_relation_join(
+    source: _ScopedRelation,
+    target: _ScopedRelation,
+    terms: tuple[exp.Expression, ...],
+    scope: _Scope,
+) -> frozenset[int]:
+    """Allow only typed, direct equality comparisons between two derived results.
+
+    A CTE/subquery is an analytical result, not an ontology Model.  Its public
+    aliases can therefore be compared to another such result, but this must
+    not become an escape hatch for Model navigation, computed join predicates,
+    or generated internal keys.
+    """
+    if source.relation.model is not None or target.relation.model is not None:
+        raise _error(
+            "does not allow Model-to-Derived Relation joins.",
+            "Join Models only with a canonical Link; compare two CTE or subquery outputs for analytical equality.",
+        )
+
+    source_columns: set[str] = set()
+    target_columns: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
+    for term in terms:
+        if not isinstance(term, exp.EQ) or not isinstance(term.this, exp.Column) or not isinstance(term.expression, exp.Column):
+            raise _error(
+                "allows Derived Relation JOIN only with direct output-column equalities.",
+                "Use CTE_or_subquery.left_output = CTE_or_subquery.right_output joined with AND.",
+            )
+        left, right = term.this, term.expression
+        left_alias, right_alias = _column_table_key(left), _column_table_key(right)
+        if left_alias == source.alias and right_alias == target.alias:
+            source_column, target_column = left, right
+        elif left_alias == target.alias and right_alias == source.alias:
+            source_column, target_column = right, left
+        else:
+            raise _error(
+                "allows Derived Relation JOIN only with direct output-column equalities.",
+                "Compare one output column from each joined CTE or subquery alias.",
+            )
+
+        source_name = _column_name_key(source_column)
+        target_name = _column_name_key(target_column)
+        if (
+            source_name in source_columns
+            or target_name in target_columns
+            or (source_name, target_name) in pairs
+        ):
+            raise _error(
+                "does not allow duplicate Derived Relation JOIN output columns.",
+                "Compare each output column at most once in the CTE-to-CTE JOIN predicate.",
+            )
+        source_columns.add(source_name)
+        target_columns.add(target_name)
+        pairs.add((source_name, target_name))
+        source_type = _resolve_column(source_column, scope, set())
+        target_type = _resolve_column(target_column, scope, set())
+        _ensure_compatible(source_type, target_type, "Derived Relation JOIN")
+
+    if not pairs:
+        raise _error(
+            "requires Derived Relation JOIN to contain an output-column equality.",
+            "Compare one or more compatible CTE or subquery output columns with =.",
+        )
+    return frozenset()
+
+
 def _through_start(
     source: _ScopedRelation,
     bridge: _ScopedRelation,
@@ -1829,6 +1895,8 @@ def _validate_join_metadata(
             "requires the full canonical Link bridge template for a through relationship.",
             "Complete the generated bridge before joining another relation.",
         )
+    if source.relation.model is None or target.relation.model is None:
+        return _validate_derived_relation_join(source, target, terms, scope), None
     source, canonical_target, template, navigation, allowed = _canonical_join(join, target, scope, catalog)
     state.joins.append(
         ValidatedJoin(

@@ -231,6 +231,28 @@ def test_rewrite_replaces_models_but_preserves_user_ctes(catalog, query_config) 
     assert 'FROM "__oda_model_invoice" AS "i"' in physical.sql
 
 
+def test_rewrite_preserves_a_typed_derived_relation_join_without_link_keys(catalog, query_config) -> None:
+    """A CTE comparison is rewritten through semantic Model CTEs, not a Link."""
+    validated = parse_and_validate_modeled_sql(
+        "WITH invoice_ids AS (SELECT i.invoice_id AS id FROM Invoice AS i), "
+        "customer_ids AS (SELECT c.customer_id AS id FROM Customer AS c) "
+        "SELECT invoice_ids.id AS id FROM invoice_ids AS invoice_ids "
+        "JOIN customer_ids AS customer_ids ON invoice_ids.id = customer_ids.id",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "__oda_model_invoice" AS "i"' in physical.sql
+    assert 'FROM "__oda_model_customer" AS "c"' in physical.sql
+    assert '"invoice_ids"."id" = "customer_ids"."id"' in physical.sql
+    assert tuple(column.name for column in physical.output_columns) == ("id",)
+    assert "__oda_customer_key" not in physical.sql
+    assert "__oda_customer_id" not in physical.sql
+
+
 def test_rewrite_keeps_a_model_named_cte_in_its_consumer_scope(catalog, query_config) -> None:
     """A CTE body sees the Model, but its consumer sees the same-named CTE."""
     validated = parse_and_validate_modeled_sql(
