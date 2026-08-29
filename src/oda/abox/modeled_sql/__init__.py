@@ -8,6 +8,7 @@ from .catalog import (
     SemanticModel,
     compile_semantic_catalog,
 )
+from .validate import ValidatedJoin, ValidatedModeledQuery, parse_and_validate_modeled_sql
 
 __all__ = [
     "JoinTemplate",
@@ -16,4 +17,7 @@ __all__ = [
     "SemanticColumn",
     "SemanticModel",
     "compile_semantic_catalog",
+    "ValidatedJoin",
+    "ValidatedModeledQuery",
+    "parse_and_validate_modeled_sql",
 ]
