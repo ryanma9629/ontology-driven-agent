@@ -36,7 +36,7 @@ def spans(engine):
     )
     query_response = client.post(
         "/tools/query_abox",
-        json={"query": {"select": "Nope"}},
+        json={"sql": "SELECT n.id AS id FROM Nope AS n LIMIT 1", "parameters": {}},
         headers={"Authorization": f"Bearer {API_KEY}"},
     )
     exporter.force_flush()
@@ -66,7 +66,7 @@ def test_tool_span_carries_outcome_attributes(spans) -> None:
 
     failed = next(s for s in spans["spans"] if s.name == "tool:query_abox")
     assert failed.attributes.get("ok") == "false"
-    assert failed.attributes.get("code") == "unknown_concept"
+    assert failed.attributes.get("code") == "validation_error"
 
 
 def test_service_span_is_child_of_tool_span(spans) -> None:

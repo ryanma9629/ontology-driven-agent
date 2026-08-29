@@ -53,7 +53,7 @@ def test_tool_calls_and_errors_recorded(client) -> None:
     rendered = client.get("/metrics").text
     assert 'oda_tool_calls_total{ok="true",tool="find_ontology_entities"} 1' in rendered
     assert 'oda_tool_calls_total{ok="false",tool="query_abox"} 1' in rendered
-    assert 'oda_errors_total{code="unknown_concept",tool="query_abox"} 1' in rendered
+    assert 'oda_errors_total{code="validation_error",tool="query_abox"} 1' in rendered
     assert 'oda_recall_cards_total{tool="find_ontology_entities"} 1' in rendered
     assert 'oda_recall_exact_total{tool="find_ontology_entities"} 1' in rendered
     assert 'oda_tool_latency_seconds_count{tool="find_ontology_entities"} 1' in rendered

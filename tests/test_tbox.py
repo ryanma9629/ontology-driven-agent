@@ -82,16 +82,19 @@ def test_chinook_v4_link_multiplicity_matches_required_and_optional_foreign_keys
             == "exactly_one"
         )
 
-    # Chinook permits an employee without a manager and a customer without a
-    # support representative, so those roles remain genuinely optional.
-    assert (
-        tbox.object_types["Employee"].links["reports_to"].multiplicity.targets_per_source
-        == "zero_or_one"
+    # Chinook permits tracks without album or genre rows, an employee without
+    # a manager, and a customer without a support representative.
+    optional_links = (
+        ("Track", "album"),
+        ("Track", "genre"),
+        ("Employee", "reports_to"),
+        ("Customer", "support_rep"),
     )
-    assert (
-        tbox.object_types["Customer"].links["support_rep"].multiplicity.targets_per_source
-        == "zero_or_one"
-    )
+    for object_type, link_name in optional_links:
+        assert (
+            tbox.object_types[object_type].links[link_name].multiplicity.targets_per_source
+            == "zero_or_one"
+        )
 
 
 def test_example_file_is_strict_valid() -> None:

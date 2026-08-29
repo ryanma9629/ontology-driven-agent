@@ -36,19 +36,32 @@ def _post(client, url, payload, key):
 
 
 def test_each_api_key_resolves_its_own_tenant(client) -> None:
-    body = _post(client, "/tools/query_abox", {"query": {"select": "Invoice", "limit": 1}}, "key-acme").json()
+    body = _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+        "key-acme",
+    ).json()
     assert body["ok"] is True
     assert body["data"]["items"][0]["invoice_id"] is not None
 
 
 def test_missing_api_key_is_permission_denied(client) -> None:
-    body = client.post("/tools/query_abox", json={"query": {"select": "Invoice"}}).json()
+    body = client.post(
+        "/tools/query_abox",
+        json={"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+    ).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "permission_denied"
 
 
 def test_unknown_api_key_is_permission_denied(client) -> None:
-    body = _post(client, "/tools/query_abox", {"query": {"select": "Invoice"}}, "key-nope").json()
+    body = _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+        "key-nope",
+    ).json()
     assert body["ok"] is False
     assert body["error"]["code"] == "permission_denied"
 
@@ -74,17 +87,28 @@ def test_tenants_have_isolated_services(tmp_path, engine) -> None:
     )
     client = TestClient(create_app(registry))
 
-    acme = _post(client, "/tools/query_abox", {"query": {"select": "Invoice"}}, "key-acme").json()
+    acme = _post(
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+        "key-acme",
+    ).json()
     assert acme["ok"] is True
 
     mini_invoice = _post(
-        client, "/tools/query_abox", {"query": {"select": "Invoice"}}, "key-mini"
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+        "key-mini",
     ).json()
     assert mini_invoice["ok"] is False
-    assert mini_invoice["error"]["code"] == "unknown_concept"
+    assert mini_invoice["error"]["code"] == "validation_error"
 
     mini_ok = _post(
-        client, "/tools/query_abox", {"query": {"select": "Gadget", "limit": 1}}, "key-mini"
+        client,
+        "/tools/query_abox",
+        {"sql": "SELECT g.name AS name FROM Gadget AS g LIMIT 1", "parameters": {}},
+        "key-mini",
     ).json()
     assert mini_ok["ok"] is True
 

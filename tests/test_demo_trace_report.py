@@ -248,12 +248,12 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
                 "sql": "SELECT nope.id AS id FROM Nope AS nope LIMIT 1",
                 "parameters": {},
             },
-            "error_code": "unknown_concept",
+            "error_code": "validation_error",
             "message": "unknown semantic Model 'Nope'",
             "hint": (
-                "Use find_ontology_entities, list_ontology_entities, or find_properties to find "
-                "the exact T-Box concept/property name, then retry query_abox "
-                "with that name."
+                "Retry query_abox with one read-only Modeled SQL statement using exact T-Box "
+                "Model and Property names, explicit projection aliases, and a separate "
+                "parameters object. Use get_ontology_entity to inspect available fields and Links."
             ),
             "repaired": True,
         }
