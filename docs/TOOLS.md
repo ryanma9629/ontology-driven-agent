@@ -42,15 +42,35 @@ Return the complete definition of one object type or Rule [experimental].
 | `concept` | `string` | yes |  |
 | `kind` | `string | null` | no |  |
 
-**Successful result:** The requested object type or Rule [experimental] T-Box definition, including applicable metadata.
+**Successful result:** The requested object type or Rule [experimental] T-Box definition, including public per-Property query and inspection capabilities and T-Box-derived Modeled SQL FROM/JOIN skeletons, never physical mappings.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `ambiguous_concept`, `db_error`.
+
+## `get_modeled_sql_recipe`
+
+Return one supported Modeled SQL authoring shape for a public root Model.
+
+**When to use:** Use after T-Box discovery when you know whether the question is a lookup, grouped aggregate, ranking, EXISTS, or NOT EXISTS query and need a safe structural template. For a multi-Model route, first call find_entity_paths, then pass its ordered public Link names as link_path to compose the route.
+
+**Available through:** REST `/tools/get_modeled_sql_recipe`, MCP, Demo Agent.
+
+**Inputs**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `recipe` | `string` | yes |  |
+| `root_model` | `string` | yes |  |
+| `link_path` | `array | null` | no |  |
+
+**Successful result:** A public-property placeholder template, structural guidance, T-Box-derived query context, optional composed path context and fan-out CTE scaffold, plus required or conditional evidence requirements; it never executes SQL or returns physical mappings.
+
+**Handle errors:** `validation_error`, `unknown_concept`, `db_error`.
 
 ## `query_abox`
 
 Read A-Box instances with validated read-only Modeled SQL grounded in the active T-Box.
 
-**When to use:** Use after identifying Models and public Properties. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; use only exact Link join fragments returned by get_ontology_entity for Model joins. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution.
+**When to use:** Use after identifying Models, public Properties, and their capabilities. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; join Models only as source.link = target_alias using a declared T-Box Link, with INNER JOIN or LEFT JOIN only. On validation errors, inspect error.details.repair_class, re-read the T-Box facts, then retry once. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution.
 
 **Available through:** REST `/tools/query_abox`, MCP, Demo Agent.
 
@@ -182,7 +202,7 @@ Find ontology paths between two object types or Rules [experimental].
 | `kind_a` | `string | null` | no |  |
 | `kind_b` | `string | null` | no |  |
 
-**Successful result:** Relationship paths and their metadata between the requested concepts.
+**Successful result:** Relationship paths with per-hop metadata and T-Box-derived public Modeled SQL FROM/JOIN skeletons between the requested concepts.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `ambiguous_concept`, `db_error`.
 
@@ -190,7 +210,7 @@ Find ontology paths between two object types or Rules [experimental].
 
 Inspect A-Box data shape for one object type using sample rows, property statistics, or distinct values.
 
-**When to use:** Use mode=sample to inspect example rows, mode=stats before filtering/grouping numeric or date fields, and mode=values before using categorical values; never guess enum values.
+**When to use:** Use mode=sample to inspect example rows, mode=stats before filtering/grouping numeric or date fields, and mode=values only when the Property capability returned by get_ontology_entity includes values; never guess enum values.
 
 **Available through:** REST `/tools/inspect_abox`, MCP, Demo Agent.
 

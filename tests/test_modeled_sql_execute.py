@@ -421,3 +421,12 @@ def test_executor_preserves_safe_sqlstate_classification(sqlstate, expected_code
     assert raised.value.code == expected_code
     assert physical_token not in raised.value.message
     assert physical_token not in (raised.value.hint or "")
+    assert raised.value.details == {
+        "failure_stage": "physical_execution",
+        "repair_class": (
+            "schema_mapping_required" if expected_code == "schema_drift"
+            else "narrow_query_required" if expected_code == "timeout"
+            else "physical_execution_failed"
+        ),
+        "sqlstate": sqlstate,
+    }

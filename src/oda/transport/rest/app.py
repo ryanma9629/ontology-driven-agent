@@ -42,6 +42,12 @@ class ExpandRequest(ToolRequest):
     kind: OntologyKind | None = None
 
 
+class ModeledSqlRecipeRequest(ToolRequest):
+    recipe: Literal["row_lookup", "grouped_aggregate", "ranked_aggregate", "exists", "not_exists"]
+    root_model: str
+    link_path: list[str] | None = None
+
+
 class QueryRequest(ToolRequest):
     sql: str = Field(min_length=1)
     parameters: dict[str, Any] = Field(default_factory=dict)
@@ -216,6 +222,15 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @guard
     def get_ontology_entity(request: Request, req: ExpandRequest) -> dict:
         return invoke_tool(request, "get_ontology_entity", lambda service: service.expand(req.concept, req.kind))
+
+    @app.post("/tools/get_modeled_sql_recipe")
+    @guard
+    def get_modeled_sql_recipe(request: Request, req: ModeledSqlRecipeRequest) -> dict:
+        return invoke_tool(
+            request,
+            "get_modeled_sql_recipe",
+            lambda service: service.modeled_sql_recipe(req.recipe, req.root_model, req.link_path),
+        )
 
     @app.post("/tools/query_abox")
     @guard

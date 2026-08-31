@@ -345,17 +345,22 @@ def _run_drift_check(args: argparse.Namespace) -> int:
     _require_dsn(args, _DRIFT_PARSER)
     import sqlalchemy as sa
 
+    from ...abox.modeled_sql.catalog import compile_semantic_catalog
     from ...runtime.config import load_config
-    from ...tbox.drift import check_mapping
+    from ...tbox.drift import check_executable_links, check_mapping
     from ...tbox.loader import load_tbox
 
     config = load_config(args.config)
     tbox_path = args.tbox or config.tbox or os.environ.get("ODA_TBOX") or "oda.yaml"
     dsn = _resolve_abox(args)
     tbox = load_tbox(tbox_path)
+    catalog = compile_semantic_catalog(tbox, "drift-check")
     engine = sa.create_engine(dsn)
     try:
-        issues = check_mapping(engine, tbox)
+        issues = [
+            *check_mapping(engine, tbox),
+            *check_executable_links(engine, catalog, config.query),
+        ]
     finally:
         engine.dispose()
     if args.json:

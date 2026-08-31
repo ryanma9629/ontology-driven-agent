@@ -67,6 +67,36 @@ def test_expand_ok_envelope(client) -> None:
     body = _post(client, "/tools/get_ontology_entity", {"concept": "Track"}).json()
     assert body["ok"] is True
     assert body["data"]["concept"]["name"] == "Track"
+    assert body["data"]["concept"]["query_context"]["from"] == "FROM Track AS track"
+
+
+def test_modeled_sql_recipe_endpoint(client) -> None:
+    body = _post(
+        client,
+        "/tools/get_modeled_sql_recipe",
+        {"recipe": "ranked_aggregate", "root_model": "Invoice"},
+    ).json()
+    assert body["ok"] is True
+    assert body["data"]["recipe"] == "ranked_aggregate"
+    assert body["data"]["query_context"]["from"] == "FROM Invoice AS invoice"
+    assert body["data"]["evidence_requirements"][0]["required"] is True
+
+
+def test_modeled_sql_recipe_endpoint_accepts_a_public_link_path(client) -> None:
+    body = _post(
+        client,
+        "/tools/get_modeled_sql_recipe",
+        {
+            "recipe": "ranked_aggregate",
+            "root_model": "Customer",
+            "link_path": ["invoices", "lines", "track", "album", "artist"],
+        },
+    ).json()
+
+    assert body["ok"] is True
+    assert body["data"]["path_context"]["target_model"] == "Artist"
+    assert "customer.invoices = invoice" in body["data"]["template"]
+    assert "__oda_" not in str(body)
 
 
 def test_domains_ok_envelope(client) -> None:
@@ -220,6 +250,7 @@ def test_relate_endpoint(client) -> None:
     body = _post(client, "/tools/find_entity_paths", {"concept_a": "Customer", "concept_b": "Genre"}).json()
     assert body["ok"] is True
     assert body["data"]["paths"][0]["concepts"] == ["Customer", "Invoice", "InvoiceLine", "Track", "Genre"]
+    assert body["data"]["paths"][0]["query_context"]["from_and_joins"].startswith("FROM Customer AS customer")
 
 
 def test_inspect_abox_values_endpoint(client) -> None:

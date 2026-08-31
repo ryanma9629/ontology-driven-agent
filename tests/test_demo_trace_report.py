@@ -168,9 +168,63 @@ def test_failure_records_mark_a_failure_repaired_only_by_later_successful_same_t
             "error_code": "validation_error",
             "message": "bad query",
             "hint": None,
+            "repair_class": None,
             "repaired": True,
         }
     ]
+
+
+def test_repair_guard_is_reported_separately_from_a_tool_failure() -> None:
+    """A controller-blocked call protects capacity; it is not a failed database attempt."""
+    helper = _eval_helper()
+    events = [
+        (
+            "tool_started",
+            {
+                "call_id": "guarded",
+                "name": "query_abox",
+                "arguments": {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i", "parameters": {}},
+            },
+        ),
+        (
+            "tool_finished",
+            {
+                "call_id": "guarded",
+                "name": "query_abox",
+                "result": {
+                    "ok": False,
+                    "error": {
+                        "code": "repair_guard",
+                        "details": {
+                            "repair_class": "strategy_reset_required",
+                            "blocked_repair_classes": ["canonical_link_required"],
+                        },
+                    },
+                },
+            },
+        ),
+    ]
+
+    assert helper._failure_records(events) == []
+    assert helper._guard_records(events) == [
+        {
+            "call_id": "guarded",
+            "tool": "query_abox",
+            "arguments": {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i", "parameters": {}},
+            "repair_class": "strategy_reset_required",
+            "blocked_repair_classes": ["canonical_link_required"],
+        }
+    ]
+
+    record = helper._record(
+        helper.TraceQuestion("guarded", "guarded query"), "", "answer", [], events
+    )
+    assert record["failed_tool_calls"] == 0
+    assert record["guarded_tool_calls"] == 1
+    summary = helper.summarize_records([record])
+    assert summary["failed_tool_calls"] == 0
+    assert summary["guarded_tool_calls"] == 1
+    assert summary["guarded_question_ids"] == ["guarded"]
 
 
 def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> None:
@@ -252,6 +306,7 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
             "message": "Modeled SQL references unknown semantic Model 'Nope'.",
             "hint": "Use an exact Model name returned by T-Box recall or get_ontology_entity; "
             "never use a physical table name.",
+            "repair_class": None,
             "repaired": True,
         }
     ]
@@ -306,6 +361,7 @@ def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(se
     assert [item["tool"] for item in summary["tools"]] == [
         "find_ontology_entities",
         "get_ontology_entity",
+        "get_modeled_sql_recipe",
         "query_abox",
         "invoke_action",
         "find_entity_paths",
@@ -319,6 +375,46 @@ def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(se
         "failures": 1,
         "repairs": 1,
     }
+
+
+def test_demo_trace_summary_groups_failures_by_repair_class() -> None:
+    helper = _eval_helper()
+
+    summary = helper.summarize_records(
+        [
+            {
+                "id": "q1",
+                "outcome": "answer",
+                "attempts": [{"tool": "query_abox", "ok": False}, {"tool": "query_abox", "ok": True}],
+                "failures": [
+                    {
+                        "tool": "query_abox",
+                        "error_code": "validation_error",
+                        "repair_class": "projection_alias_required",
+                        "repaired": True,
+                    }
+                ],
+            },
+            {
+                "id": "q2",
+                "outcome": "answer_after_turn_budget",
+                "attempts": [{"tool": "inspect_abox", "ok": False}],
+                "failures": [
+                    {
+                        "tool": "inspect_abox",
+                        "error_code": "validation_error",
+                        "repair_class": "expression_property_values_unsupported",
+                        "repaired": False,
+                    }
+                ],
+            },
+        ]
+    )
+
+    assert summary["repair_classes"] == [
+        {"repair_class": "expression_property_values_unsupported", "failures": 1, "repairs": 0},
+        {"repair_class": "projection_alias_required", "failures": 1, "repairs": 1},
+    ]
 
 
 def test_demo_trace_reports_per_question_progress(service) -> None:
@@ -372,7 +468,7 @@ def test_write_json_report_contains_records_and_summary(tmp_path: Path) -> None:
     assert report["suite"] == "objective"
     assert report["questions_path"] == "examples/chinook/demo_questions.yaml"
     assert report["records"] == records
-    assert len(report["summary"]["tools"]) == 8
+    assert len(report["summary"]["tools"]) == 9
 
 
 def test_chinook_eval_shell_script_exposes_help() -> None:

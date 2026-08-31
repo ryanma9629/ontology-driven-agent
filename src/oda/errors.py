@@ -41,22 +41,31 @@ def classify_database_error(exc: object) -> OdaError:
     state = None
     if original is not None:
         state = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    safe_state = str(state) if state is not None else None
+    details = {
+        "failure_stage": "physical_execution",
+        "repair_class": "physical_execution_failed",
+        **({"sqlstate": safe_state} if safe_state is not None else {}),
+    }
     if str(state) in _DRIFT_SQLSTATES:
         return OdaError(
             "schema_drift",
             "the T-Box mapping no longer matches the database schema",
             hint="run `oda drift-check` to list the broken mappings",
+            details={**details, "repair_class": "schema_mapping_required"},
         )
     if str(state) in _TIMEOUT_SQLSTATES:
         return OdaError(
             "timeout",
             "the statement exceeded its time limit",
             hint="narrow the query with more specific filters",
+            details={**details, "repair_class": "narrow_query_required"},
         )
     return OdaError(
         "db_error",
         "database error; check the T-Box mapping or database state",
         hint="a schema_drift or bad mapping usually surfaces here",
+        details=details,
     )
 
 

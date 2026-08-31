@@ -116,6 +116,250 @@ def test_expand_full_definition(service) -> None:
     assert definition["concept"]["properties"]["total"]["type"] == "decimal"
 
 
+def test_modeled_sql_recipe_returns_a_ranked_aggregate_template_for_a_public_model(service) -> None:
+    """Recipes provide query structure without inventing properties or mappings."""
+    recipe = service.modeled_sql_recipe("ranked_aggregate", "Invoice")
+
+    assert recipe["recipe"] == "ranked_aggregate"
+    assert recipe["root_model"] == "Invoice"
+    assert recipe["query_context"]["from"] == "FROM Invoice AS invoice"
+    assert recipe["template"] == (
+        "WITH totals AS (\n"
+        "  SELECT invoice.<group_property> AS group_value,\n"
+        "         SUM(invoice.<measure_property>) AS metric\n"
+        "  FROM Invoice AS invoice\n"
+        "  GROUP BY invoice.<group_property>\n"
+        ")\n"
+        "SELECT totals.group_value AS group_value, totals.metric AS metric\n"
+        "FROM totals AS totals\n"
+        "ORDER BY totals.metric DESC\n"
+        "LIMIT 1"
+    )
+    assert "customer_id" not in str(recipe)
+    assert "__oda_" not in str(recipe)
+
+    assert recipe["evidence_requirements"] == [
+        {
+            "reason": "Confirm the aggregate measure's range, null coverage, and data shape.",
+            "tool": "inspect_abox",
+            "mode": "stats",
+            "concept": "Invoice",
+            "property": "<measure_property>",
+            "required": True,
+        },
+        {
+            "reason": "Confirm the grouping property's coverage and cardinality.",
+            "tool": "inspect_abox",
+            "mode": "stats",
+            "concept": "Invoice",
+            "property": "<group_property>",
+            "required": True,
+        },
+        {
+            "reason": "Confirm the public Link path and root grain before aggregating across a related Model.",
+            "tool": "find_entity_paths",
+            "when": "when_using_related_model",
+            "required": True,
+        },
+    ]
+
+
+def test_row_lookup_recipe_marks_value_exploration_as_conditional(service) -> None:
+    recipe = service.modeled_sql_recipe("row_lookup", "Invoice")
+
+    assert recipe["evidence_requirements"] == [
+        {
+            "reason": "Inspect sample rows or declared values only when the filter value is uncertain.",
+            "tool": "inspect_abox",
+            "mode_options": ["sample", "values"],
+            "concept": "Invoice",
+            "property": "<filter_property>",
+            "when": "when_filter_values_are_uncertain",
+            "required": False,
+        }
+    ]
+
+
+def test_modeled_sql_recipe_composes_a_selected_public_link_path(service) -> None:
+    """Analysis recipes combine a caller-selected semantic route without hidden join details."""
+    recipe = service.modeled_sql_recipe(
+        "ranked_aggregate",
+        "Customer",
+        link_path=["invoices", "lines", "track", "album", "artist"],
+    )
+
+    assert recipe["path_context"] == {
+        "links": ["invoices", "lines", "track", "album", "artist"],
+        "target_model": "Artist",
+        "hops": [
+            {"from": "Customer", "link": "invoices", "to": "Invoice", "targets_per_source": "zero_or_many"},
+            {"from": "Invoice", "link": "lines", "to": "InvoiceLine", "targets_per_source": "zero_or_many"},
+            {"from": "InvoiceLine", "link": "track", "to": "Track", "targets_per_source": "exactly_one"},
+            {"from": "Track", "link": "album", "to": "Album", "targets_per_source": "zero_or_one"},
+            {"from": "Album", "link": "artist", "to": "Artist", "targets_per_source": "exactly_one"},
+        ],
+        "from_and_joins": (
+            "FROM Customer AS customer "
+            "JOIN Invoice AS invoice ON customer.invoices = invoice "
+            "JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line "
+            "JOIN Track AS track ON invoice_line.track = track "
+            "JOIN Album AS album ON track.album = album "
+            "JOIN Artist AS artist ON album.artist = artist"
+        ),
+        "aliases": {
+            "Customer": "customer",
+            "Invoice": "invoice",
+            "InvoiceLine": "invoice_line",
+            "Track": "track",
+            "Album": "album",
+            "Artist": "artist",
+        },
+        "fanout": {
+            "root_to_many_links": ["invoices", "lines"],
+            "root_measure_preaggregation_required_when": (
+                "when <measure_alias> is customer; pre-aggregate the root measure by a public root key before joining this path"
+            ),
+            "root_measure_preaggregation_template": (
+                "WITH root_measures AS (\n"
+                "  SELECT customer.<root_key_property> AS root_key,\n"
+                "         customer.<root_measure_property> AS root_measure\n"
+                "  FROM Customer AS customer\n"
+                "),\n"
+                "path_groups AS (\n"
+                "  SELECT DISTINCT customer.<root_key_property> AS root_key,\n"
+                "         <group_alias>.<group_property> AS group_value\n"
+                "  FROM Customer AS customer JOIN Invoice AS invoice ON customer.invoices = invoice "
+                "JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line "
+                "JOIN Track AS track ON invoice_line.track = track JOIN Album AS album ON track.album = album "
+                "JOIN Artist AS artist ON album.artist = artist\n"
+                "),\n"
+                "totals AS (\n"
+                "  SELECT path_groups.group_value AS group_value, SUM(root_measures.root_measure) AS metric\n"
+                "  FROM root_measures AS root_measures\n"
+                "  JOIN path_groups AS path_groups ON root_measures.root_key = path_groups.root_key\n"
+                "  GROUP BY path_groups.group_value\n"
+                ")\n"
+                "SELECT totals.group_value AS group_value, totals.metric AS metric\n"
+                "FROM totals AS totals\n"
+                "ORDER BY totals.metric DESC\n"
+                "LIMIT 20"
+            ),
+        },
+    }
+    assert recipe["template"] == (
+        "WITH totals AS (\n"
+        "  SELECT <group_alias>.<group_property> AS group_value,\n"
+        "         SUM(<measure_alias>.<measure_property>) AS metric\n"
+        "  FROM Customer AS customer JOIN Invoice AS invoice ON customer.invoices = invoice "
+        "JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line "
+        "JOIN Track AS track ON invoice_line.track = track JOIN Album AS album ON track.album = album "
+        "JOIN Artist AS artist ON album.artist = artist\n"
+        "  GROUP BY <group_alias>.<group_property>\n"
+        ")\n"
+        "SELECT totals.group_value AS group_value, totals.metric AS metric\n"
+        "FROM totals AS totals\n"
+        "ORDER BY totals.metric DESC\n"
+        "LIMIT 1"
+    )
+    assert "__oda_" not in str(recipe)
+    assert "customer_id" not in str(recipe)
+
+
+def test_root_measure_fanout_recipe_deduplicates_each_root_group_pair(service) -> None:
+    """A root measure is counted once when multiple path rows land in one group."""
+    recipe = service.modeled_sql_recipe(
+        "ranked_aggregate",
+        "Customer",
+        link_path=["invoices", "lines", "track", "album", "artist"],
+    )
+
+    template = recipe["path_context"]["fanout"]["root_measure_preaggregation_template"]
+    assert (
+        "  SELECT DISTINCT customer.<root_key_property> AS root_key,\n"
+        "         <group_alias>.<group_property> AS group_value\n"
+    ) in template
+
+
+def test_modeled_sql_recipe_composes_a_self_referential_link_path(service) -> None:
+    """A selected self Link receives distinct public aliases for each path node."""
+    path = service.relate("Employee", "Employee")["paths"][0]
+    recipe = service.modeled_sql_recipe(
+        "row_lookup",
+        "Employee",
+        link_path=[hop["link"] for hop in path["hops"]],
+    )
+
+    assert recipe["path_context"]["target_model"] == "Employee"
+    assert path["query_context"]["path_aliases"] == [
+        {"path_index": 0, "model": "Employee", "alias": "employee"},
+        {"path_index": 1, "model": "Employee", "alias": "employee_2"},
+    ]
+    assert recipe["path_context"]["path_aliases"] == [
+        {"path_index": 0, "model": "Employee", "alias": "employee"},
+        {"path_index": 1, "model": "Employee", "alias": "employee_2"},
+    ]
+    assert recipe["path_context"]["from_and_joins"] == (
+        "FROM Employee AS employee "
+        "JOIN Employee AS employee_2 ON employee.reports_to = employee_2"
+    )
+    assert recipe["template"] == (
+        "SELECT employee_2.<property> AS value\n"
+        "FROM Employee AS employee JOIN Employee AS employee_2 ON employee.reports_to = employee_2\n"
+        "WHERE employee_2.<filter_property> = :filter_value\n"
+        "ORDER BY value\n"
+        "LIMIT 20"
+    )
+    assert "__oda_" not in str(recipe)
+
+
+@pytest.mark.parametrize(
+    ("recipe_name", "expected_fragment"),
+    [
+        ("row_lookup", "WHERE invoice.<filter_property> = :filter_value"),
+        ("grouped_aggregate", "GROUP BY invoice.<group_property>"),
+        ("ranked_aggregate", "WITH totals AS"),
+        ("exists", "WHERE EXISTS ("),
+        ("not_exists", "WHERE NOT EXISTS ("),
+    ],
+)
+def test_modeled_sql_recipes_keep_their_supported_query_shape(service, recipe_name, expected_fragment) -> None:
+    assert expected_fragment in service.modeled_sql_recipe(recipe_name, "Invoice")["template"]
+
+
+def test_modeled_sql_recipe_rejects_unknown_query_shape(service) -> None:
+    with pytest.raises(OdaError, match="recipe must be one of"):
+        service.modeled_sql_recipe("windowed_rank", "Invoice")
+
+
+def test_expand_includes_tbox_derived_modeled_sql_query_context(service) -> None:
+    """Query helpers expose public Link syntax without physical mappings."""
+    context = service.expand("Invoice")["concept"]["query_context"]
+
+    assert context["from"] == "FROM Invoice AS invoice"
+    assert {
+        "link": "customer",
+        "target": "Customer",
+        "join": "JOIN Customer AS customer ON invoice.customer = customer",
+    } in context["outgoing_links"]
+    assert {
+        "from": "InvoiceLine",
+        "link": "invoice",
+        "join": "JOIN InvoiceLine AS invoice_line ON invoice_line.invoice = invoice",
+    } in context["incoming_links"]
+    serialized = str(context)
+    assert "customer_id" not in serialized
+    assert "invoice_id" not in serialized
+
+    playlist_context = service.expand("Playlist")["concept"]["query_context"]
+    assert {
+        "link": "tracks",
+        "target": "Track",
+        "join": "JOIN Track AS track ON playlist.tracks = track",
+    } in playlist_context["outgoing_links"]
+    assert "__oda_" not in str(playlist_context)
+    assert "playlist_track" not in str(playlist_context)
+
+
 def test_expand_unknown_concept(service) -> None:
     with pytest.raises(OdaError) as exc:
         service.expand("Nope")
@@ -165,12 +409,12 @@ def test_query_executes_not_in_filter(service) -> None:
     )["items"][0]["invoices"]
     selected = service.query(
         "SELECT COUNT(i.invoice_id) AS invoices FROM Invoice AS i "
-        "JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id "
+        "JOIN Customer AS c ON i.customer = c "
         "WHERE c.customer_id IN (1)"
     )["items"][0]["invoices"]
     excluded = service.query(
         "SELECT COUNT(i.invoice_id) AS invoices FROM Invoice AS i "
-        "JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id "
+        "JOIN Customer AS c ON i.customer = c "
         "WHERE c.customer_id NOT IN (1)"
     )["items"][0]["invoices"]
 
@@ -393,6 +637,24 @@ def test_service_relate_customer_to_genre(service) -> None:
     assert result["paths"]
     shortest = result["paths"][0]
     assert shortest["concepts"] == ["Customer", "Invoice", "InvoiceLine", "Track", "Genre"]
+    assert shortest["query_context"] == {
+        "from_and_joins": (
+            "FROM Customer AS customer "
+            "JOIN Invoice AS invoice ON customer.invoices = invoice "
+            "JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line "
+            "JOIN Track AS track ON invoice_line.track = track "
+            "JOIN Genre AS genre ON track.genre = genre"
+        ),
+        "aliases": {
+            "Customer": "customer",
+            "Invoice": "invoice",
+            "InvoiceLine": "invoice_line",
+            "Track": "track",
+            "Genre": "genre",
+        },
+    }
+    assert "__oda_" not in str(shortest["query_context"])
+    assert "customer_id" not in str(shortest["query_context"])
     # per-hop instance counts are present (Invoice has 412 rows in chinook)
     counts = [hop["count"] for hop in shortest["hops"]]
     assert counts[0] == 412  # hop Customer->Invoice targets Invoice
@@ -630,8 +892,8 @@ def test_query_include_refs_aggregate_query_level(service) -> None:
     result = service.query(
         "SELECT a.title AS album_title, SUM(line.quantity) AS sold "
         "FROM InvoiceLine AS line "
-        "JOIN Track AS t ON line.__oda_track_key = t.__oda_track_id "
-        "JOIN Album AS a ON t.__oda_album_key = a.__oda_album_id "
+        "JOIN Track AS t ON line.track = t "
+        "JOIN Album AS a ON t.album = a "
         "GROUP BY a.title LIMIT 2",
         include_refs=True,
     )

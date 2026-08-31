@@ -260,7 +260,7 @@ Oda renders PostgreSQL CTEs and executes bound parameters.
 
 ```json
 {
-  "sql": "SELECT i.invoice_id AS invoice_id, c.country AS country FROM Invoice AS i JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id WHERE i.invoice_date >= :from_date ORDER BY i.invoice_id LIMIT 20",
+  "sql": "SELECT i.invoice_id AS invoice_id, c.country AS country FROM Invoice AS i JOIN Customer AS c ON i.customer = c WHERE i.invoice_date >= :from_date ORDER BY i.invoice_id LIMIT 20",
   "parameters": {"from_date": "2026-01-01"},
   "include_refs": true
 }
@@ -275,10 +275,9 @@ joins, correlated `EXISTS`, standard scalar/aggregate/window functions,
 
 It rejects `SELECT *`, DML, DDL, commands, external sources, table-valued
 functions, multiple statements, physical identifiers, unqualified columns,
-internal Properties, and noncanonical join predicates. `__oda_*` keys may
-appear only in the exact `JOIN ... ON` fragment supplied for a canonical Link;
-they cannot be projected, filtered, grouped, or ordered. Model-to-Model
-navigation always uses a canonical Link. A **Derived Relation** is the typed,
+internal Properties, and noncanonical join predicates. Internal `__oda_*` keys
+never appear in caller SQL: Model-to-Model navigation names a declared Link as
+`source.link = target_alias`, which Oda compiles privately. A **Derived Relation** is the typed,
 explicitly labelled result of a CTE or subquery, not an Object Type or Link;
 two Derived Relations may use a constrained compatible-output-column equality
 join for analytical comparison without creating or inferring a business Link.
@@ -314,18 +313,21 @@ ANSI-like portable syntax, not a multi-database execution promise.
 
 ## 7. Tool contract
 
-Eight tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
-`get_ontology_entity` also returns `incoming_links` (reverse edges) and `row_count`.
+Nine tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
+`get_ontology_entity` also returns `incoming_links` (reverse edges), `row_count`, and a
+T-Box-derived `query_context` with public Modeled SQL `FROM` / `JOIN` skeletons. The
+context is generated for the active snapshot and never contains physical mappings.
 Each v4 incoming edge carries its role direction and both multiplicity
 dimensions; generated inverse navigations are ordinary reverse edges.
 
 | Tool | Purpose | Returns |
 |---|---|---|
 | `find_ontology_entities` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[]}` |
+| `get_modeled_sql_recipe` | Supported query-shape template grounded in a root Model | `{recipe, query_context, path_context?, template, guidance, evidence_requirements}` |
 | `get_ontology_entity` | Full definition of a concept | full Object Type definition |
 | `query_abox` | Validated read-only Modeled SQL fetch (optional `digest` summary) | `{items, truncated, digest?, ref?}` |
 | `invoke_action` | Permissioned execution | result or approval request |
-| `find_entity_paths` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary}]}` |
+| `find_entity_paths` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary, query_context}]}` |
 | `find_properties` | Find object types that declare a named property | `{matches: [...]}` |
 | `list_ontology_entities` | List domains, object types, or Rules [experimental] | `{domains?: [...], concepts: [...]}` |
 | `inspect_abox` | A-Box inspection with `mode=sample|stats|values` | `{items: [...]}`, property statistics, or `{values: [...]}` / `{properties: ...}` |
@@ -343,6 +345,9 @@ Every tool returns a structured envelope.
 
 - Success: `{ "ok": true, "data": <tool result> }` (plus tool-specific fields like `truncated`, `next_cursor`).
 - Failure: `{ "ok": false, "error": { "code", "message", "hint", "details" } }`.
+  For parseable Modeled SQL with multiple independent mechanical authoring defects, `details`
+  retains the primary `repair_class` and may add a public-safe `diagnostics` list. Diagnostics
+  are advisory only: they never relax validation, infer semantic names, or expose physical mappings.
 
 Error codes (machine-readable):
 

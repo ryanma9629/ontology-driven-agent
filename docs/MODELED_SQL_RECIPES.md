@@ -30,13 +30,13 @@ literal. Use `SUBSTRING`, not `SUBSTR`, and `VARCHAR`, not `TEXT`.
 
 ## Links and derived relations
 
-Models represent ontology Object Types. Join two Models only with the exact
-hidden-key fragment supplied by `get_ontology_entity` for a declared Link:
+Models represent ontology Object Types. Join two Models by naming a declared
+T-Box Link; Oda compiles the relationship keys privately:
 
 ```sql
 SELECT t.track_id AS track_id, COUNT(*) AS sold
 FROM Track AS t
-JOIN InvoiceLine AS line ON t.__oda_track_id = line.__oda_track_key
+JOIN InvoiceLine AS line ON t.invoice_lines = line
 GROUP BY t.track_id
 ORDER BY sold DESC
 LIMIT 1
@@ -62,3 +62,21 @@ LIMIT 20
 
 Use `ORDER BY ... LIMIT 1` for a single top result. Do not create a top-value
 CTE and join it back to a Model merely to recover that same row.
+
+## Multi-Model analysis
+
+For a query that spans Models, call `find_entity_paths` first. Pass the returned
+ordered public Link names as `link_path` to `get_modeled_sql_recipe`; it returns
+one composed public `FROM` / `JOIN` skeleton and aliases for that exact route.
+It never returns relationship keys or physical mappings.
+
+Declared self Links are supported too. The returned `path_aliases` distinguishes
+each occurrence, for example `Employee AS employee` and `Employee AS employee_2`
+for `employee.reports_to = employee_2`; do not collapse those aliases by Model name.
+
+If the route contains a to-many Link and the measure belongs to the root Model,
+use the returned root-measure pre-aggregation CTE scaffold. Fill its key,
+measure, group, and alias placeholders only with discovered public names. A
+to-many route can make the requested aggregation semantically ambiguous; the
+scaffold prevents accidental repeated root rows but does not guess the intended
+business grain.

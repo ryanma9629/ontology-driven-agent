@@ -15,7 +15,7 @@ def test_registry_has_canonical_tools_and_complete_agent_metadata() -> None:
 
     names = [contract.name for contract in TOOL_CONTRACTS]
     assert names == [
-        "find_ontology_entities", "get_ontology_entity", "query_abox", "invoke_action",
+        "find_ontology_entities", "get_ontology_entity", "get_modeled_sql_recipe", "query_abox", "invoke_action",
         "find_entity_paths", "inspect_abox",
         "find_properties", "list_ontology_entities",
     ]
@@ -50,6 +50,14 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     assert query_schema["required"] == ["sql"]
     assert set(query_schema["properties"]) == {"sql", "parameters", "digest", "include_refs"}
 
+    recipe = next(contract for contract in TOOL_CONTRACTS if contract.name == "get_modeled_sql_recipe")
+    recipe_schema = contract_input_schema(recipe)
+    assert recipe_schema["required"] == ["recipe", "root_model"]
+    assert recipe_schema["properties"]["recipe"]["enum"] == [
+        "row_lookup", "grouped_aggregate", "ranked_aggregate", "exists", "not_exists"
+    ]
+    assert recipe_schema["properties"]["link_path"]["anyOf"][0]["items"]["type"] == "string"
+
 
 def test_query_contract_documents_retained_modeled_sql_execution_errors() -> None:
     from oda.transport.rest.contracts import TOOL_CONTRACTS
@@ -67,10 +75,10 @@ def test_rule_evaluation_is_not_a_public_tool() -> None:
     assert "evaluate_rule" not in {contract.name for contract in TOOL_CONTRACTS}
 
 
-def test_registry_has_eight_tools() -> None:
+def test_registry_has_nine_tools() -> None:
     from oda.transport.rest.contracts import TOOL_CONTRACTS
 
-    assert len(TOOL_CONTRACTS) == 8
+    assert len(TOOL_CONTRACTS) == 9
 
 
 def test_rule_aware_discovery_contract_metadata_describes_ontology_kinds() -> None:

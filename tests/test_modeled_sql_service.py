@@ -8,6 +8,7 @@ import pytest
 import sqlalchemy as sa
 
 from oda.application.service import OdaService
+from oda.errors import OdaError
 from oda.tbox.loader import parse_tbox
 
 
@@ -84,12 +85,24 @@ def test_service_returns_query_ref_for_aggregate(service: OdaService) -> None:
     assert "next_cursor" not in result
 
 
-def test_expand_exposes_model_not_physical_mapping(service: OdaService) -> None:
+def test_public_service_rejects_legacy_internal_link_vocabulary(service: OdaService) -> None:
+    """Only compiler-owned exploration may use generated keys or bridge Models."""
+    with pytest.raises(OdaError) as key_error:
+        service.query("SELECT i.__oda_invoice_id AS id FROM Invoice AS i", {})
+    assert key_error.value.details == {"repair_class": "internal_key_restricted"}
+
+    with pytest.raises(OdaError) as bridge_error:
+        service.query("SELECT b.__oda_bridge_source_id AS id FROM __oda_bridge_x AS b", {})
+    assert bridge_error.value.details == {"repair_class": "internal_key_restricted"}
+
+
+def test_expand_exposes_tbox_not_physical_mapping(service: OdaService) -> None:
     """Changing a T-Box source mapping must not disclose it to SQL authors."""
-    model = service.expand("Invoice")["concept"]["modeled_sql"]
+    model = service.expand("Invoice")["concept"]
 
     assert "customer" in model["links"]
-    assert model["parameter_types"]["total"] == "decimal"
+    assert model["properties"]["total"]["type"] == "decimal"
+    assert "modeled_sql" not in model
     assert "chinook" not in json.dumps(model).lower()
 
 

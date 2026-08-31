@@ -82,6 +82,20 @@ def test_stats_and_link_values_execute_as_modeled_sql() -> None:
     assert values["values"] == [{"value": "Ada", "count": 2}]
 
 
+def test_inspect_rejects_a_link_as_a_property_with_a_public_repair() -> None:
+    """Exploration must distinguish a Link from an inspectable Property."""
+    with pytest.raises(OdaError) as error:
+        _service().profile_property_stats("Invoice", "customer")
+
+    assert error.value.code == "unknown_concept"
+    assert error.value.details == {"repair_class": "public_property_required"}
+    assert error.value.message == "Invoice.customer is a Link, not a public Property."
+    assert error.value.hint == (
+        "Use get_ontology_entity to inspect Invoice Links, then use query_abox with "
+        "invoice_alias.customer = customer_alias."
+    )
+
+
 def _v4_service() -> OdaService:
     """A v4 fixture with intentionally distinctive physical mapping values."""
     engine = sa.create_engine("sqlite://")
@@ -143,11 +157,82 @@ def test_expand_returns_only_semantic_metadata() -> None:
         "owner_pk", "owner_name", "UPDATE physical_items",
     ):
         assert physical_mapping not in serialized
-    assert expansion["properties"] == {"label": {"type": "string", "description": "Item label."}}
+    assert expansion["properties"] == {
+        "label": {
+            "type": "string",
+            "description": "Item label.",
+            "capabilities": {
+                "query": ["select", "filter", "group"],
+                "inspect": ["sample", "stats", "values"],
+            },
+        }
+    }
     assert expansion["links"]["owner"]["target"] == "Owner"
     assert expansion["actions"]["archive"] == {
         "description": "Archive an item.", "inputs": {}, "outputs": {}, "effect": "sql", "idempotent": True,
     }
+
+
+def test_expand_declares_public_property_query_and_inspection_capabilities() -> None:
+    """Expression properties must advertise that values enumeration is unavailable."""
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE private_tracks (track_pk INTEGER PRIMARY KEY, raw_price NUMERIC)"))
+        connection.execute(sa.text("INSERT INTO private_tracks (track_pk, raw_price) VALUES (1, 0), (2, 0.99)"))
+    service = OdaService(parse_tbox({
+        "version": 4,
+        "object_types": {
+            "Track": {
+                "description": "A track.", "source": "private_tracks",
+                "key": {"parts": ["id"]}, "title": "id",
+                "properties": {
+                    "id": {"type": "int", "source": "track_pk", "visibility": "internal", "description": "Identity."},
+                    "price": {"type": "decimal", "source": "raw_price", "description": "Listed price."},
+                    "is_free": {"type": "boolean", "source": "raw_price = 0", "description": "Whether price is zero."},
+                },
+            }
+        },
+    }), engine)
+
+    properties = service.expand("Track")["concept"]["properties"]
+
+    assert properties["price"]["capabilities"] == {
+        "query": ["select", "filter", "group", "aggregate"],
+        "inspect": ["sample", "stats", "values"],
+    }
+    assert properties["is_free"]["capabilities"] == {
+        "query": ["select", "filter", "group"],
+        "inspect": ["sample", "stats"],
+    }
+    serialized = json.dumps(properties, sort_keys=True)
+    assert "private_tracks" not in serialized
+    assert "raw_price" not in serialized
+
+
+def test_values_rejection_for_expression_property_has_a_targeted_repair_class() -> None:
+    """The agent must learn to use stats/sample instead of retrying values enumeration."""
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE private_tracks (track_pk INTEGER PRIMARY KEY, raw_price NUMERIC)"))
+    service = OdaService(parse_tbox({
+        "version": 4,
+        "object_types": {
+            "Track": {
+                "description": "A track.", "source": "private_tracks",
+                "key": {"parts": ["id"]}, "title": "id",
+                "properties": {
+                    "id": {"type": "int", "source": "track_pk", "visibility": "internal", "description": "Identity."},
+                    "is_free": {"type": "boolean", "source": "raw_price = 0", "description": "Whether price is zero."},
+                },
+            }
+        },
+    }), engine)
+
+    with pytest.raises(OdaError) as raised:
+        service.profile_property_values("Track", "is_free")
+
+    assert raised.value.details == {"repair_class": "expression_property_values_unsupported"}
+    assert "stats or sample" in (raised.value.hint or "")
 
 
 def test_public_discovery_excludes_internal_properties() -> None:
@@ -280,8 +365,8 @@ def test_optional_through_link_stats_preserve_root_rows() -> None:
     ]
 
 
-def test_expand_discloses_the_semantic_bridge_model_for_a_through_link() -> None:
-    """An M:N canonical join must be authorable from expansion without physical mappings."""
+def test_expand_exposes_tbox_links_without_modeled_sql_authoring_schema() -> None:
+    """Expansion returns T-Box facts, never generated hidden-key SQL fragments."""
     engine = sa.create_engine("sqlite://")
     service = OdaService(parse_tbox({
         "version": 4,
@@ -309,11 +394,11 @@ def test_expand_discloses_the_semantic_bridge_model_for_a_through_link() -> None
         },
     }), engine)
 
-    modeled_link = service.expand("User")["concept"]["modeled_sql"]["links"]["groups"]
-    serialized = json.dumps(modeled_link, sort_keys=True)
+    concept = service.expand("User")["concept"]
+    serialized = json.dumps(concept, sort_keys=True)
 
-    assert modeled_link["bridge"] == {"model": "__oda_bridge_user_groups"}
-    assert "bridge.__oda_bridge_source_id" in modeled_link["join"]["on"][0]
+    assert concept["links"]["groups"]["target"] == "Group"
+    assert "modeled_sql" not in concept
     for physical_mapping in ("private_users_917", "private_groups_732", "private_membership_440", "member_user_fk", "member_group_fk"):
         assert physical_mapping not in serialized
 

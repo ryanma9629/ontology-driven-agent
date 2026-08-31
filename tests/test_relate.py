@@ -53,6 +53,34 @@ def test_relate_same_concept_empty(tbox) -> None:
     assert relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Customer", "Customer") == []
 
 
+def test_relate_same_concept_returns_declared_self_link(tbox) -> None:
+    paths = relate_paths(compile_semantic_catalog(tbox, "snapshot"), "Employee", "Employee")
+
+    assert paths == [[
+        {
+            "edge_type": "link",
+            "from": "Employee",
+            "from_kind": "object_type",
+            "to": "Employee",
+            "to_kind": "object_type",
+            "link": "reports_to",
+            "direction": "forward",
+            "cardinality": "zero_or_one",
+        },
+    ], [
+        {
+            "edge_type": "link",
+            "from": "Employee",
+            "from_kind": "object_type",
+            "to": "Employee",
+            "to_kind": "object_type",
+            "link": "direct_reports",
+            "direction": "backward",
+            "cardinality": "zero_or_many",
+        },
+    ]]
+
+
 def test_relate_caps_path_count() -> None:
     mini = parse_tbox(
         {

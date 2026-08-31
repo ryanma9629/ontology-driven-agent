@@ -61,6 +61,7 @@ def test_public_tool_specs_registered() -> None:
     assert names == {
         "find_ontology_entities",
         "get_ontology_entity",
+        "get_modeled_sql_recipe",
         "query_abox",
         "invoke_action",
         "find_entity_paths",
@@ -117,6 +118,48 @@ def test_demo_runner_forwards_collision_kinds_for_relate() -> None:
     assert result == {"ok": True, "data": {"paths": []}}
 
 
+def test_demo_runner_forwards_modeled_sql_recipe() -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    class Service:
+        def modeled_sql_recipe(self, recipe, root_model):
+            assert (recipe, root_model) == ("exists", "Invoice")
+            return {"recipe": recipe, "root_model": root_model}
+
+    result = _run_tool(
+        Service(),  # type: ignore[arg-type]
+        "get_modeled_sql_recipe",
+        {"recipe": "exists", "root_model": "Invoice"},
+    )
+    assert result == {"ok": True, "data": {"recipe": "exists", "root_model": "Invoice"}}
+
+
+def test_demo_runner_forwards_modeled_sql_recipe_link_path() -> None:
+    from oda.agent.tool_runner import _run_tool
+
+    class Service:
+        def modeled_sql_recipe(self, recipe, root_model, link_path):
+            assert (recipe, root_model, link_path) == (
+                "ranked_aggregate",
+                "Customer",
+                ["invoices", "lines"],
+            )
+            return {"recipe": recipe, "root_model": root_model, "link_path": link_path}
+
+    result = _run_tool(
+        Service(),  # type: ignore[arg-type]
+        "get_modeled_sql_recipe",
+        {
+            "recipe": "ranked_aggregate",
+            "root_model": "Customer",
+            "link_path": ["invoices", "lines"],
+        },
+    )
+
+    assert result["ok"] is True
+    assert result["data"]["link_path"] == ["invoices", "lines"]
+
+
 
 def test_prompt_does_not_expose_verify_tool() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
@@ -131,7 +174,9 @@ def test_prompt_guides_modeled_sql_after_semantic_discovery() -> None:
 
     assert "Modeled SQL" in SYSTEM_PROMPT
     assert "parameters object" in SYSTEM_PROMPT
-    assert "exact catalog Link JOIN fragments" in SYSTEM_PROMPT
+    assert "source.link = target_alias" in SYSTEM_PROMPT
+    assert "query_context" in SYSTEM_PROMPT
+    assert "evidence_requirements" in SYSTEM_PROMPT
     assert "non-recursive CTE" in SYSTEM_PROMPT
 
 
@@ -376,6 +421,148 @@ def test_max_turns_stops_runaway_loop(service) -> None:
     assert agent.run("loop") == "forced stop"
     # 3 tool turns + 1 wind-down = exactly 4 requests, never more
     assert len(requests) == 4
+
+
+def test_repair_circuit_blocks_a_third_equivalent_query_until_ontology_is_rechecked() -> None:
+    """Repeated Link repairs must not keep spending query attempts on one route."""
+    from oda.errors import OdaError
+
+    class Service:
+        def __init__(self) -> None:
+            self.query_calls = 0
+            self.expand_calls = 0
+
+        @contextmanager
+        def trace_listener(self, listener):
+            yield
+
+        def query(self, *args, **kwargs):
+            self.query_calls += 1
+            raise OdaError(
+                "validation_error",
+                "Modeled SQL requires each JOIN ON predicate to equal one canonical Link template.",
+                details={"repair_class": "canonical_link_required"},
+            )
+
+        def expand(self, concept, kind=None):
+            self.expand_calls += 1
+            return {"concept": {"name": concept, "kind": kind}}
+
+    service = Service()
+    requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if not body.get("tools"):
+            return httpx.Response(200, json=_content_response("Evidence is unavailable."))
+        call = len(requests)
+        if call <= 3:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_abox",
+                            "arguments": {
+                                "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1",
+                                "parameters": {},
+                            },
+                        }
+                    ],
+                    call_id=f"query_{call}",
+                ),
+            )
+        if call == 4:
+            guarded = [message for message in body["messages"] if message["role"] == "tool"][-1]
+            guarded_result = json.loads(guarded["content"])
+            assert guarded_result["error"]["code"] == "repair_guard"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}}],
+                    call_id="ontology_recheck",
+                ),
+            )
+        return httpx.Response(200, json=_content_response("Evidence is unavailable."))
+
+    agent = DemoAgent(service, _chat_client(handler), max_turns=5)  # type: ignore[arg-type]
+
+    assert agent.run("follow the invoice link") == "Evidence is unavailable."
+    assert service.query_calls == 2
+    assert service.expand_calls == 1
+    second_failure = json.loads(
+        [message for message in requests[2]["messages"] if message["role"] == "tool"][-1]["content"]
+    )
+    assert second_failure["error"]["repair"]["circuit"] == "open"
+
+
+def test_repair_circuit_blocks_only_the_same_normalized_modeled_sql_route() -> None:
+    """A failed route must not prevent an independent query from running."""
+    from oda.agent.tool_runner import _RepairController
+
+    controller = _RepairController()
+    failure = {
+        "ok": False,
+        "error": {
+            "code": "validation_error",
+            "details": {"repair_class": "canonical_link_required"},
+        },
+    }
+    route = {
+        "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1",
+        "parameters": {},
+    }
+
+    controller.observe("query_abox", route, failure)
+    controller.observe("query_abox", route, failure)
+
+    equivalent = controller.guard(
+        "query_abox",
+        {"sql": "  SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1  ", "parameters": {}},
+    )
+    assert equivalent is not None
+    assert equivalent["error"]["code"] == "repair_guard"
+
+    independent = controller.guard(
+        "query_abox",
+        {"sql": "SELECT c.customer_id AS customer_id FROM Customer AS c LIMIT 1", "parameters": {}},
+    )
+    assert independent is None
+
+
+@pytest.mark.parametrize(
+    ("repair_class", "expected_next_step"),
+    [
+        ("fanout_aggregate_requires_preaggregation", "Pre-aggregate"),
+        ("semantic_from_required", "FROM"),
+        ("physical_execution_failed", "portable"),
+        ("public_property_required", "declared public Properties"),
+        ("wildcard_projection_unsupported", "List each needed public Property"),
+        ("parameter_binding_required", "parameters object"),
+        ("semantic_type_alignment_required", "portable CAST"),
+        ("grouping_expression_required", "GROUP BY"),
+        ("portable_expression_required", "CONCAT"),
+    ],
+)
+def test_repair_controller_guides_newly_classified_query_failures(
+    repair_class, expected_next_step
+) -> None:
+    """A repair class must lead to an action, not merely an opaque error code."""
+    from oda.agent.tool_runner import _RepairController
+
+    outcome = {
+        "ok": False,
+        "error": {"code": "validation_error", "details": {"repair_class": repair_class}},
+    }
+
+    _RepairController().observe(
+        "query_abox",
+        {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+        outcome,
+    )
+
+    assert expected_next_step in outcome["error"]["repair"]["next_step"]
 
 
 def test_chat_api_error_raises() -> None:
@@ -796,6 +983,25 @@ def test_conversation_reports_outcome_and_attempts(service) -> None:
     assert answer == "wound down"
     assert conversation.last_outcome == "wound_down"
     assert any(a["tool"] == "get_ontology_entity" for a in conversation.last_attempts)
+
+
+def test_turn_budget_with_query_evidence_is_reported_separately(service) -> None:
+    """A forced final answer with successful data evidence is not a query failure."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if not json.loads(request.content).get("tools"):
+            return httpx.Response(200, json=_content_response("answer from rows"))
+        return httpx.Response(200, json=_tool_call_response([{
+            "name": "query_abox",
+            "arguments": {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
+        }]))
+
+    agent = DemoAgent(service, _chat_client(handler), max_turns=1)
+    assert agent.run("question") == "answer from rows"
+    assert agent.last_outcome == "answer_after_turn_budget"
 
 
 def test_conversation_does_not_self_check_answer(service) -> None:

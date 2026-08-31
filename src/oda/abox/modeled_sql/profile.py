@@ -189,8 +189,14 @@ _ALLOWED_UNION_ARGUMENTS = frozenset(
 )
 
 
-def _profile_error(message: str, hint: str) -> OdaError:
-    return OdaError("validation_error", f"Modeled SQL {message}", hint)
+def _profile_error(
+    message: str,
+    hint: str,
+    *,
+    repair_class: str | None = None,
+) -> OdaError:
+    details = {"repair_class": repair_class} if repair_class is not None else None
+    return OdaError("validation_error", f"Modeled SQL {message}", hint, details)
 
 
 def _validate_union_arguments(union: exp.Union) -> None:
@@ -350,6 +356,7 @@ def validate_read_profile(statement: exp.Expression, *, source_sql: str | None =
             raise _profile_error(
                 "does not allow wildcard projections.",
                 "Project each public Property explicitly; COUNT(*) is allowed for row counts.",
+                repair_class="wildcard_projection_unsupported",
             )
         if isinstance(node, exp.Union):
             _validate_union_arguments(node)
@@ -362,9 +369,11 @@ def validate_read_profile(statement: exp.Expression, *, source_sql: str | None =
             (isinstance(node, exp.Star) and isinstance(node.parent, exp.Count))
             or (isinstance(node, exp.Var) and isinstance(node.parent, exp.Extract))
         ):
+            repair_class = "portable_expression_required" if node_name == "DPipe" else None
             raise _profile_error(
                 f"does not allow AST node {node_name}.",
                 "Use only the documented read profile: SELECT/UNION, non-recursive CTEs, expressions, and standard functions.",
+                repair_class=repair_class,
             )
         if isinstance(node, exp.Anonymous):
             raise _profile_error(

@@ -213,7 +213,137 @@ def test_rewrite_materializes_a_through_bridge_only_as_generated_cte(catalog, qu
 
     assert 'FROM "playlist_track" AS "__oda_bridge_source_playlist_tracks"' in physical.sql
     assert '"__oda_bridge_playlist_tracks"' in physical.sql
+
+
+def test_rewrite_expands_a_through_tbox_link_without_bridge_sql(catalog, query_config) -> None:
+    """A public Link join compiles its private bridge and both key predicates."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT p.playlist_id AS playlist_id, t.name AS track_name "
+        "FROM Playlist AS p JOIN Track AS t ON p.tracks = t",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "playlist_track" AS "__oda_bridge_source_playlist_tracks"' in physical.sql
+    assert 'JOIN "__oda_bridge_playlist_tracks" AS "__oda_link_0"' in physical.sql
+    assert '"p"."__oda_playlist_id" = "__oda_link_0"."__oda_bridge_source_playlist_id"' in physical.sql
+    assert '"__oda_link_0"."__oda_bridge_target_track_id" = "t"."__oda_track_id"' in physical.sql
     assert tuple(column.name for column in physical.output_columns) == ("playlist_id", "track_name")
+
+
+@pytest.mark.parametrize("operator", ["EXISTS", "NOT EXISTS"])
+def test_rewrite_expands_a_public_through_link_inside_correlated_exists(catalog, query_config, operator) -> None:
+    """A through Link correlation remains public even when its bridge is local to EXISTS."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT p.playlist_id AS playlist_id FROM Playlist AS p "
+        f"WHERE {operator} (SELECT 1 FROM Track AS t WHERE p.tracks = t AND t.name = 'Rock')",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "playlist_track" AS "__oda_bridge_source_playlist_tracks"' in physical.sql
+    assert 'JOIN "__oda_bridge_playlist_tracks" AS "__oda_link_0"' in physical.sql
+    assert '"p"."__oda_playlist_id" = "__oda_link_0"."__oda_bridge_source_playlist_id"' in physical.sql
+    assert '"__oda_link_0"."__oda_bridge_target_track_id" = "t"."__oda_track_id"' in physical.sql
+    assert '"p"."tracks"' not in physical.sql
+
+
+def test_rewrite_expands_a_reverse_public_through_link_inside_correlated_exists(catalog, query_config) -> None:
+    """The Link source may be local to EXISTS while its target is the outer Model."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT p.playlist_id AS playlist_id FROM Playlist AS p "
+        "WHERE EXISTS (SELECT 1 FROM Track AS t WHERE t.playlists = p AND t.name = 'Rock')",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    assert 'FROM "playlist_track" AS "__oda_bridge_source_track_playlists"' in physical.sql
+    assert 'JOIN "__oda_bridge_track_playlists" AS "__oda_link_0"' in physical.sql
+    assert '"t"."__oda_track_id" = "__oda_link_0"."__oda_bridge_source_track_id"' in physical.sql
+    assert '"__oda_link_0"."__oda_bridge_target_playlist_id" = "p"."__oda_playlist_id"' in physical.sql
+
+
+def test_rewrite_expands_a_public_through_link_in_exists_inside_a_cte(catalog, query_config) -> None:
+    """The bridge belongs to the EXISTS scope, not to its enclosing CTE."""
+    validated = parse_and_validate_modeled_sql(
+        "WITH matching_playlists AS ("
+        "SELECT p.playlist_id AS playlist_id FROM Playlist AS p "
+        "WHERE EXISTS (SELECT 1 FROM Track AS t WHERE p.tracks = t AND t.name = 'Rock')"
+        ") SELECT m.playlist_id AS playlist_id FROM matching_playlists AS m",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    exists_from = 'EXISTS(SELECT 1 AS "__oda_exists" FROM "__oda_model_track" AS "t" '
+    bridge_join = 'INNER JOIN "__oda_bridge_playlist_tracks" AS "__oda_link_0"'
+    assert exists_from in physical.sql
+    assert physical.sql.index(exists_from) < physical.sql.index(bridge_join)
+    assert 'FROM "__oda_model_playlist" AS "p" INNER JOIN "__oda_bridge_playlist_tracks"' not in physical.sql
+
+
+def test_rewrite_expands_reverse_order_through_tbox_link_without_forward_alias_reference(
+    catalog, query_config
+) -> None:
+    """A through Link may point from the joined Model back to the FROM Model."""
+    validated = parse_and_validate_modeled_sql(
+        "SELECT t.track_id AS track_id, p.playlist_id AS playlist_id "
+        "FROM Track AS t LEFT JOIN Playlist AS p ON p.tracks = t",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    bridge_join = (
+        'LEFT JOIN "__oda_bridge_playlist_tracks" AS "__oda_link_0" '
+        'ON "t"."__oda_track_id" = "__oda_link_0"."__oda_bridge_target_track_id"'
+    )
+    playlist_join = (
+        'LEFT JOIN "__oda_model_playlist" AS "p" '
+        'ON "__oda_link_0"."__oda_bridge_source_playlist_id" = "p"."__oda_playlist_id"'
+    )
+    assert bridge_join in physical.sql
+    assert playlist_join in physical.sql
+    assert physical.sql.index(bridge_join) < physical.sql.index(playlist_join)
+
+
+def test_rewrite_keeps_through_links_in_their_validated_cte_scope(catalog, query_config) -> None:
+    """Repeated SQL aliases in nested scopes cannot exchange through-Link bridges."""
+    validated = parse_and_validate_modeled_sql(
+        "WITH matching_tracks AS ("
+        "SELECT p.track_id AS track_id FROM Track AS p "
+        "JOIN Playlist AS t ON p.playlists = t"
+        ") "
+        "SELECT p.playlist_id AS playlist_id, t.track_id AS track_id "
+        "FROM Playlist AS p JOIN Track AS t ON p.tracks = t",
+        {},
+        catalog,
+        query_config,
+    )
+
+    physical = rewrite_modeled_sql(validated, catalog)
+
+    outer_from = 'FROM "__oda_model_playlist" AS "p"'
+    outer_bridge = (
+        'JOIN "__oda_bridge_playlist_tracks" AS "__oda_link_0" '
+        'ON "p"."__oda_playlist_id" = "__oda_link_0"."__oda_bridge_source_playlist_id"'
+    )
+    assert outer_from in physical.sql
+    assert outer_bridge in physical.sql
+    assert physical.sql.index(outer_from) < physical.sql.index(outer_bridge)
 
 
 def test_rewrite_replaces_models_but_preserves_user_ctes(catalog, query_config) -> None:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from oda.tbox.drift import MappingIssue, check_mapping
+from oda.abox.modeled_sql.catalog import compile_semantic_catalog
+from oda.runtime.config import QueryConfig
+from oda.tbox.drift import MappingIssue, check_executable_links, check_mapping
 from oda.tbox.loader import load_tbox, parse_tbox
 
 
@@ -85,6 +87,22 @@ def test_missing_join_table_reported(engine, tmp_path) -> None:
     tbox.object_types["Playlist"].links["tracks"].binding.through.join_table = "no_join_table"
     issues = check_mapping(engine, tbox)
     assert "object_types.Playlist.links.tracks" in [i.path for i in issues]
+
+
+def test_executable_link_probe_reports_an_expression_mapping_that_structural_check_cannot_validate(engine) -> None:
+    """A Link can have real relations yet fail only after Modeled SQL compilation."""
+    tbox = load_tbox("examples/chinook/tbox.yaml")
+    tbox.object_types["Playlist"].properties["playlist_id"].source = "missing_playlist_id + 0"
+
+    assert check_mapping(engine, tbox) == []
+    catalog = compile_semantic_catalog(tbox, "drift-probe")
+    issues = check_executable_links(engine, catalog, QueryConfig(max_rows=1, max_offset=20))
+
+    assert MappingIssue(
+        "object_types.Playlist.links.tracks",
+        "unexecutable_link",
+        "Modeled SQL Link probe failed with schema_drift.",
+    ) in issues
 
 
 def test_v2_composite_key_and_join_columns_checked(engine) -> None:

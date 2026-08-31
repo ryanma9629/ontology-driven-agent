@@ -32,6 +32,8 @@ class ValidatedJoin:
     join_kind: str
     template: JoinTemplate
     navigation: Navigation
+    semantic_link: bool = False
+    sql_target_alias: str | None = None
 
 
 @dataclass(frozen=True)
@@ -258,8 +260,101 @@ _FUNCTION_SIGNATURES: dict[type[exp.Expression], _FunctionSignature] = {
 }
 
 
-def _error(message: str, hint: str) -> OdaError:
-    return OdaError("validation_error", f"Modeled SQL {message}", hint)
+def _repair_class(message: str) -> str | None:
+    """Map stable semantic violations to a bounded, non-sensitive repair code."""
+    lowered = message.lower()
+    if "root measure after a to-many link fan-out" in lowered:
+        return "fanout_aggregate_requires_preaggregation"
+    if "requires a from semantic model or cte" in lowered:
+        return "semantic_from_required"
+    if "explicit alias for every model or cte" in lowered:
+        return "relation_alias_required"
+    if "explicit as alias" in lowered:
+        return "projection_alias_required"
+    if "missing parameter" in lowered or "unexpected parameter" in lowered:
+        return "parameter_binding_required"
+    if "incompatible semantic types" in lowered:
+        return "semantic_type_alignment_required"
+    if "group by expression" in lowered:
+        return "grouping_expression_required"
+    if "unknown property" in lowered or "unqualified column" in lowered:
+        return "public_property_required"
+    if "internal semantic key" in lowered:
+        return "internal_key_restricted"
+    if "model-to-derived relation" in lowered:
+        return "derived_relation_only"
+    if "derived relation join" in lowered:
+        return "derived_relation_column_equality_required"
+    if "canonical link" in lowered or "link predicate" in lowered:
+        return "canonical_link_required"
+    if "only inner or left relationship joins" in lowered:
+        return "relationship_join_kind_required"
+    return None
+
+
+def _error(message: str, hint: str, *, repair_class: str | None = None) -> OdaError:
+    repair_class = repair_class or _repair_class(message)
+    details = {"repair_class": repair_class} if repair_class is not None else None
+    return OdaError("validation_error", f"Modeled SQL {message}", hint, details)
+
+
+def _authoring_diagnostics(statement: exp.Expression) -> list[dict[str, str]]:
+    """Collect independent, deterministic Modeled SQL authoring corrections.
+
+    This is intentionally narrower than semantic validation: it never guesses
+    Models, Properties, joins, or types.  The normal validator still chooses
+    the primary error; these items simply let an agent fix other mechanical
+    authoring defects in the same parsed statement.
+    """
+    diagnostics: list[dict[str, str]] = []
+    for table in statement.find_all(exp.Table):
+        if isinstance(table.args.get("alias"), exp.TableAlias) and table.alias:
+            continue
+        diagnostics.append(
+            {
+                "repair_class": "relation_alias_required",
+                "message": "Every Model or CTE requires an explicit AS alias.",
+                "hint": "Give every Model and CTE an explicit AS alias.",
+            }
+        )
+    for select in statement.find_all(exp.Select):
+        for projection in select.expressions:
+            has_wildcard = any(
+                not isinstance(star.parent, exp.Count)
+                for star in projection.find_all(exp.Star)
+            )
+            conventional_exists_projection = (
+                _is_exists_query(select)
+                and len(select.expressions) == 1
+                and isinstance(projection, exp.Literal)
+                and projection.is_number
+            )
+            if has_wildcard:
+                diagnostics.append(
+                    {
+                        "repair_class": "wildcard_projection_unsupported",
+                        "message": "SELECT * is not supported by Modeled SQL.",
+                        "hint": "List each needed public Property explicitly.",
+                    }
+                )
+            if not has_wildcard and not conventional_exists_projection and not isinstance(projection, exp.Alias):
+                diagnostics.append(
+                    {
+                        "repair_class": "projection_alias_required",
+                        "message": "Every SELECT projection requires an explicit AS alias.",
+                        "hint": "Give every SELECT projection an explicit AS output_label.",
+                    }
+                )
+    return diagnostics
+
+
+def _attach_authoring_diagnostics(error: OdaError, diagnostics: list[dict[str, str]]) -> None:
+    """Add batch guidance without changing a stable primary validation error."""
+    if len(diagnostics) < 2:
+        return
+    details = dict(error.details or {})
+    details["diagnostics"] = diagnostics
+    error.details = details
 
 
 def _identifier_key(identifier: exp.Identifier | None, value: str) -> str:
@@ -287,6 +382,7 @@ def _projection_label(projection: exp.Expression) -> str:
         raise _error(
             "requires every projection to use an explicit AS alias.",
             "Write each projection as expression AS unique_output_label.",
+            repair_class="projection_alias_required",
         )
     alias = projection.args.get("alias")
     label = _identifier_key(alias if isinstance(alias, exp.Identifier) else None, projection.alias)
@@ -1605,6 +1701,20 @@ def _template_candidates(
     )
 
 
+def _public_link_hint(
+    source: _ScopedRelation,
+    target: _ScopedRelation,
+    template: JoinTemplate,
+    catalog: SemanticCatalog,
+) -> str:
+    """Return a caller-safe Link correction derived from the T-Box role."""
+    navigation = catalog.navigation(template.source_model, template.navigation_name)
+    hint = f"Use {source.alias}.{navigation.name} = {target.alias}."
+    if template.kind == "through":
+        hint += " Oda expands through Links privately."
+    return hint
+
+
 def _canonical_match(
     terms: tuple[exp.Expression, ...],
     source: _ScopedRelation,
@@ -1616,7 +1726,8 @@ def _canonical_match(
     """Return the unique Navigation whose direct typed pairs equal ``terms``."""
     matches: list[tuple[JoinTemplate, Navigation, frozenset[int]]] = []
     through_candidate = False
-    for template in _template_candidates(source, target, catalog):
+    candidates = _template_candidates(source, target, catalog)
+    for template in candidates:
         if template.kind == "through":
             through_candidate = True
             continue
@@ -1632,12 +1743,25 @@ def _canonical_match(
     if len(matches) > 1:
         raise _error(
             "has an ambiguous canonical Link predicate.",
-            "Use the generated hidden-key template for the intended named Link role.",
+            "Use exactly one declared public Link predicate: source.link = target_alias.",
         )
     if through_candidate:
+        if len(candidates) == 1:
+            template = candidates[0]
+            raise _error(
+                "requires a canonical public Link predicate for a through relationship.",
+                _public_link_hint(source, target, template, catalog),
+            )
         raise _error(
-            "requires the full canonical Link bridge template for a through relationship.",
-            "Use the catalog-provided two-hop bridge template; do not join the endpoint Models directly.",
+            "requires a canonical public Link predicate for a through relationship.",
+            "Use source.link = target_alias with the declared Link and target alias. "
+            "Oda expands through Links privately.",
+        )
+    if len(candidates) == 1:
+        template = candidates[0]
+        raise _error(
+            "requires a canonical public Link predicate.",
+            _public_link_hint(source, target, template, catalog),
         )
     return None
 
@@ -1662,7 +1786,7 @@ def _join_source(
     if target not in aliases or len(aliases) != 2:
         raise _error(
             "requires each JOIN ON predicate to equal one canonical Link template.",
-            "Use exactly the generated hidden-key equality predicate for one named Link role.",
+            "Use one declared public Link predicate: source.link = target_alias (for example, i.customer = c).",
         )
     query_source = next(relation for relation in aliases if relation != target)
     return query_source, terms
@@ -1689,6 +1813,71 @@ def _join_kind(join: exp.Join) -> str:
     return "LEFT" if side_token == "LEFT" else "INNER"
 
 
+def _semantic_link_join(
+    join: exp.Join,
+    target: _ScopedRelation,
+    scope: _Scope,
+    catalog: SemanticCatalog,
+) -> tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation] | None:
+    """Lower ``source.link = target_alias`` to catalog-private Link keys.
+
+    The public Modeled SQL grammar names a T-Box Link.  Key columns are an
+    implementation detail, so this runs before ordinary canonical-join
+    validation and mutates only the compiler-owned AST.
+    """
+    on = join.args.get("on")
+    if not (
+        isinstance(on, exp.EQ)
+        and isinstance(on.this, exp.Column)
+        and isinstance(on.expression, exp.Column)
+        and not on.expression.table
+    ):
+        return None
+    source_alias = _column_table_key(on.this)
+    if not source_alias:
+        return None
+    source = scope.local_aliases.get(source_alias)
+    semantic_target = scope.local_aliases.get(_column_name_key(on.expression))
+    if (
+        source is None
+        or semantic_target is None
+        or source == semantic_target
+        or (target != source and target != semantic_target)
+        or source.relation.model is None
+        or semantic_target.relation.model is None
+    ):
+        return None
+    link_name = _column_name_key(on.this)
+    try:
+        navigation = catalog.navigation(source.relation.model.name, link_name)
+    except OdaError:
+        return None
+    if navigation.target_model != semantic_target.relation.model.name:
+        raise _error(
+            f"uses Link {link_name!r} from {source.relation.model.name!r} with the wrong target Model.",
+            f"Join {source.alias}.{link_name} only to an alias of {navigation.target_model}.",
+        )
+    template = catalog.join_template(source.relation.model.name, navigation.name)
+    if template.kind != "direct":
+        # The rewriter will materialize the bridge CTE and its two trusted key
+        # predicates from this validated Link record.  The placeholder keeps
+        # caller text free of bridge vocabulary during the remaining checks.
+        join.set("on", exp.Boolean(this=True))
+        return source, semantic_target, template, navigation
+    predicates = [
+        exp.EQ(
+            this=exp.Column(this=exp.to_identifier(source_key), table=exp.to_identifier(source.alias)),
+            expression=exp.Column(this=exp.to_identifier(target_key), table=exp.to_identifier(semantic_target.alias)),
+        )
+        for source_key, target_key in zip(template.source_keys, template.target_keys, strict=True)
+    ]
+    lowered = predicates[0]
+    for predicate in predicates[1:]:
+        lowered = exp.And(this=lowered, expression=predicate)
+    join.set("on", lowered)
+    return None
+
+
 def _canonical_join(
     join: exp.Join,
     target: _ScopedRelation,
@@ -1702,7 +1891,7 @@ def _canonical_join(
         return query_source, target, template, navigation, allowed
     raise _error(
         "requires each JOIN ON predicate to equal one canonical Link template.",
-        "Use exactly the generated hidden-key equality predicate for one named Link role.",
+        "Use one declared public Link predicate: source.link = target_alias (for example, i.customer = c).",
     )
 
 
@@ -1872,6 +2061,27 @@ def _validate_join_metadata(
     pending: _PendingThroughJoin | None,
 ) -> tuple[frozenset[int], _PendingThroughJoin | None]:
     join_kind = _join_kind(join)
+    semantic_through = None
+    if pending is None and target.relation.bridge_template is None:
+        semantic_through = _semantic_link_join(join, target, scope, catalog)
+    if semantic_through is not None:
+        source, semantic_target, template, navigation = semantic_through
+        state.joins.append(
+            ValidatedJoin(
+                scope_id=scope.scope_id,
+                source_alias=source.alias,
+                target_alias=semantic_target.alias,
+                source_relation_id=source.relation_id,
+                target_relation_id=semantic_target.relation_id,
+                predicate_relation_ids=(source.relation_id, semantic_target.relation_id),
+                join_kind=join_kind,
+                template=template,
+                navigation=navigation,
+                semantic_link=True,
+                sql_target_alias=target.alias,
+            )
+        )
+        return frozenset(), None
     source, terms = _join_source(join, target, scope)
     if target.relation.bridge_template is not None:
         if pending is not None or source.relation.bridge_template is not None:
@@ -1925,8 +2135,62 @@ def _canonical_exists_correlation(
     if not isinstance(where, exp.Where) or not isinstance(where.this, exp.Expression):
         raise _error(
             "requires correlated EXISTS to use a canonical Link predicate.",
-            "Correlate EXISTS or NOT EXISTS with the generated hidden-key equality for one Link.",
+            "Correlate EXISTS or NOT EXISTS with one declared public Link predicate: source.link = target_alias.",
         )
+    visible_for_lowering = scope.visible_aliases()
+    local_relation_ids = {id(relation) for relation in scope.local_aliases.values()}
+    semantic_pairs: list[tuple[_ScopedRelation, _ScopedRelation]] = []
+    semantic_through_matches: list[
+        tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation]
+    ] = []
+    for term in _and_terms(where.this):
+        if not (
+            isinstance(term, exp.EQ)
+            and isinstance(term.this, exp.Column)
+            and isinstance(term.expression, exp.Column)
+            and not term.expression.table
+        ):
+            continue
+        source = visible_for_lowering.get(_column_table_key(term.this))
+        target = visible_for_lowering.get(_column_name_key(term.expression))
+        if (
+            source is None
+            or target is None
+            or (id(source) not in local_relation_ids and id(target) not in local_relation_ids)
+            or (id(source) in local_relation_ids and id(target) in local_relation_ids)
+            or source.relation.model is None
+            or target.relation.model is None
+        ):
+            continue
+        try:
+            navigation = catalog.navigation(source.relation.model.name, _column_name_key(term.this))
+        except OdaError:
+            continue
+        if navigation.target_model != target.relation.model.name:
+            raise _error(
+                f"uses Link {navigation.name!r} with the wrong EXISTS target Model.",
+                f"Correlate {source.alias}.{navigation.name} only with an alias of {navigation.target_model}.",
+            )
+        template = catalog.join_template(source.relation.model.name, navigation.name)
+        if template.kind == "through":
+            # Keep bridge vocabulary out of caller SQL.  The rewriter uses the
+            # validated relation record to add its private bridge JOIN inside
+            # this EXISTS scope after all ordinary semantic checks finish.
+            term.replace(exp.Boolean(this=True))
+            semantic_through_matches.append((source, target, template, navigation))
+            continue
+        predicates = [
+            exp.EQ(
+                this=exp.Column(this=exp.to_identifier(source_key), table=exp.to_identifier(source.alias)),
+                expression=exp.Column(this=exp.to_identifier(target_key), table=exp.to_identifier(target.alias)),
+            )
+            for source_key, target_key in zip(template.source_keys, template.target_keys, strict=True)
+        ]
+        lowered = predicates[0]
+        for predicate in predicates[1:]:
+            lowered = exp.And(this=lowered, expression=predicate)
+        term.replace(lowered)
+        semantic_pairs.append((source, target))
     terms = _and_terms(where.this)
     for column in _nodes_in_scope(where.this, exp.Column, set()):
         alias = _column_table_key(column)
@@ -1935,16 +2199,27 @@ def _canonical_exists_correlation(
     visible = tuple(scope.visible_aliases().values())
     local_ids = {id(relation) for relation in scope.local_aliases.values()}
     matches: list[
-        tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation, frozenset[int]]
-    ] = []
+        tuple[_ScopedRelation, _ScopedRelation, JoinTemplate, Navigation, frozenset[int], bool]
+    ] = [
+        (source, target, template, navigation, frozenset(), True)
+        for source, target, template, navigation in semantic_through_matches
+    ]
     outer = tuple(relation for relation in visible if id(relation) not in local_ids)
     local = tuple(relation for relation in visible if id(relation) in local_ids)
-    for source in outer:
-        for target in local:
-            match = _canonical_match(terms, source, target, catalog, allow_non_key_terms=True)
-            if match is not None:
-                template, navigation, allowed = match
-                matches.append((source, target, template, navigation, allowed))
+    candidates = semantic_pairs or (
+        []
+        if semantic_through_matches
+        else [
+            (outer_relation, local_relation)
+            for outer_relation in outer
+            for local_relation in local
+        ]
+    )
+    for source, target in candidates:
+        match = _canonical_match(terms, source, target, catalog, allow_non_key_terms=True)
+        if match is not None:
+            template, navigation, allowed = match
+            matches.append((source, target, template, navigation, allowed, False))
     outer_aliases = frozenset(relation.alias for relation in outer)
     local_aliases = frozenset(relation.alias for relation in local)
     matches = [
@@ -1953,7 +2228,7 @@ def _canonical_exists_correlation(
         if not _has_noncanonical_cross_scope_term(terms, outer_aliases, local_aliases, match[4])
     ]
     if len(matches) == 1:
-        source, target, template, navigation, allowed = matches[0]
+        source, target, template, navigation, allowed, semantic_link = matches[0]
         state.joins.append(
             ValidatedJoin(
                 scope_id=scope.scope_id,
@@ -1965,17 +2240,18 @@ def _canonical_exists_correlation(
                 join_kind="EXISTS",
                 template=template,
                 navigation=navigation,
+                semantic_link=semantic_link,
             )
         )
         return allowed
     if len(matches) > 1:
         raise _error(
             "has an ambiguous canonical Link correlation.",
-            "Use exactly one generated Link-key predicate between the outer and EXISTS aliases.",
+            "Use exactly one declared public Link predicate between the outer and EXISTS aliases.",
         )
     raise _error(
         "requires correlated EXISTS to use a canonical Link predicate.",
-        "Correlate EXISTS or NOT EXISTS with the generated hidden-key equality for one Link.",
+        "Correlate EXISTS or NOT EXISTS with one declared public Link predicate: source.link = target_alias.",
     )
 
 
@@ -2107,6 +2383,16 @@ def _validate_select(
     from_expression = statement.args.get("from_")
     if not isinstance(from_expression, exp.From) or from_expression.this is None:
         raise _error("requires a FROM semantic Model or CTE.", "Start the query with FROM Model AS alias.")
+    if (
+        _is_exists_query(statement)
+        and len(statement.expressions) == 1
+        and isinstance(statement.expressions[0], exp.Literal)
+        and statement.expressions[0].is_number
+    ):
+        # EXISTS has no public result shape.  Canonicalize its conventional
+        # SELECT 1 internally so the rest of the explicit-output validator
+        # continues to operate on labelled projections.
+        statement.set("expressions", [statement.expressions[0].as_("__oda_exists")])
     labels = tuple(_projection_label(projection) for projection in statement.expressions)
     output_label_keys = tuple(_projection_label_key(projection) for projection in statement.expressions)
     if len(output_label_keys) != len(set(output_label_keys)):
@@ -2356,6 +2642,7 @@ def parse_and_validate_modeled_sql(
     query_config: QueryConfig,
     *,
     _allows_internal_exploration_keys: bool = False,
+    _reject_caller_internal_vocabulary: bool = False,
 ) -> ValidatedModeledQuery:
     """Parse exactly one semantic read statement against a pinned catalog."""
     if not isinstance(sql, str) or not sql.strip():
@@ -2369,14 +2656,40 @@ def parse_and_validate_modeled_sql(
     if len(statements) != 1:
         raise _error("accepts exactly one statement.", "Send one SELECT or UNION query; do not separate statements with semicolons.")
     statement = statements[0]
-    validate_read_profile(statement, source_sql=sql)
+    diagnostics = _authoring_diagnostics(statement)
+    try:
+        validate_read_profile(statement, source_sql=sql)
+    except OdaError as exc:
+        _attach_authoring_diagnostics(exc, diagnostics)
+        raise
+    if _reject_caller_internal_vocabulary:
+        for column in statement.find_all(exp.Column):
+            if _column_name_key(column).startswith("__oda_"):
+                raise _error(
+                    "does not allow internal semantic keys in public Modeled SQL.",
+                    "Use public Properties and declared T-Box Links such as source.link = target_alias.",
+                    repair_class="internal_key_restricted",
+                )
+        for table in statement.find_all(exp.Table):
+            table_identifier = table.this if isinstance(table.this, exp.Identifier) else None
+            table_name = _identifier_key(table_identifier, table.name)
+            if table_name.startswith("__oda_bridge_"):
+                raise _error(
+                    "does not allow generated bridge Models in public Modeled SQL.",
+                    "Join endpoint Models with their declared T-Box Link; Oda expands through Links privately.",
+                    repair_class="internal_key_restricted",
+                )
     for placeholder in statement.find_all(exp.Placeholder):
         _parameter_name(placeholder)
 
     state = _ValidationState(
         allows_internal_exploration_keys=_allows_internal_exploration_keys,
     )
-    relation = _validate_query(statement, {}, {}, catalog, state, query_config)
+    try:
+        relation = _validate_query(statement, {}, {}, catalog, state, query_config)
+    except OdaError as exc:
+        _attach_authoring_diagnostics(exc, diagnostics)
+        raise
     placeholders = {_parameter_name(item) for item in statement.find_all(exp.Placeholder)}
     unresolved = placeholders - set(state.parameter_types)
     if unresolved:

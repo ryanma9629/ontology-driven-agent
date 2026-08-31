@@ -403,6 +403,160 @@ def _required_hidden_columns(
     return {model: frozenset(columns) for model, columns in required.items()}
 
 
+def _key_predicate(
+    left_alias: str,
+    left_keys: tuple[str, ...],
+    right_alias: str,
+    right_keys: tuple[str, ...],
+) -> exp.Expression:
+    """Build a trusted conjunction of compiler-owned semantic key equalities."""
+    predicates = [
+        exp.EQ(
+            this=_qualified_column(left_key, left_alias),
+            expression=_qualified_column(right_key, right_alias),
+        )
+        for left_key, right_key in zip(left_keys, right_keys, strict=True)
+    ]
+    result = predicates[0]
+    for predicate in predicates[1:]:
+        result = exp.And(this=result, expression=predicate)
+    return result
+
+
+def _materialize_semantic_through_joins(
+    statement: exp.Expression,
+    validated: ValidatedModeledQuery,
+) -> None:
+    """Expand public through-Link uses into private bridge joins before render."""
+    pending = [
+        join
+        for join in validated.validated_joins
+        if join.template.kind == "through" and join.semantic_link and join.join_kind != "EXISTS"
+    ]
+    used: set[int] = set()
+    aliases = {table.alias_or_name.lower() for table in statement.find_all(exp.Table)}
+    selects = {
+        f"scope_{index}": query for index, query in enumerate(statement.find_all(exp.Select))
+    }
+    counter = 0
+    for scope_id, query in selects.items():
+        joins = list(query.args.get("joins") or [])
+        if not joins:
+            continue
+        rewritten: list[exp.Join] = []
+        for join in joins:
+            target_alias = join.this.alias_or_name if isinstance(join.this, exp.Table) else ""
+            match_index = next(
+                (
+                    index
+                    for index, item in enumerate(pending)
+                    if index not in used
+                    and item.scope_id == scope_id
+                    and (item.sql_target_alias or item.target_alias) == target_alias
+                    and isinstance(join.args.get("on"), exp.Boolean)
+                ),
+                None,
+            )
+            if match_index is None:
+                rewritten.append(join)
+                continue
+            item = pending[match_index]
+            used.add(match_index)
+            template = item.template
+            assert template.bridge_model is not None
+            while f"__oda_link_{counter}" in aliases:
+                counter += 1
+            bridge_alias = f"__oda_link_{counter}"
+            aliases.add(bridge_alias)
+            counter += 1
+            bridge = exp.Table(
+                this=_identifier(template.bridge_model),
+                alias=exp.TableAlias(this=_identifier(bridge_alias)),
+            )
+            # The SQL JOIN target can be either endpoint of a public Link.
+            # When the Link points from the newly joined Model back to an
+            # already-present Model, materialize the bridge from the existing
+            # target endpoint first.  Referencing the SQL target before its
+            # JOIN would otherwise produce PostgreSQL's "missing FROM-clause"
+            # error for valid reverse-order through navigation.
+            joined_is_link_source = (item.sql_target_alias or item.target_alias) == item.source_alias
+            if joined_is_link_source:
+                bridge_on = _key_predicate(
+                    item.target_alias,
+                    template.target_keys,
+                    bridge_alias,
+                    template.bridge_target_keys,
+                )
+                endpoint_on = _key_predicate(
+                    bridge_alias,
+                    template.bridge_source_keys,
+                    item.source_alias,
+                    template.source_keys,
+                )
+            else:
+                bridge_on = _key_predicate(
+                    item.source_alias,
+                    template.source_keys,
+                    bridge_alias,
+                    template.bridge_source_keys,
+                )
+                endpoint_on = _key_predicate(
+                    bridge_alias,
+                    template.bridge_target_keys,
+                    item.target_alias,
+                    template.target_keys,
+                )
+            bridge_join = exp.Join(
+                this=bridge,
+                on=bridge_on,
+                side=join.args.get("side"),
+                kind=join.args.get("kind"),
+            )
+            join.set("on", endpoint_on)
+            rewritten.extend((bridge_join, join))
+        query.set("joins", rewritten)
+    if len(used) != len(pending):
+        raise _error("a validated through Link join could not be located for rendering")
+
+    exists_joins = [
+        join
+        for join in validated.validated_joins
+        if join.template.kind == "through" and join.semantic_link and join.join_kind == "EXISTS"
+    ]
+    for item in exists_joins:
+        query = selects.get(item.scope_id)
+        if query is None:
+            raise _error("a validated through Link EXISTS scope could not be located for rendering")
+        template = item.template
+        assert template.bridge_model is not None
+        while f"__oda_link_{counter}" in aliases:
+            counter += 1
+        bridge_alias = f"__oda_link_{counter}"
+        aliases.add(bridge_alias)
+        counter += 1
+        bridge = exp.Table(
+            this=_identifier(template.bridge_model),
+            alias=exp.TableAlias(this=_identifier(bridge_alias)),
+        )
+        bridge_on = exp.And(
+            this=_key_predicate(
+                item.source_alias,
+                template.source_keys,
+                bridge_alias,
+                template.bridge_source_keys,
+            ),
+            expression=_key_predicate(
+                bridge_alias,
+                template.bridge_target_keys,
+                item.target_alias,
+                template.target_keys,
+            ),
+        )
+        joins = list(query.args.get("joins") or [])
+        joins.append(exp.Join(this=bridge, on=bridge_on, kind="INNER"))
+        query.set("joins", joins)
+
+
 def _prepend_ctes(statement: exp.Expression, generated: list[exp.CTE]) -> None:
     existing = statement.args.get("with_")
     existing_ctes = list(existing.expressions) if isinstance(existing, exp.With) else []
@@ -453,6 +607,7 @@ def rewrite_modeled_sql(
     # The explicit semantic LIMIT is an admission budget, not a source of
     # truncation ambiguity.  The outer physical wrapper reinstates it at +1.
     statement.set("limit", None)
+    _materialize_semantic_through_joins(statement, validated)
     resolved = _resolve_semantic_relations(statement, catalog)
     key_columns, root_ref_model = _root_row_keys(statement, resolved)
     required_hidden = _required_hidden_columns(validated, root_ref_model)

@@ -71,10 +71,10 @@ def relate_paths(
         )
     start_node: Node = start
     goal_node: Node = goal
-    if start_node == goal_node:
-        return []
-
     adj = _adjacency(catalog)
+    if start_node == goal_node:
+        return [[hop] for hop in adj.get(start_node, ()) if hop["to"] == goal_node][:max_paths]
+
     results: list[list[dict[str, Any]]] = []
 
     def dfs(node: Node, hops: list[dict[str, Any]], visited: set[Node]) -> None:

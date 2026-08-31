@@ -174,6 +174,8 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
             continue
         call_id = payload.get("call_id")
         error = result.get("error") or {}
+        if error.get("code") == "repair_guard":
+            continue
         start = started.get(call_id, {})
         tool = payload.get("name") or start.get("tool")
         failures.append(
@@ -184,6 +186,7 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
                 "error_code": error.get("code"),
                 "message": error.get("message"),
                 "hint": error.get("hint"),
+                "repair_class": (error.get("details") or {}).get("repair_class"),
                 "repaired": any(
                     completed_index > index and completed_tool == tool and ok is True
                     for completed_index, completed_tool, ok in completed
@@ -191,6 +194,38 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
             }
         )
     return failures
+
+
+def _guard_records(events: list[tuple[str, dict]]) -> list[dict]:
+    """Return controller interceptions separately from actual tool failures."""
+    started: dict[str, dict] = {}
+    guards: list[dict] = []
+    for kind, payload in events:
+        if kind == "tool_started":
+            started[payload["call_id"]] = {
+                "tool": payload.get("name"),
+                "arguments": payload.get("arguments") or {},
+            }
+            continue
+        if kind != "tool_finished":
+            continue
+        result = payload.get("result") or {}
+        error = result.get("error") or {}
+        if result.get("ok") is not False or error.get("code") != "repair_guard":
+            continue
+        call_id = payload.get("call_id")
+        start = started.get(call_id, {})
+        details = error.get("details") or {}
+        guards.append(
+            {
+                "call_id": call_id,
+                "tool": payload.get("name") or start.get("tool"),
+                "arguments": start.get("arguments") or {},
+                "repair_class": details.get("repair_class"),
+                "blocked_repair_classes": details.get("blocked_repair_classes") or [],
+            }
+        )
+    return guards
 
 
 def _record(
@@ -201,6 +236,7 @@ def _record(
     events: list[tuple[str, dict]],
 ) -> dict:
     failures = _failure_records(events)
+    guards = _guard_records(events)
     return {
         "id": question.id,
         "question": question.question,
@@ -209,7 +245,9 @@ def _record(
         "tool_calls": sum(1 for kind, _ in events if kind == "tool_started"),
         "failed_tool_calls": len(failures),
         "repaired_tool_calls": sum(1 for failure in failures if failure.get("repaired")),
+        "guarded_tool_calls": len(guards),
         "failures": failures,
+        "guarded_calls": guards,
         "attempts": attempts,
     }
 
@@ -333,8 +371,11 @@ def write_json_report(path: str | Path, report: dict) -> None:
 def summarize_records(records: Sequence[dict]) -> dict:
     """Return aggregate counts for terminal display."""
     modes: dict[tuple[str, str], int] = {}
+    repair_classes: dict[str, dict[str, int | str]] = {}
     unrepaired_question_ids: list[str] = []
+    guarded_question_ids: list[str] = []
     wound_down_question_ids: list[str] = []
+    turn_budget_question_ids: list[str] = []
     question_failure_modes: list[dict[str, Any]] = []
     terminal_quality_risk_ids: list[str] = []
     tool_counts: dict[str, dict[str, int | str]] = {
@@ -344,11 +385,16 @@ def summarize_records(records: Sequence[dict]) -> dict:
     for record in records:
         question_id = str(record.get("id"))
         failures = record.get("failures") or []
+        guards = record.get("guarded_calls") or []
         unrepaired = [failure for failure in failures if not failure.get("repaired")]
         if unrepaired:
             unrepaired_question_ids.append(question_id)
+        if guards:
+            guarded_question_ids.append(question_id)
         if record.get("outcome") == "wound_down":
             wound_down_question_ids.append(question_id)
+        if record.get("outcome") == "answer_after_turn_budget":
+            turn_budget_question_ids.append(question_id)
         failure_modes: list[dict[str, str]] = []
         seen_failure_modes: set[tuple[str, str]] = set()
         for failure in failures:
@@ -379,6 +425,15 @@ def summarize_records(records: Sequence[dict]) -> dict:
                 tool_counts[tool]["repairs"] = int(tool_counts[tool]["repairs"]) + 1
             key = (tool, str(failure.get("error_code")))
             modes[key] = modes.get(key, 0) + 1
+            repair_class = failure.get("repair_class")
+            if isinstance(repair_class, str) and repair_class:
+                entry = repair_classes.setdefault(
+                    repair_class,
+                    {"repair_class": repair_class, "failures": 0, "repairs": 0},
+                )
+                entry["failures"] = int(entry["failures"]) + 1
+                if failure.get("repaired"):
+                    entry["repairs"] = int(entry["repairs"]) + 1
     tools = [tool_counts[name] for name in PUBLIC_TOOL_NAMES]
     tools.extend(tool_counts[name] for name in sorted(set(tool_counts) - set(PUBLIC_TOOL_NAMES)))
     return {
@@ -386,8 +441,11 @@ def summarize_records(records: Sequence[dict]) -> dict:
         "tool_calls": sum(int(item["calls"]) for item in tools),
         "failed_tool_calls": sum(int(item["failures"]) for item in tools),
         "repaired_tool_calls": sum(int(item["repairs"]) for item in tools),
+        "guarded_tool_calls": sum(len(record.get("guarded_calls") or []) for record in records),
         "unrepaired_question_ids": unrepaired_question_ids,
+        "guarded_question_ids": guarded_question_ids,
         "wound_down_question_ids": wound_down_question_ids,
+        "answer_after_turn_budget_question_ids": turn_budget_question_ids,
         "question_failure_modes": question_failure_modes,
         "terminal_quality_requirements": [
             {"id": question_id, **requirement}
@@ -401,6 +459,7 @@ def summarize_records(records: Sequence[dict]) -> dict:
                 modes.items(), key=lambda item: (-item[1], item[0][0], item[0][1])
             )
         ],
+        "repair_classes": [repair_classes[name] for name in sorted(repair_classes)],
     }
 
 

@@ -239,12 +239,12 @@ def test_rejects_unsafe_derived_relation_join(sql, message, derived_relation_cat
         parse_and_validate_modeled_sql(sql, {}, derived_relation_catalog, query_config)
 
 
-def test_catalog_join_allows_only_its_exact_hidden_key_predicate(relationship_catalog, query_config) -> None:
-    """Replacing catalog matching with arbitrary ON logic must reject the query."""
+def test_catalog_join_uses_the_declared_tbox_link(relationship_catalog, query_config) -> None:
+    """A Model join names its Link role instead of generated hidden keys."""
     sql = (
         "SELECT i.invoice_id AS invoice_id, c.country AS country "
         "FROM Invoice AS i JOIN Customer AS c "
-        "ON i.__oda_customer_key = c.__oda_customer_id"
+        "ON i.customer = c"
     )
 
     query = parse_and_validate_modeled_sql(sql, {}, relationship_catalog, query_config)
@@ -255,22 +255,34 @@ def test_catalog_join_allows_only_its_exact_hidden_key_predicate(relationship_ca
 
     with pytest.raises(OdaError, match="canonical Link"):
         parse_and_validate_modeled_sql(
-            sql.replace("i.__oda_customer_key = c.__oda_customer_id", "1 = 1"),
+            sql.replace("i.customer = c", "1 = 1"),
             {},
             relationship_catalog,
             query_config,
         )
 
+
+def test_catalog_link_join_accepts_link_direction_independent_of_join_order(relationship_catalog, query_config) -> None:
+    """The semantic Link may point from the newly joined Model back to the root."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT c.customer_id AS customer_id, i.invoice_id AS invoice_id "
+        "FROM Customer AS c JOIN Invoice AS i ON i.customer = c",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("customer_id", "invoice_id")
+
     with pytest.raises(OdaError, match="canonical Link"):
         parse_and_validate_modeled_sql(
-            sql.replace(
-                "i.__oda_customer_key = c.__oda_customer_id",
-                "c.__oda_customer_id = i.__oda_customer_key AND c.country = 'US'",
-            ),
+            "SELECT c.customer_id AS customer_id, i.invoice_id AS invoice_id "
+            "FROM Customer AS c JOIN Invoice AS i ON i.total = c",
             {},
             relationship_catalog,
             query_config,
         )
+
 
 
 def test_correlated_exists_and_not_exists_require_canonical_link(relationship_catalog, query_config) -> None:
@@ -283,6 +295,15 @@ def test_correlated_exists_and_not_exists_require_canonical_link(relationship_ca
         )
         query = parse_and_validate_modeled_sql(sql, {}, relationship_catalog, query_config)
         assert query.output_labels == ("invoice_id",)
+
+    reverse = parse_and_validate_modeled_sql(
+        "SELECT c.customer_id AS customer_id FROM Customer AS c WHERE EXISTS ("
+        "SELECT 1 FROM Invoice AS i WHERE i.customer = c)",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+    assert reverse.output_labels == ("customer_id",)
 
     with pytest.raises(OdaError, match="canonical Link"):
         parse_and_validate_modeled_sql(
@@ -443,8 +464,8 @@ def test_self_link_uses_its_named_role_not_the_target_model(query_config) -> Non
     assert query.validated_joins[0].template.navigation_name == "manager"
 
 
-def test_through_link_rejects_a_direct_endpoint_join(query_config) -> None:
-    """Bypassing the generated bridge would turn an M:N Link into a false direct join."""
+def test_through_link_endpoint_misuse_keeps_the_public_link_repair_hint(query_config) -> None:
+    """A public query must never be told to author Oda's private bridge."""
     catalog = compile_semantic_catalog(
         parse_tbox(
             {
@@ -488,16 +509,23 @@ def test_through_link_rejects_a_direct_endpoint_join(query_config) -> None:
         "through-link",
     )
 
-    with pytest.raises(OdaError, match="full canonical Link bridge"):
+    with pytest.raises(OdaError) as error:
         parse_and_validate_modeled_sql(
             "SELECT u.user_id AS user_id FROM User AS u JOIN Account AS a "
-            "ON u.__oda_user_id = a.__oda_account_id",
+            "ON u.user_id = a.account_id",
             {},
             catalog,
             query_config,
         )
 
-
+    assert error.value.details == {"repair_class": "canonical_link_required"}
+    assert "canonical public Link predicate" in error.value.message
+    assert error.value.hint == (
+        "Use u.accounts = a. "
+        "Oda expands through Links privately."
+    )
+    assert "bridge" not in error.value.message.lower()
+    assert "bridge" not in error.value.hint.lower()
 def test_through_link_requires_and_records_the_complete_generated_bridge(query_config) -> None:
     """Pure M:N navigation is exactly two catalog-owned hidden-key hops."""
     catalog = compile_semantic_catalog(

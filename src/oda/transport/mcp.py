@@ -20,7 +20,9 @@ INSTRUCTIONS = (
     "domain's object types, properties, links, and actions.\n\n"
     "Use find_ontology_entities to discover which concepts are relevant to the "
     "current task (exact match plus semantic similarity over the T-Box). "
-    "Use get_ontology_entity to get a concept's full definition. Use query_abox to "
+    "Use get_ontology_entity to get a concept's full definition and get_modeled_sql_recipe "
+    "for a supported query shape after T-Box discovery. For a multi-Model route, call "
+    "find_entity_paths first and pass its ordered public Link names as link_path to the recipe tool. Use query_abox to "
     "fetch instance data with Modeled SQL, and invoke_action to run "
     "a permissioned operation. Use list_ontology_entities(include_domains=True) "
     "for the domain index. Use inspect_abox to inspect samples, property stats, "
@@ -61,6 +63,22 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         return invoke_tool(
             "get_ontology_entity", {"concept": concept, "kind": kind},
             lambda arguments: service.expand(arguments["concept"], arguments.get("kind")),
+        )
+
+    @mcp.tool()
+    @guard
+    def get_modeled_sql_recipe(
+        recipe: Literal["row_lookup", "grouped_aggregate", "ranked_aggregate", "exists", "not_exists"],
+        root_model: str,
+        link_path: Optional[list[str]] = None,
+    ) -> dict:
+        """Return a public Modeled SQL template for one supported query shape."""
+        return invoke_tool(
+            "get_modeled_sql_recipe",
+            {"recipe": recipe, "root_model": root_model, "link_path": link_path},
+            lambda arguments: service.modeled_sql_recipe(
+                arguments["recipe"], arguments["root_model"], arguments.get("link_path")
+            ),
         )
 
     @mcp.tool()

@@ -93,6 +93,200 @@ def test_accepts_explicit_aliases_and_typed_parameters(catalog, query_config) ->
     assert query.model_aliases == {"scope_0.i": "Invoice"}
 
 
+def test_validation_errors_expose_safe_repair_classes(catalog, query_config) -> None:
+    """Agents can repair query shape without parsing unstable error prose."""
+    with pytest.raises(OdaError) as alias_error:
+        parse_and_validate_modeled_sql("SELECT i.invoice_id FROM Invoice AS i", {}, catalog, query_config)
+    assert alias_error.value.details == {"repair_class": "projection_alias_required"}
+
+    with pytest.raises(OdaError) as property_error:
+        parse_and_validate_modeled_sql("SELECT i.nope AS nope FROM Invoice AS i", {}, catalog, query_config)
+    assert property_error.value.details == {"repair_class": "public_property_required"}
+
+    with pytest.raises(OdaError) as join_error:
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "CROSS JOIN Customer AS c ON i.customer = c",
+            {},
+            catalog,
+            query_config,
+        )
+    assert join_error.value.details == {"repair_class": "relationship_join_kind_required"}
+
+
+@pytest.mark.parametrize(
+    ("sql", "parameters", "repair_class"),
+    [
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE i.invoice_date >= :from_date",
+            {},
+            "parameter_binding_required",
+        ),
+        (
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE i.invoice_date > 10",
+            {},
+            "semantic_type_alignment_required",
+        ),
+        (
+            "SELECT i.invoice_date AS invoice_date, SUM(i.total) AS total "
+            "FROM Invoice AS i GROUP BY i.invoice_id",
+            {},
+            "grouping_expression_required",
+        ),
+        (
+            "SELECT i.invoice_id || 'x' AS invoice_label FROM Invoice AS i",
+            {},
+            "portable_expression_required",
+        ),
+    ],
+)
+def test_common_authoring_failures_use_bounded_repair_classes(
+    sql, parameters, repair_class, catalog, query_config
+) -> None:
+    """Families of recurring errors must not force the Agent to parse prose."""
+    with pytest.raises(OdaError) as validation_error:
+        parse_and_validate_modeled_sql(sql, parameters, catalog, query_config)
+
+    assert validation_error.value.details == {"repair_class": repair_class}
+
+
+def test_relation_alias_failure_has_a_dedicated_repair_class(catalog, query_config) -> None:
+    """A missing Model/CTE alias needs a different repair from a SELECT alias."""
+    with pytest.raises(OdaError) as relation_error:
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS invoice_id FROM Invoice",
+            {},
+            catalog,
+            query_config,
+        )
+
+    assert relation_error.value.details == {"repair_class": "relation_alias_required"}
+
+
+def test_parseable_query_batches_independent_authoring_diagnostics(catalog, query_config) -> None:
+    """One validation failure can report the other deterministic edits too."""
+    with pytest.raises(OdaError) as validation_error:
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id, i.total FROM Invoice",
+            {},
+            catalog,
+            query_config,
+        )
+
+    assert validation_error.value.details == {
+        "repair_class": "projection_alias_required",
+        "diagnostics": [
+            {
+                "repair_class": "relation_alias_required",
+                "message": "Every Model or CTE requires an explicit AS alias.",
+                "hint": "Give every Model and CTE an explicit AS alias.",
+            },
+            {
+                "repair_class": "projection_alias_required",
+                "message": "Every SELECT projection requires an explicit AS alias.",
+                "hint": "Give every SELECT projection an explicit AS output_label.",
+            },
+            {
+                "repair_class": "projection_alias_required",
+                "message": "Every SELECT projection requires an explicit AS alias.",
+                "hint": "Give every SELECT projection an explicit AS output_label.",
+            },
+        ],
+    }
+
+
+def test_parseable_wildcard_reports_a_batch_diagnostic(catalog, query_config) -> None:
+    """A wildcard and a missing relation alias are independent mechanical edits."""
+    with pytest.raises(OdaError) as validation_error:
+        parse_and_validate_modeled_sql("SELECT * FROM Invoice", {}, catalog, query_config)
+
+    assert validation_error.value.details == {
+        "repair_class": "wildcard_projection_unsupported",
+        "diagnostics": [
+            {
+                "repair_class": "relation_alias_required",
+                "message": "Every Model or CTE requires an explicit AS alias.",
+                "hint": "Give every Model and CTE an explicit AS alias.",
+            },
+            {
+                "repair_class": "wildcard_projection_unsupported",
+                "message": "SELECT * is not supported by Modeled SQL.",
+                "hint": "List each needed public Property explicitly.",
+            },
+        ],
+    }
+
+
+def test_batch_diagnostics_exclude_the_conventional_exists_select_one(catalog, query_config) -> None:
+    """EXISTS SELECT 1 is internally labelled and is not an authoring defect."""
+    with pytest.raises(OdaError) as validation_error:
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id FROM Invoice "
+            "WHERE EXISTS (SELECT 1 FROM Customer AS c WHERE i.customer = c)",
+            {},
+            catalog,
+            query_config,
+        )
+
+    assert validation_error.value.details == {
+        "repair_class": "projection_alias_required",
+        "diagnostics": [
+            {
+                "repair_class": "relation_alias_required",
+                "message": "Every Model or CTE requires an explicit AS alias.",
+                "hint": "Give every Model and CTE an explicit AS alias.",
+            },
+            {
+                "repair_class": "projection_alias_required",
+                "message": "Every SELECT projection requires an explicit AS alias.",
+                "hint": "Give every SELECT projection an explicit AS output_label.",
+            },
+        ],
+    }
+
+
+def test_fanout_and_missing_semantic_from_failures_have_repair_classes(catalog, query_config) -> None:
+    """Aggregation cardinality and scalar query shape need deterministic repairs."""
+    with pytest.raises(OdaError) as fanout_error:
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(c.customer_id) AS customer_total FROM Customer AS c "
+            "JOIN Invoice AS i ON i.customer = c",
+            {},
+            catalog,
+            query_config,
+        )
+    assert fanout_error.value.details == {
+        "repair_class": "fanout_aggregate_requires_preaggregation"
+    }
+
+    with pytest.raises(OdaError) as from_error:
+        parse_and_validate_modeled_sql(
+            "WITH invoices AS (SELECT i.invoice_id AS invoice_id FROM Invoice AS i) "
+            "SELECT COUNT(*) AS invoice_count",
+            {},
+            catalog,
+            query_config,
+        )
+    assert from_error.value.details == {"repair_class": "semantic_from_required"}
+
+
+def test_canonical_link_repair_hint_uses_public_modeled_sql_syntax(catalog, query_config) -> None:
+    """A failed relationship predicate must not instruct callers to use hidden keys."""
+    with pytest.raises(OdaError) as join_error:
+        parse_and_validate_modeled_sql(
+            "SELECT i.invoice_id AS invoice_id FROM Invoice AS i "
+            "JOIN Customer AS c ON i.invoice_id = c.customer_id",
+            {},
+            catalog,
+            query_config,
+        )
+
+    assert join_error.value.details == {"repair_class": "canonical_link_required"}
+    assert "i.customer = c" in (join_error.value.hint or "")
+    assert "hidden-key" not in (join_error.value.hint or "")
+
+
+
 def test_accepts_cte_scope_and_standard_expression(catalog, query_config) -> None:
     query = parse_and_validate_modeled_sql(
         "WITH totals AS ("
@@ -468,6 +662,27 @@ def test_accepts_max_inside_a_nested_subquery(catalog, query_config) -> None:
     )
 
     assert query.output_labels == ("invoice_id",)
+
+
+def test_accepts_select_one_only_inside_exists(catalog, query_config) -> None:
+    """EXISTS has no visible result shape, so its conventional SELECT 1 needs no alias."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE EXISTS "
+        "(SELECT 1 FROM Customer AS c WHERE i.customer = c)",
+        {},
+        catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("invoice_id",)
+
+    with pytest.raises(OdaError, match="explicit AS alias"):
+        parse_and_validate_modeled_sql(
+            "SELECT 1 FROM Invoice AS i",
+            {},
+            catalog,
+            query_config,
+        )
 
 
 @pytest.mark.parametrize(

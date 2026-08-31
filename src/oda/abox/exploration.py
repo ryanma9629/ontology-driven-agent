@@ -274,10 +274,18 @@ class ExplorationOperations:
     def _values_for_path(self, concept: str, path: str, limit: int) -> list[dict]:
         resolved = self._resolve_path(concept, path)
         if resolved.column.type == "json":
-            raise OdaError("validation_error", f"cannot enumerate values of a json property {path!r}")
+            raise OdaError(
+                "validation_error",
+                f"cannot enumerate values of a json property {path!r}",
+                "Use inspect_abox mode stats or sample for this property.",
+                {"repair_class": "json_property_values_unsupported"},
+            )
         if not _VALUE_SOURCE.fullmatch(resolved.column.source):
             raise OdaError(
-                "validation_error", f"cannot enumerate values of an expression property {path!r}"
+                "validation_error",
+                f"cannot enumerate values of an expression property {path!r}",
+                "Use inspect_abox mode stats or sample for this property.",
+                {"repair_class": "expression_property_values_unsupported"},
             )
         expression = _column(resolved.alias, resolved.column.name)
         sql = (
@@ -300,12 +308,16 @@ class ExplorationOperations:
                 "aliases": list(object_type.aliases),
                 "properties": self._public_properties(object_type),
                 "links": self._public_links(object_type),
+                "query_context": self._query_context(model),
                 "actions": self._public_actions(object_type),
                 "incoming_links": self._incoming_links(concept),
                 "row_count": self.count_concept(concept),
-                "modeled_sql": self._modeled_sql_definition(model),
             }
         }
+
+    def query_context(self, concept: str) -> dict[str, Any]:
+        """Return only the T-Box-derived Modeled SQL helpers for one Model."""
+        return self._query_context(self._catalog.model(concept))
 
     @staticmethod
     def _public_properties(object_type: Any) -> dict[str, dict[str, Any]]:
@@ -314,12 +326,28 @@ class ExplorationOperations:
             name: {
                 "type": prop.type,
                 "description": prop.description,
+                "capabilities": ExplorationOperations._property_capabilities(name, prop),
                 **({"aliases": list(prop.aliases)} if prop.aliases else {}),
                 **({"values": [value.model_dump(exclude_none=True) for value in prop.values]} if prop.values else {}),
             }
             for name, prop in object_type.properties.items()
             if prop.visibility == "public"
         }
+
+    @staticmethod
+    def _property_capabilities(name: str, prop: Any) -> dict[str, list[str]]:
+        """Expose queryable behavior without revealing the property's source mapping."""
+        query = ["select"]
+        if prop.type != "json":
+            query.extend(("filter", "group"))
+        if prop.type in {"int", "float", "decimal"}:
+            query.append("aggregate")
+
+        inspect = ["sample", "stats"]
+        source = prop.source or name
+        if prop.type != "json" and isinstance(source, str) and _VALUE_SOURCE.fullmatch(source):
+            inspect.append("values")
+        return {"query": query, "inspect": inspect}
 
     @staticmethod
     def _public_links(object_type: Any) -> dict[str, dict[str, Any]]:
@@ -341,6 +369,59 @@ class ExplorationOperations:
                 )
             links[name] = definition
         return links
+
+    @staticmethod
+    def _query_alias(model_name: str) -> str:
+        """Return a readable deterministic alias without using physical metadata."""
+        return re.sub(r"(?<!^)(?=[A-Z])", "_", model_name).lower()
+
+    def _query_context(self, model: SemanticModel) -> dict[str, Any]:
+        """Derive caller-ready Modeled SQL Link fragments from the active T-Box."""
+        root_alias = self._query_alias(model.name)
+
+        def related_alias(model_name: str) -> str:
+            alias = self._query_alias(model_name)
+            return f"{alias}_related" if alias == root_alias else alias
+
+        outgoing = []
+        for navigation in sorted(
+            (item for item in self._catalog.navigations if item.source_model == model.name),
+            key=lambda item: (item.name, item.target_model),
+        ):
+            target_alias = related_alias(navigation.target_model)
+            outgoing.append(
+                {
+                    "link": navigation.name,
+                    "target": navigation.target_model,
+                    "join": (
+                        f"JOIN {navigation.target_model} AS {target_alias} "
+                        f"ON {root_alias}.{navigation.name} = {target_alias}"
+                    ),
+                }
+            )
+
+        incoming = []
+        for navigation in sorted(
+            (item for item in self._catalog.navigations if item.target_model == model.name),
+            key=lambda item: (item.source_model, item.name),
+        ):
+            source_alias = related_alias(navigation.source_model)
+            incoming.append(
+                {
+                    "from": navigation.source_model,
+                    "link": navigation.name,
+                    "join": (
+                        f"JOIN {navigation.source_model} AS {source_alias} "
+                        f"ON {source_alias}.{navigation.name} = {root_alias}"
+                    ),
+                }
+            )
+
+        return {
+            "from": f"FROM {model.name} AS {root_alias}",
+            "outgoing_links": outgoing,
+            "incoming_links": incoming,
+        }
 
     @staticmethod
     def _public_actions(object_type: Any) -> dict[str, dict[str, Any]]:
@@ -385,61 +466,6 @@ class ExplorationOperations:
                 definition["cardinality"] = navigation.cardinality
             incoming.append(definition)
         return incoming
-
-    def _modeled_sql_definition(self, model: SemanticModel) -> dict[str, Any]:
-        links = {}
-        for navigation in self._catalog.navigations:
-            if navigation.source_model != model.name:
-                continue
-            template = self._catalog.join_template(model.name, navigation.name)
-            links[navigation.name] = {
-                "target": navigation.target_model,
-                "cardinality": navigation.cardinality,
-                "targets_per_source": navigation.targets_per_source,
-                "sources_per_target": navigation.sources_per_target,
-                "direction": "inverse" if navigation.is_inverse else "forward",
-                "join": self._join_definition(template),
-            }
-            if template.kind == "through":
-                # This generated relation name and its keys are semantic query
-                # vocabulary.  The underlying association table and column
-                # bindings deliberately remain catalog-private.
-                links[navigation.name]["bridge"] = {"model": template.bridge_model}
-        return {
-            "model": model.name,
-            "columns": [
-                {
-                    "name": column.name,
-                    "type": column.type,
-                    "description": column.description,
-                    **({"enum_values": list(column.enum_values)} if column.enum_values is not None else {}),
-                }
-                for column in model.columns
-            ],
-            "parameter_types": {column.name: column.type for column in model.columns},
-            "functions": {
-                "aggregates": ["AVG", "COUNT", "MAX", "MIN", "SUM"],
-                "scalar": ["ABS", "CEIL", "COALESCE", "FLOOR", "LENGTH", "LOWER", "ROUND", "TRIM", "UPPER"],
-            },
-            "links": links,
-        }
-
-    @staticmethod
-    def _join_definition(template: JoinTemplate) -> dict[str, Any]:
-        if template.kind == "direct":
-            predicates = [
-                f"source.{source_key} = target.{target_key}"
-                for source_key, target_key in zip(template.source_keys, template.target_keys, strict=True)
-            ]
-        else:
-            predicates = [
-                f"source.{source_key} = bridge.{bridge_key}"
-                for source_key, bridge_key in zip(template.source_keys, template.bridge_source_keys, strict=True)
-            ] + [
-                f"bridge.{bridge_key} = target.{target_key}"
-                for bridge_key, target_key in zip(template.bridge_target_keys, template.target_keys, strict=True)
-            ]
-        return {"kind": template.kind, "on": predicates}
 
     def count_concept(self, concept: str) -> Optional[int]:
         """Return a semantic Model row count, or ``None`` when it cannot run."""
@@ -508,6 +534,23 @@ class ExplorationOperations:
                 )
             current = target
             alias = target_alias
-        column = current.column(parts[-1])
+        try:
+            column = current.column(parts[-1])
+        except OdaError as error:
+            if error.code != "unknown_concept":
+                raise
+            try:
+                navigation = self._catalog.navigation(current.name, parts[-1])
+            except OdaError:
+                raise error
+            raise OdaError(
+                "unknown_concept",
+                f"{concept}.{path} is a Link, not a public Property.",
+                (
+                    f"Use get_ontology_entity to inspect {current.name} Links, then use query_abox with "
+                    f"{current.name.lower()}_alias.{navigation.name} = {navigation.target_model.lower()}_alias."
+                ),
+                {"repair_class": "public_property_required"},
+            ) from error
         from_and_joins = " ".join([f"FROM {_identifier(self._catalog.model(concept).name)} AS m0", *joins])
         return _ResolvedPath(current, alias, column, from_and_joins, bool(joins))

@@ -18,6 +18,12 @@ from typing import Optional
 
 import sqlalchemy as sa
 
+from ..abox.modeled_sql.catalog import Navigation, SemanticCatalog
+from ..abox.modeled_sql.execute import ModeledSqlExecutor
+from ..abox.modeled_sql.rewrite import rewrite_modeled_sql
+from ..abox.modeled_sql.validate import parse_and_validate_modeled_sql
+from ..errors import OdaError
+from ..runtime.config import QueryConfig
 from .model import TBox
 
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -30,7 +36,7 @@ class MappingIssue:
     """One broken mapping element, addressed by its T-Box path."""
 
     path: str
-    kind: str  # missing_table | missing_column
+    kind: str  # missing_table | missing_column | unexecutable_link
     message: str
 
 
@@ -188,4 +194,48 @@ def check_mapping(engine: sa.Engine, tbox: TBox) -> list[MappingIssue]:
                                     )
                                 )
                 # condition sources are raw SQL — author's responsibility
+    return issues
+
+
+def _navigation_path(navigation: Navigation) -> str:
+    """Return the authored T-Box Link path for either catalog navigation direction."""
+    if navigation.is_inverse:
+        assert navigation.inverse_name is not None
+        return f"object_types.{navigation.target_model}.links.{navigation.inverse_name}"
+    return f"object_types.{navigation.source_model}.links.{navigation.name}"
+
+
+def check_executable_links(
+    engine: sa.Engine,
+    catalog: SemanticCatalog,
+    query_config: QueryConfig,
+) -> list[MappingIssue]:
+    """Execute one bounded public Modeled SQL probe for every Link direction.
+
+    Structural introspection proves that mapped relations and columns exist; it
+    cannot prove that a generated bridge predicate is ordered correctly.  This
+    check intentionally validates and rewrites the same public Link grammar an
+    agent uses, then executes a one-row probe without exposing physical SQL.
+    """
+    executor = ModeledSqlExecutor(engine)
+    issues: list[MappingIssue] = []
+    for navigation in catalog.navigations:
+        statement = (
+            "SELECT 1 AS link_probe "
+            f"FROM {navigation.source_model} AS source "
+            f"JOIN {navigation.target_model} AS target ON source.{navigation.name} = target "
+            "LIMIT 1"
+        )
+        try:
+            validated = parse_and_validate_modeled_sql(statement, {}, catalog, query_config)
+            physical = rewrite_modeled_sql(validated, catalog)
+            executor.execute(physical, validated.bound_parameters, query_config)
+        except OdaError as exc:
+            issues.append(
+                MappingIssue(
+                    _navigation_path(navigation),
+                    "unexecutable_link",
+                    f"Modeled SQL Link probe failed with {exc.code}.",
+                )
+            )
     return issues
