@@ -15,6 +15,7 @@ from typing import Any, Optional, Sequence, Type
 from pydantic import BaseModel
 
 from ..results import QueryToolResult
+from ...abox.actions.contracts import ActionToolResult
 
 from .app import (
     ExpandRequest,
@@ -181,10 +182,10 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "invoke_action",
         "Run a permissioned action on an ontology instance.",
-        "Use for an explicitly defined read or write action after calling get_ontology_entity on the target concept; dry-run before consequential writes.",
+        "Inspect the Action through get_ontology_entity first. Required mode: preview prepares without business writes; execute submits a new intent or continues an invocation_id; status reads an invocation_id without provider calls or state changes. New writes require a stable idempotency_key from their first preview/execute. Status and by-ID execute accept no business arguments. Approval happens outside Agent tools and never executes. Only status=succeeded means completion; pending_approval and ready do not. Never automatically retry unknown effects or change keys to bypass a pending operation.",
         InvokeActionRequest,
-        "Action result, or an approval / idempotency outcome for protected operations.",
-        "validation_error", "unknown_concept", "action_needs_approval", "not_found", "permission_denied", "db_error",
+        "Durable invocation_id, mode, status, effect_state, versions, timestamps, approval, public preview, result availability, receipt/error, and next_step. Transport ok=true does not imply business completion.",
+        "validation_error", "unknown_concept", "conflict", "not_found", "permission_denied", "action_configuration_error", "action_outcome_unknown", "schema_drift", "db_error",
     ),
     _tool(
         "find_entity_paths",
@@ -260,6 +261,7 @@ def _contract_payload(contract: ToolContract) -> dict[str, Any]:
         "input_schema": contract_input_schema(contract),
         "output_description": contract.output_description,
         **({"output_schema": QueryToolResult.model_json_schema()} if contract.name == "query_abox" else {}),
+        **({"output_schema": ActionToolResult.model_json_schema()} if contract.name == "invoke_action" else {}),
         "error_codes": list(contract.error_codes),
         "examples": list(contract.examples),
         "transports": {

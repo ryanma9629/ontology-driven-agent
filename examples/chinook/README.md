@@ -120,6 +120,24 @@ The bundled objective questions follow the loaded Chinook fixture: invoice
 dates span 2021 through 2025, so the annual-sales question uses that window
 rather than the dates used by older Chinook distributions.
 
+## Verify the Action lifecycle safely
+
+The Chinook T-Box includes production-shaped Action inspection and output
+contracts. To exercise the complete durable lifecycle without changing a
+Chinook business table, run the bundled read-Action demo:
+
+```bash
+uv run python examples/chinook/action_demo.py \
+  --tbox examples/chinook/tbox.yaml \
+  --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
+```
+
+It previews every Chinook write Action and executes
+`Customer.lookup_invoices` for customer `1`, then prints the lifecycle
+records. It writes only invocation metadata in Oda's `oda` schema: the write
+Actions receive preview-only grants and are never executed. CI runs it after
+seeding Chinook.
+
 The report includes a record for every question (including its answer, tool
 attempts, and structured failures), plus a summary for every public ODA tool —
 including tools called zero times. The summary records calls, failures, and

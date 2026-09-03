@@ -426,6 +426,7 @@ class ExplorationOperations:
     @staticmethod
     def _public_actions(object_type: Any) -> dict[str, dict[str, Any]]:
         """Retain an Action's semantic contract while omitting executable effects."""
+        from .actions.validation import parameter_schema
         def parameters(values: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             return {
                 name: {
@@ -433,6 +434,8 @@ class ExplorationOperations:
                     "required": param.required,
                     **({"description": param.description} if param.description is not None else {}),
                     **({"values": list(param.values)} if param.values is not None else {}),
+                    **{key: value for key, value in param.model_dump(mode="json").items()
+                       if key in {"minimum", "maximum", "min_length", "max_length", "pattern"} and value is not None},
                 }
                 for name, param in values.items()
             }
@@ -440,10 +443,17 @@ class ExplorationOperations:
         return {
             name: {
                 "description": action.description,
+                "aliases": list(action.aliases),
                 "inputs": parameters(action.inputs),
                 "outputs": parameters(action.outputs),
+                "input_schema": parameter_schema(action.inputs),
+                "output_schema": parameter_schema(action.outputs),
                 "effect": action.effect,
                 "idempotent": action.idempotent,
+                "mutability": "write" if (action.sql and action.sql.write) or (action.http and action.http.write) else "read",
+                "modes": ["preview", "execute", "status"],
+                "preview_configured": bool(action.sql and action.sql.inspection_statement),
+                "preview_semantics": "Read-only inspection; availability is reported per invocation, never simulated writes.",
             }
             for name, action in object_type.actions.items()
         }

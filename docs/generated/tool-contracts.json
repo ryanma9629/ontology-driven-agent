@@ -645,25 +645,140 @@
     {
       "name": "invoke_action",
       "summary": "Run a permissioned action on an ontology instance.",
-      "when_to_use": "Use for an explicitly defined read or write action after calling get_ontology_entity on the target concept; dry-run before consequential writes.",
+      "when_to_use": "Inspect the Action through get_ontology_entity first. Required mode: preview prepares without business writes; execute submits a new intent or continues an invocation_id; status reads an invocation_id without provider calls or state changes. New writes require a stable idempotency_key from their first preview/execute. Status and by-ID execute accept no business arguments. Approval happens outside Agent tools and never executes. Only status=succeeded means completion; pending_approval and ready do not. Never automatically retry unknown effects or change keys to bypass a pending operation.",
       "input_schema": {
         "additionalProperties": false,
+        "description": "One of a new preview/execute request or an invocation-status request.",
+        "oneOf": [
+          {
+            "not": {
+              "required": [
+                "invocation_id"
+              ]
+            },
+            "properties": {
+              "mode": {
+                "enum": [
+                  "preview",
+                  "execute"
+                ]
+              },
+              "concept": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "action": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "concept",
+              "action"
+            ]
+          },
+          {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "concept"
+                  ]
+                },
+                {
+                  "required": [
+                    "action"
+                  ]
+                },
+                {
+                  "required": [
+                    "key"
+                  ]
+                },
+                {
+                  "required": [
+                    "args"
+                  ]
+                },
+                {
+                  "required": [
+                    "idempotency_key"
+                  ]
+                },
+                {
+                  "required": [
+                    "expected_schema_ver"
+                  ]
+                }
+              ]
+            },
+            "properties": {
+              "mode": {
+                "enum": [
+                  "execute",
+                  "status"
+                ]
+              },
+              "invocation_id": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "invocation_id"
+            ]
+          }
+        ],
         "properties": {
-          "concept": {
-            "title": "Concept",
+          "mode": {
+            "enum": [
+              "preview",
+              "execute",
+              "status"
+            ],
+            "title": "Mode",
             "type": "string"
+          },
+          "concept": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Concept"
           },
           "action": {
-            "title": "Action",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Action"
           },
           "key": {
+            "default": null,
             "title": "Key"
           },
           "args": {
-            "additionalProperties": true,
-            "title": "Args",
-            "type": "object"
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Args"
           },
           "idempotency_key": {
             "anyOf": [
@@ -677,39 +792,262 @@
             "default": null,
             "title": "Idempotency Key"
           },
-          "dry_run": {
-            "default": false,
-            "title": "Dry Run",
-            "type": "boolean"
-          },
-          "approval_id": {
+          "expected_schema_ver": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "default": null,
-            "title": "Approval Id"
+            "title": "Expected Schema Ver"
+          },
+          "invocation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Invocation Id"
           }
         },
         "required": [
-          "concept",
-          "action",
-          "key"
+          "mode"
         ],
         "title": "InvokeActionRequest",
         "type": "object"
       },
-      "output_description": "Action result, or an approval / idempotency outcome for protected operations.",
+      "output_description": "Durable invocation_id, mode, status, effect_state, versions, timestamps, approval, public preview, result availability, receipt/error, and next_step. Transport ok=true does not imply business completion.",
+      "output_schema": {
+        "$defs": {
+          "ActionResult": {
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "enum": [
+                  "preview",
+                  "execute",
+                  "status"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "invocation_id": {
+                "format": "uuid",
+                "title": "Invocation Id",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "prepared",
+                  "pending_approval",
+                  "ready",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "unknown",
+                  "denied",
+                  "expired"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "effect_state": {
+                "enum": [
+                  "not_started",
+                  "not_applied",
+                  "applied",
+                  "unknown"
+                ],
+                "title": "Effect State",
+                "type": "string"
+              },
+              "action": {
+                "title": "Action",
+                "type": "string"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Target"
+              },
+              "schema_ver": {
+                "title": "Schema Ver",
+                "type": "string"
+              },
+              "execution_ver": {
+                "title": "Execution Ver",
+                "type": "string"
+              },
+              "created_at": {
+                "format": "date-time",
+                "title": "Created At",
+                "type": "string"
+              },
+              "observed_at": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Observed At"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "title": "Updated At",
+                "type": "string"
+              },
+              "expires_at": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Expires At"
+              },
+              "approval": {
+                "additionalProperties": true,
+                "title": "Approval",
+                "type": "object"
+              },
+              "preview": {
+                "additionalProperties": true,
+                "title": "Preview",
+                "type": "object"
+              },
+              "result": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Result"
+              },
+              "result_available": {
+                "default": false,
+                "title": "Result Available",
+                "type": "boolean"
+              },
+              "error": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Error"
+              },
+              "next_step": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Next Step"
+              }
+            },
+            "required": [
+              "mode",
+              "invocation_id",
+              "status",
+              "effect_state",
+              "action",
+              "target",
+              "schema_ver",
+              "execution_ver",
+              "created_at",
+              "observed_at",
+              "updated_at",
+              "expires_at",
+              "approval",
+              "preview"
+            ],
+            "title": "ActionResult",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A standard Action-tool envelope independent of transport success.",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ActionResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "ActionToolResult",
+        "type": "object"
+      },
       "error_codes": [
         "validation_error",
         "unknown_concept",
-        "action_needs_approval",
+        "conflict",
         "not_found",
         "permission_denied",
+        "action_configuration_error",
+        "action_outcome_unknown",
+        "schema_drift",
         "db_error"
       ],
       "examples": [],

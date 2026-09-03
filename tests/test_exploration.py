@@ -170,6 +170,11 @@ def test_expand_returns_only_semantic_metadata() -> None:
     assert expansion["links"]["owner"]["target"] == "Owner"
     assert expansion["actions"]["archive"] == {
         "description": "Archive an item.", "inputs": {}, "outputs": {}, "effect": "sql", "idempotent": True,
+        "aliases": [], "mutability": "write", "modes": ["preview", "execute", "status"],
+        "preview_configured": False,
+        "preview_semantics": "Read-only inspection; availability is reported per invocation, never simulated writes.",
+        "input_schema": {"type": "object", "additionalProperties": False, "properties": {}, "required": []},
+        "output_schema": {"type": "object", "additionalProperties": False, "properties": {}, "required": []},
     }
 
 

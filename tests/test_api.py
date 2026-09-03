@@ -161,10 +161,10 @@ def test_query_error_envelope(client) -> None:
 def test_invoke_write_blocked_envelope(client) -> None:
     body = _post(
         client, "/tools/invoke_action",
-        {"concept": "Playlist", "action": "rename", "key": 1, "args": {"name": "x"}},
+        {"mode": "execute", "concept": "Playlist", "action": "rename", "key": 1, "args": {"name": "x"}, "idempotency_key": "denied-api"},
     ).json()
     assert body["ok"] is False
-    assert body["error"]["code"] == "action_needs_approval"
+    assert body["error"]["code"] == "permission_denied"
 
 
 def test_invalid_request_body_envelope(client) -> None:

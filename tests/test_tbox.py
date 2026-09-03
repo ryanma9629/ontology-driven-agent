@@ -67,6 +67,30 @@ def test_chinook_v4_exposes_generated_inverse_navigation_without_demo_actions() 
     assert tbox.warnings == []
 
 
+def test_chinook_actions_are_ready_for_the_durable_lifecycle() -> None:
+    from oda.abox.actions.sql_guard import validate_action_sql
+
+    tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)
+    for object_type in tbox.object_types.values():
+        for action in object_type.actions.values():
+            if action.effect != "sql":
+                continue
+            assert action.sql is not None
+            validate_action_sql(
+                action.sql.statement or action.sql.procedure or "",
+                write=action.sql.write,
+                procedure=action.sql.procedure is not None,
+            )
+            if action.sql.write:
+                assert action.sql.inspection_statement
+                validate_action_sql(action.sql.inspection_statement, write=False)
+
+    assert tbox.object_types["Track"].actions["rename"].outputs["name"].required
+    assert tbox.object_types["Track"].actions["set_unit_price"].outputs["unit_price"].required
+    assert tbox.object_types["Customer"].actions["update_email"].outputs["email"].required
+    assert tbox.object_types["Customer"].actions["lookup_invoices"].outputs["invoices"].type == "json"
+
+
 def test_chinook_v4_link_multiplicity_matches_required_and_optional_foreign_keys() -> None:
     """Required Chinook FKs must not be modeled as nullable relationships."""
     tbox = load_tbox("examples/chinook/tbox.yaml", strict=True)

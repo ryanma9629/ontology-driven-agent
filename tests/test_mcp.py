@@ -162,10 +162,10 @@ def test_query_error_envelope(mcp) -> None:
 
 def test_invoke_action_blocked(mcp) -> None:
     result = _call(
-        mcp, "invoke_action", concept="Playlist", action="rename", key=1, args={"name": "x"}
+        mcp, "invoke_action", mode="execute", concept="Playlist", action="rename", key=1, args={"name": "x"}, idempotency_key="denied-mcp"
     )
     assert result["ok"] is False
-    assert result["error"]["code"] == "action_needs_approval"
+    assert result["error"]["code"] == "permission_denied"
 
 
 def test_domains_tool(mcp) -> None:

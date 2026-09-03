@@ -54,6 +54,12 @@ jobs:
       - name: Seed Chinook and enable pgvector
         run: bash .github/scripts/load_chinook.sh
 
+      - name: Verify the Chinook Action lifecycle demo
+        run: >-
+          uv run --locked python examples/chinook/action_demo.py
+          --tbox examples/chinook/tbox.yaml
+          --abox postgresql+psycopg://postgres:oda@127.0.0.1:5432/chinook
+
       # These two example suites require private/local assets not tracked in Git.
       - name: Run core suite with required database integration
         run: uv run --locked pytest -q --ignore=tests/test_zyb_marketing_tbox.py --ignore=tests/test_zyb_mysql_import.py

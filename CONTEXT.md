@@ -67,8 +67,29 @@ The local Property used as a compact human-readable label for an A-Box instance.
 _Avoid_: display column, name field
 
 **Action**:
-A named, permissioned operation on an object type with typed inputs and outputs, executable against the mapped database (a parameterized SQL write) or an external HTTP endpoint.
+A named, permissioned business operation on an Object Type with typed inputs
+and outputs. Its declared effect is a read or write SQL binding, or a fixed
+external HTTP binding. An Action is a T-Box capability, not one request to
+perform it.
 _Avoid_: method, function, command
+
+**Action Invocation**:
+A service-owned, durable instance of one frozen Action intent for one tenant
+and principal. It records preparation, approval, execution and outcome without
+becoming another authored T-Box concept.
+_Avoid_: action, job, workflow
+
+**Action Inspection**:
+Read-only evidence captured while preparing a write Action. It determines
+whether the intended operation is currently allowed and may describe a public
+prospective change; it is not the business write itself.
+_Avoid_: dry run, simulated write
+
+**Action Adapter**:
+Deployment-owned logic that classifies and, when necessary, reconciles the
+outcome of one fixed HTTP Action. It is not selected by an Agent or declared
+as executable code in the T-Box.
+_Avoid_: plugin argument, dynamic handler
 
 **Rule**:
 A retrievable T-Box business definition that clarifies a named business concept and its criteria. Its required authoring fields are `name` and `definition`; optional metadata includes `code`, `purpose`, `aliases`, and `domains`. Rules guide an Agent's ordinary Modeled SQL evidence gathering but are not independently executable and do not imply that data satisfies the definition.

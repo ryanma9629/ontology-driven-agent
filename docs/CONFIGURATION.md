@@ -25,10 +25,58 @@ cp oda.config.yaml.example oda.config.yaml
 | T-Box YAML path | `--tbox` | `ODA_TBOX` | `tbox` |
 | A-Box PostgreSQL DSN | `--abox` | `ODA_ABOX` | `abox` |
 | Legacy A-Box DSN alias | `--dsn` | `ODA_DSN` | `dsn` |
-| Write-action bypass | `--allow-write-actions` | `ODA_ALLOW_WRITE_ACTIONS=1` | tenant-specific policy |
+| Action identity | — | `ODA_ACTIONS_PRINCIPAL_ID` | `actions.principal_id` |
+| Action mode grants | — | `ODA_ACTIONS_GRANTS` | `actions.grants` |
+| Per-Action preauthorization | — | `ODA_ACTIONS_PREAUTHORIZED` | `actions.preauthorized` |
+| HTTP reconciliation principals | — | `ODA_ACTIONS_RECONCILERS` | `actions.reconcilers` |
 
 Prefer `abox` / `ODA_ABOX`. `dsn` / `ODA_DSN` remain only as compatibility
 aliases.
+
+The blanket `--allow-write-actions` / `ODA_ALLOW_WRITE_ACTIONS=1` bypass is
+retired and rejected. Action grants default to empty, including read Actions.
+Preauthorization removes the review step only for named Actions; it never
+grants permission by itself. Use `preview`, `execute`, and `status` explicitly:
+
+```yaml
+actions:
+  principal_id: service:catalog
+  grants:
+    Track.set_unit_price: [preview, execute, status]
+  preauthorized: []
+  reconcilers: []
+  statement_timeout_ms: 5000
+  lock_timeout_ms: 1000
+  max_affected_rows: 100
+  max_input_bytes: 65536
+  max_output_bytes: 1048576
+  max_http_timeout_seconds: 30
+  max_http_response_bytes: 1048576
+```
+
+The API key identifies a service principal, not the human using an Agent.
+For `ODA_TENANTS`, configure `action_principal_id`, `action_grants`,
+`preauthorized_actions`, and (when the service host reconciles HTTP Actions)
+`action_reconcilers` per tenant. A separate `action_review_api_key` grants
+administrative review under `action_review_principal_id` (default
+`reviewer:<tenant>`); it must differ from the worker key and principal. Both
+credentials share the same tenant service. Reviewer keys must never be given
+to Agents or put in tool arguments. API-key rotation should retain the same
+principal ID to retain owner-scoped access to historical invocations.
+
+HTTP Action bindings require a deployment-owned adapter registered for the
+exact Action ID. Embedder code may pass that mapping to `OdaService`; packaged
+deployments may expose zero-argument factories through the fixed
+`oda.action_http_adapters` Python entry-point group. The T-Box, public tool
+input, and Agent never choose adapter code or credentials. A missing adapter
+returns a recorded configuration failure without contacting the URL.
+
+`max_http_timeout_seconds` caps each declared HTTP timeout (default 30
+seconds); `max_http_response_bytes` caps provider response capture (default 1
+MiB). A confirmed remote success with an oversized or invalid declared output
+still records `succeeded/applied`, but makes no result available. List service
+host reconciliation identities in `actions.reconcilers`; this role is not an
+Action grant and is never available through public tool arguments.
 
 Example:
 

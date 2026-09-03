@@ -53,7 +53,7 @@ class AdmissionController:
         self._queries = threading.BoundedSemaphore(config.max_concurrent_queries)
         self._actions = threading.BoundedSemaphore(config.max_concurrent_actions)
 
-    def admit(self, tool: str) -> AbstractContextManager[None]:
+    def admit(self, tool: str, *, mode: str | None = None) -> AbstractContextManager[None]:
         if not self._config.enabled:
             return _Admission(self, [])
 
@@ -66,7 +66,7 @@ class AdmissionController:
         reason = ""
         if tool in _QUERY_TOOLS:
             category, reason = self._queries, "concurrent_queries"
-        elif tool in _ACTION_TOOLS:
+        elif tool in _ACTION_TOOLS and mode != "status":
             category, reason = self._actions, "concurrent_actions"
         if category is not None:
             if not category.acquire(blocking=False):

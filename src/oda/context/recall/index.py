@@ -328,7 +328,10 @@ class RecallIndex:
             if prop.visibility == "public"
         )
         links = ", ".join(f"{l} -> {link.target}" for l, link in ot.links.items())
-        actions = ", ".join(ot.actions.keys())
+        actions = "; ".join(
+            f"{name}: {action.description} (aliases: {', '.join(action.aliases)})"
+            for name, action in ot.actions.items()
+        )
         return (
             f"{name}. {ot.description} "
             f"Properties: {props}. Links: {links}. Actions: {actions}."

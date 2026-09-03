@@ -1,455 +1,189 @@
-"""Permissioned SQL and HTTP action operations."""
+"""One transport-neutral Action lifecycle; no legacy write bypass or preview writes."""
 
-from __future__ import annotations
+from datetime import datetime, timezone
+from typing import Callable
 
-import os
-import string
-import threading
-from typing import Any, Callable, Optional
-
-import httpx
 import sqlalchemy as sa
 
 from ...errors import OdaError
-from ...tbox.model import KeyDef, ObjectType, TBox
-from . import store as action_store
-
-
-def _action_key_params(ot: ObjectType, key: Any) -> dict[str, Any]:
-    """Bind an instance identity to a SQL action without losing key parts."""
-    parts = ot.key_parts
-    is_v2_key = isinstance(ot.key, KeyDef)
-    if len(parts) == 1:
-        part = parts[0]
-        if isinstance(key, dict):
-            expected = {part}
-            actual = set(key)
-            if actual != expected:
-                raise OdaError(
-                    "validation_error",
-                    f"key for {ot.description!r} must contain exactly {sorted(expected)!r}",
-                )
-            value = key[part]
-        else:
-            value = key
-        params: dict[str, Any] = {"id": value}
-        if is_v2_key:
-            params[f"key_{part}"] = value
-        return params
-
-    if not isinstance(key, dict):
-        raise OdaError(
-            "validation_error",
-            f"composite key for {ot.description!r} must be an object with parts {parts!r}",
-        )
-    expected = set(parts)
-    actual = set(key)
-    if actual != expected:
-        raise OdaError(
-            "validation_error",
-            f"composite key for {ot.description!r} must contain exactly {parts!r}",
-        )
-    instance_key = {part: key[part] for part in parts}
-    return {
-        "id": instance_key,
-        **{f"key_{part}": key[part] for part in parts},
-    }
+from .contracts import ActionActor, ActionInspection, ActionPreview, ActionResult, InvocationRecord, InvokeActionRequest
+from .inspection import inspect_sql
+from .http import HttpActionAdapter, HttpActionExecutor, HttpReconciler
+from .policy import ActionPolicy, ApprovalService
+from .sql import SqlActionExecutor
+from .store import InvocationStore
+from .validation import resolve_action, validate_intent, validate_replay
 
 
 class ActionOperations:
-    """Owns action execution, approval, idempotency, and audit behavior."""
+    def __init__(self, *, tbox, schema_ver: str, engine: sa.Engine, tenant: str,
+                 policy: ActionPolicy, emit: Callable, limits=None) -> None:
+        self.tbox, self.schema_ver, self.tenant = tbox, schema_ver, tenant
+        self.store, self.policy, self.emit = InvocationStore(engine), policy, emit
+        self.limits = limits
+        self.http_client = None
+        self.http_secrets: dict[str, str] = {}
+        self.http_adapters: dict[str, HttpActionAdapter] = {}
+        self.approvals = ApprovalService(policy, self.store, resolve_current=self.resolve)
 
-    def __init__(
-        self,
-        *,
-        tbox: TBox,
-        engine: sa.Engine,
-        tenant: str,
-        allow_write_actions: bool,
-        http_client: Optional[httpx.Client],
-        http_secrets: Optional[dict],
-        init_lock: threading.Lock,
-        emit: Callable[..., None],
-    ) -> None:
-        self.tbox = tbox
-        self._engine = engine
-        self._tenant = tenant
-        self._allow_write_actions = allow_write_actions
-        self._http_client = http_client
-        self._http_secrets: dict = http_secrets or {}
-        self._init_lock = init_lock
-        self._emit = emit
-        self._action_tables_ready = False
+    def configure_http(self, *, client, secrets=None, adapters=None) -> None:
+        """Install deployment-owned HTTP provider dependencies once at startup."""
+        self.http_client = client
+        self.http_secrets = dict(secrets or {})
+        self.http_adapters = dict(adapters or {})
 
-    def _ensure_tables(self) -> None:
-        if not self._action_tables_ready:
-            with self._init_lock:
-                if not self._action_tables_ready:
-                    action_store.ensure_tables(self._engine)
-                    self._action_tables_ready = True
+    def reconcile_http(self, actor: ActionActor, *, now=None, limit: int = 100) -> dict[str, int]:
+        """Trusted operational API; it is deliberately not an Agent tool."""
+        return HttpReconciler(
+            self.store.engine, self.store, self.policy, resolve_current=self.resolve,
+            adapters=self.http_adapters,
+        ).run_once(actor, now=now, limit=limit)
 
-    def invoke(
-        self,
-        *,
-        concept: str,
-        action_name: str,
-        key: Any,
-        args: Optional[dict] = None,
-        idempotency_key: Optional[str] = None,
-        approval_id: Optional[int] = None,
-        dry_run: bool = False,
-    ) -> dict:
-        ot = self.tbox.object_types.get(concept)
-        if ot is None:
-            raise OdaError("unknown_concept", f"unknown object type {concept!r}")
-        action = ot.actions.get(action_name)
-        if action is None:
-            raise OdaError(
-                "unknown_concept",
-                f"action {action_name!r} not found on object type {concept!r}",
-            )
-        args = args or {}
-        for pname, pdef in action.inputs.items():
-            if pdef.required and pname not in args:
-                raise OdaError(
-                    "validation_error",
-                    f"missing required input {pname!r} for action {action_name!r}",
-                )
-        params = {**_action_key_params(ot, key), **args}
-        arg_hash = action_store.args_hash(args)
-        is_http = action.effect == "http"
-        is_write = action.http.write if is_http else action.sql.write
+    def resolve(self, tenant, concept, action):
+        if tenant != self.tenant:
+            raise OdaError("permission_denied", "Action tenant does not match this service")
+        action_id = f"{concept}.{action}"
+        definition = self.tbox.object_types.get(concept)
+        action_def = definition.actions.get(action) if definition is not None else None
+        adapter = self.http_adapters.get(action_id)
+        adapter_version = (adapter.version if adapter is not None else "http-unconfigured-v1") \
+            if action_def is not None and action_def.effect == "http" else "builtin-v1"
+        return resolve_action(self.tbox, self.schema_ver, concept, action, adapter_version=adapter_version)
 
-        if dry_run:
-            return self._dry_run(concept, action_name, action, params, args)
-
-        self._ensure_tables()
-
-        if is_write and not self._allow_write_actions:
-            if approval_id is None:
-                pending = action_store.find_pending_approval(
-                    self._engine,
-                    tenant=self._tenant,
-                    concept=concept,
-                    action=action_name,
-                    instance_key=key,
-                    args_hash=arg_hash,
-                )
-                if pending is None:
-                    approval_id = action_store.create_approval(
-                        self._engine,
-                        tenant=self._tenant,
-                        concept=concept,
-                        action=action_name,
-                        instance_key=key,
-                        args=args,
-                    )
-                else:
-                    approval_id = pending["id"]
-                raise OdaError(
-                    "action_needs_approval",
-                    f"write action {action_name!r} requires approval",
-                    hint="approve it (e.g. `oda approvals approve`) and retry with "
-                    "the approval id",
-                    details={"approval_id": approval_id},
-                )
-            approval = action_store.get_approval(self._engine, approval_id)
-            if approval is None:
-                raise OdaError("not_found", f"unknown approval {approval_id!r}")
-            if approval["status"] != "approved":
-                raise OdaError(
-                    "action_needs_approval",
-                    f"approval {approval_id} is {approval['status']}, not approved",
-                    details={"approval_id": approval_id},
-                )
-            if (
-                approval["concept"] != concept
-                or approval["action"] != action_name
-                or approval["instance_key"] != str(key)
-                or approval["args_hash"] != arg_hash
-            ):
-                raise OdaError(
-                    "action_needs_approval",
-                    f"approval {approval_id} does not match this invocation",
-                    details={"approval_id": approval_id},
-                )
-
-        if not action.idempotent and idempotency_key:
-            existing = action_store.idempotency_get(self._engine, idempotency_key)
-            if existing is not None:
-                return existing
-
-        if is_http:
-            result = self._execute_http(
-                concept, action_name, action.http, key, args, arg_hash,
-                idempotency_key,
-            )
-        else:
-            result = self._execute_sql(
-                concept, action_name, action.sql, params, arg_hash, idempotency_key
-            )
-
-        self._emit(
-            "invoke_action",
-            concept=concept,
-            action=action_name,
-            key=key,
-            result={
-                "rows": len(result.get("rows", [])),
-                "rowcount": result.get("rowcount"),
-            },
-        )
-        if not action.idempotent and idempotency_key:
-            action_store.idempotency_put(self._engine, idempotency_key, result)
-        return result
-
-    def _execute_sql(
-        self,
-        concept: str,
-        action_name: str,
-        sql,
-        params: dict,
-        arg_hash: str,
-        idempotency_key: Optional[str],
-    ) -> dict:
-        statement = sql.statement or sql.procedure
-        summary = {"rows": "0", "rowcount": "0"}
-
-        if sql.write:
-            error: Optional[Exception] = None
-            result = None
-            with self._engine.begin() as conn:
-                audit_id = action_store.audit_started(
-                    conn,
-                    tenant=self._tenant,
-                    concept=concept,
-                    action=action_name,
-                    instance_key=params["id"],
-                    args_hash=arg_hash,
-                    idempotency_key=idempotency_key,
-                )
-                try:
-                    with conn.begin_nested():
-                        executed = conn.execute(sa.text(statement), params)
-                        if executed.returns_rows:
-                            rows = [
-                                dict(zip(executed.keys(), row))
-                                for row in executed.fetchall()
-                            ]
-                            result = {"rows": rows, "idempotency_key": idempotency_key}
-                            summary["rows"] = str(len(rows))
-                        else:
-                            result = {
-                                "rowcount": executed.rowcount,
-                                "idempotency_key": idempotency_key,
-                            }
-                            summary["rowcount"] = str(executed.rowcount)
-                    action_store.audit_finish(conn, audit_id, "ok", _summary_line(summary))
-                except Exception as exc:  # noqa: BLE001 - audit then re-raise
-                    action_store.audit_finish(
-                        conn, audit_id, "error", f"{type(exc).__name__}"
-                    )
-                    error = exc
-            if error is not None:
-                raise error
-            assert result is not None
+    def invoke(self, request: InvokeActionRequest, actor: ActionActor) -> ActionResult:
+        if actor.tenant_id != self.tenant:
+            raise OdaError("permission_denied", "Action tenant does not match this service")
+        try:
+            result = self._invoke(request, actor)
+            self.emit("invoke_action", mode=request.mode, action=result.action,
+                      invocation_id=str(result.invocation_id), status=result.status, effect_state=result.effect_state)
             return result
+        except (sa.exc.NoSuchTableError, sa.exc.NoSuchColumnError) as exc:
+            raise OdaError("action_configuration_error", "Action metadata is not ready; run oda actions migrate") from exc
 
-        with self._engine.connect() as conn:
-            executed = conn.execute(sa.text(statement), params)
-            if executed.returns_rows:
-                rows = [
-                    dict(zip(executed.keys(), row)) for row in executed.fetchall()
-                ]
-                result = {"rows": rows, "idempotency_key": idempotency_key}
-                summary["rows"] = str(len(rows))
+    def _invoke(self, request, actor):
+        if request.invocation_id is not None:
+            record = self.store.get(actor, request.invocation_id)
+            self.policy.require(actor, f"{record.concept}.{record.action_name}", request.mode)
+            if request.mode == "status":
+                return to_public_result(record, mode=request.mode)
+        else:
+            self.policy.require(actor, f"{request.concept}.{request.action}", request.mode)
+            record = self.store.lookup_key(actor, request.idempotency_key) if request.idempotency_key else None
+            if record is not None:
+                validate_replay(request, record)
             else:
-                result = {"rowcount": executed.rowcount, "idempotency_key": idempotency_key}
-                summary["rowcount"] = str(executed.rowcount)
-        action_store.audit_best_effort(
-            self._engine,
-            tenant=self._tenant,
-            concept=concept,
-            action=action_name,
-            instance_key=params["id"],
-            args_hash=arg_hash,
-            idempotency_key=idempotency_key,
-            status="ok",
-            detail=_summary_line(summary),
-        )
-        return result
-
-    def _dry_run(
-        self,
-        concept: str,
-        action_name: str,
-        action,
-        params: dict,
-        args: dict,
-    ) -> dict:
-        """Preview an action without side effects."""
-        if action.effect == "http":
-            http = action.http
-            headers = dict(http.headers or {})
-            if http.auth is not None:
-                headers[http.auth.header] = "<redacted>"
-            return {
-                "dry_run": True,
-                "would_change": http.write,
-                "request": {
-                    "method": http.method.upper(),
-                    "url": http.url,
-                    "headers": headers,
-                    "body": _render_body(http.body_template, args),
-                },
-            }
-        sql = action.sql
-        if not sql.write:
-            return {
-                "dry_run": True,
-                "would_change": False,
-                "note": "read action: preview equals execution (no side effects)",
-            }
-        statement = sql.statement or sql.procedure
-        preview_rows: list = []
-        summary = {"rows": "0", "rowcount": "0"}
-        with self._engine.connect() as conn:
-            trans = conn.begin()
-            try:
-                executed = conn.execute(sa.text(statement), params)
-                if executed.returns_rows:
-                    rows = [
-                        dict(zip(executed.keys(), row))
-                        for row in executed.fetchall()
-                    ]
-                    preview_rows = rows[:5]
-                    summary["rows"] = str(len(rows))
+                resolved = self.resolve(actor.tenant_id, request.concept, request.action)
+                intent = validate_intent(actor, request, resolved)
+                if resolved.action.effect == "sql":
+                    inspection = inspect_sql(self.store.engine, resolved, intent)
                 else:
-                    summary["rowcount"] = str(executed.rowcount)
-            finally:
-                trans.rollback()
-        return {
-            "dry_run": True,
-            "would_change": True,
-            "rowcount": int(summary["rowcount"]),
-            "preview_rows": preview_rows,
-            "summary": summary,
-        }
-
-    def _execute_http(
-        self,
-        concept: str,
-        action_name: str,
-        http,
-        key: Any,
-        args: dict,
-        arg_hash: str,
-        idempotency_key: Optional[str],
-    ) -> dict:
-        url = http.url
-        method = http.method.upper()
-        headers = dict(http.headers or {})
-        if http.auth is not None:
-            headers[http.auth.header] = self._http_secret(http.auth)
-        body = _render_body(http.body_template, args)
-
-        owns_client = self._http_client is None
-        client = self._http_client or httpx.Client(timeout=http.timeout)
+                    adapter = self.http_adapters.get(resolved.action_id)
+                    inspection = adapter.inspect(resolved, intent) if adapter is not None else ActionInspection(
+                        allowed=True,
+                        preview=ActionPreview(
+                            available=False,
+                            limitation="This HTTP Action has no deployment-provided adapter or preview.",
+                        ),
+                    )
+                record = self.store.reserve(intent, inspection)
+        if request.mode == "preview":
+            return to_public_result(record, mode=request.mode)
+        if record.status not in {"prepared", "pending_approval", "ready"}:
+            return to_public_result(record, mode=request.mode)
+        if to_public_result(record, mode="status").status == "expired":
+            record = self.store.reject_before_dispatch(record, code="action_expired", status="expired")
+            return to_public_result(record, mode=request.mode)
         try:
+            resolved = self.resolve(actor.tenant_id, record.concept, record.action_name)
+        except OdaError as exc:
+            if exc.code != "unknown_concept":
+                raise
+            record = self.store.reject_before_dispatch(record, code="schema_drift")
+            return to_public_result(record, mode=request.mode)
+        if (resolved.schema_ver, resolved.execution_ver) != (record.schema_ver, record.execution_ver):
+            record = self.store.reject_before_dispatch(record, code="schema_drift")
+            return to_public_result(record, mode=request.mode)
+        if resolved.action.effect == "http":
+            adapter = self.http_adapters.get(resolved.action_id)
+            if adapter is None or self.http_client is None:
+                record = self.store.reject_before_dispatch(record, code="action_configuration_error")
+                return to_public_result(record, mode=request.mode)
+        elif resolved.action.effect != "sql":
+            record = self.store.reject_before_dispatch(record, code="action_configuration_error")
+            return to_public_result(record, mode=request.mode)
+        if not record.inspection or not record.inspection.get("allowed"):
+            record = self.store.reject_before_dispatch(record, code="action_precondition_failed")
+            return to_public_result(record, mode=request.mode)
+        if record.status == "prepared":
             try:
-                response = client.request(method, url, json=body, headers=headers)
-            except httpx.HTTPError as exc:
-                action_store.audit_best_effort(
-                    self._engine,
-                    tenant=self._tenant,
-                    concept=concept,
-                    action=action_name,
-                    instance_key=key,
-                    args_hash=arg_hash,
-                    idempotency_key=idempotency_key,
-                    status="error",
-                    detail=f"{method} {url} -> {type(exc).__name__}",
+                is_write = bool(resolved.action.sql and resolved.action.sql.write) or bool(
+                    resolved.action.http and resolved.action.http.write
                 )
-                raise OdaError(
-                    "http_error",
-                    f"http action {action_name!r} failed: {type(exc).__name__}",
-                    hint="check the action url, the endpoint, and the network",
-                ) from exc
-        finally:
-            if owns_client:
-                client.close()
-
-        detail = f"{method} {url} -> {response.status_code}"
-        action_store.audit_best_effort(
-            self._engine,
-            tenant=self._tenant,
-            concept=concept,
-            action=action_name,
-            instance_key=key,
-            args_hash=arg_hash,
-            idempotency_key=idempotency_key,
-            status="ok" if response.status_code < 400 else "error",
-            detail=detail,
-        )
-        if response.status_code >= 400:
-            raise OdaError(
-                "http_error",
-                f"http action {action_name!r} returned {response.status_code}",
-                hint=f"endpoint responded {response.status_code} for {method} {url}",
-            )
-        try:
-            data = response.json()
-        except ValueError:
-            data = response.text
-        return {
-            "status": response.status_code,
-            "body": data,
-            "idempotency_key": idempotency_key,
-        }
-
-    def _http_secret(self, auth) -> str:
-        """The auth header value: tenant-configured secret, env fallback."""
-        configured = self._http_secrets.get(auth.header)
-        if configured:
-            return configured
-        env = os.environ.get("ODA_HTTP_TOKEN")
-        if env:
-            return env
-        raise OdaError(
-            "validation_error",
-            f"no secret configured for http header {auth.header!r}",
-            hint="set it in tenants.yaml http_secrets or ODA_HTTP_TOKEN",
-        )
-
-    def list_approvals(self, status: Optional[str] = None) -> list[dict]:
-        self._ensure_tables()
-        return action_store.list_approvals(self._engine, status=status)
-
-    def approve(self, approval_id: int) -> dict:
-        self._ensure_tables()
-        if not action_store.set_approval_status(
-            self._engine, approval_id, "approved"
-        ):
-            raise OdaError("not_found", f"no pending approval {approval_id!r}")
-        return {"approval_id": approval_id, "status": "approved"}
-
-    def deny(self, approval_id: int) -> dict:
-        self._ensure_tables()
-        if not action_store.set_approval_status(self._engine, approval_id, "denied"):
-            raise OdaError("not_found", f"no pending approval {approval_id!r}")
-        return {"approval_id": approval_id, "status": "denied"}
+                if is_write and not self.policy.is_preauthorized(actor, resolved.action_id):
+                    record = self.store.request_review(record)
+                else:
+                    record = self.store.mark_ready(actor, record.invocation_id)
+            except OdaError as exc:
+                if exc.code != "conflict":
+                    raise
+                record = self.store.get(actor, record.invocation_id)
+                if record.status == "prepared":
+                    raise
+        if record.status == "ready":
+            claimed = self.store.claim(actor, record.invocation_id)
+            if claimed is not None:
+                options = {} if self.limits is None else {
+                    "statement_timeout_ms": self.limits.statement_timeout_ms,
+                    "lock_timeout_ms": self.limits.lock_timeout_ms,
+                    "max_affected_rows": self.limits.max_affected_rows,
+                    "max_output_bytes": self.limits.max_output_bytes,
+                }
+                if resolved.action.effect == "sql":
+                    record = SqlActionExecutor(self.store.engine, self.store, self.policy,
+                                               resolve_current=self.resolve, **options).run(actor, claimed)
+                else:
+                    options = {} if self.limits is None else {
+                        "max_timeout_seconds": self.limits.max_http_timeout_seconds,
+                        "max_response_bytes": self.limits.max_http_response_bytes,
+                    }
+                    record = HttpActionExecutor(
+                        self.store.engine, self.store, self.policy, resolve_current=self.resolve,
+                        adapter=adapter, client=self.http_client, secrets=self.http_secrets, **options,
+                    ).run(actor, claimed)
+            else:
+                record = self.store.get(actor, record.invocation_id)
+        return to_public_result(record, mode=request.mode)
 
 
-def _summary_line(summary: dict) -> str:
-    if summary["rows"] != "0":
-        return f"rows={summary['rows']}"
-    return f"rowcount={summary['rowcount']}"
-
-
-def _render_body(template: Optional[str], args: dict) -> Any:
-    """Render an HTTP request body from a ``$placeholder`` template."""
-    if template is None:
-        return args
-    return string.Template(template).safe_substitute(
-        {k: str(v) for k, v in args.items()}
-    )
+def to_public_result(record: InvocationRecord, *, mode, now=None) -> ActionResult:
+    """Pure projection: status never inspects, migrates, renews, or executes."""
+    status, effect = record.status, record.effect_state
+    if (status in {"prepared", "pending_approval", "ready"} and record.expires_at is not None
+            and record.expires_at <= (now or datetime.now(timezone.utc))):
+        status, effect = "expired", "not_applied"
+    inspection, receipt = record.inspection or {}, record.receipt or {}
+    preview = inspection.get("preview") or {"available": False}
+    if not inspection.get("allowed"):
+        preview = {"available": False, "limitation": "The Action target or precondition is not available to this invocation."}
+    preview = {key: preview[key] for key in ("available", "changes", "limitation") if key in preview}
+    next_step = {
+        "prepared": "Execute this invocation_id to continue; preparation made no business change.",
+        "pending_approval": "Wait for a trusted review decision; approval itself does not execute the Action.",
+        "ready": "Execute this invocation_id to continue.",
+        "running": "Inspect status for this invocation_id; do not submit another mutation.",
+        "unknown": "Inspect or reconcile this invocation; do not automatically retry the mutation.",
+        "failed": "Inspect the failure before preparing any new invocation.",
+        "denied": "This invocation was denied and cannot be executed.",
+        "expired": "This invocation expired; prepare a new invocation if the operation is still wanted.",
+        "succeeded": "The recorded operation is complete; its receipt may be replayed without redispatch.",
+    }[status]
+    return ActionResult(mode=mode, invocation_id=record.invocation_id, status=status, effect_state=effect,
+                        action=f"{record.concept}.{record.action_name}", target=record.target_key,
+                        schema_ver=record.schema_ver, execution_ver=record.execution_ver,
+                        created_at=record.created_at, observed_at=record.inspected_at,
+                        updated_at=record.updated_at, expires_at=record.expires_at,
+                        approval={"status": "denied" if status == "denied" else "approved" if record.reviewed_by else
+                                  ("pending" if status == "pending_approval" else "not_requested")},
+                        preview=preview, result=receipt.get("result"),
+                        result_available=bool(receipt.get("result_available")), error=record.error, next_step=next_step)

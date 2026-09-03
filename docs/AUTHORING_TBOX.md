@@ -98,7 +98,29 @@ Use `binding.direct.pairs` for ordered, typed Property equalities. Use `binding.
 
 ## Actions
 
-Actions expose permissioned operations. Each action needs a `description`, `effect` (`sql` or `http`), matching backend configuration, and explicit `idempotent` behavior for writes. Describe inputs and outputs. Use `dry_run` through `invoke_action` for previews; write actions are approval-gated unless policy permits them.
+Actions expose permissioned operations. Each action needs a `description`, `effect` (`sql` or `http`), matching backend configuration, and explicit `idempotent` behavior for writes. Describe inputs and outputs; aliases and parameter bounds are optional. `ObjectType.actions` remains the only authored Action contract. Public discovery derives input/output schemas, mutability and mode support without exposing executable bindings.
+
+Use `invoke_action(mode="preview")` for preparation, `mode="execute"` to submit or continue, and `mode="status"` to read the recorded outcome. All modes require explicit deployment grants. Writes require a caller-supplied idempotency key from their first preview and either trusted approval or named preauthorization. Approval never executes. The legacy `dry_run`, numeric `approval_id`, and blanket write bypass are rejected.
+
+A SQL write must have `inspection_statement`: a reviewed, read-only query returning at most one row with `allowed`, private JSON `state`, and optional `preview` (an array of public Property/Link before/after changes). This inspection must enforce visibility of the target and any referenced objects. It is rechecked before execution. Missing inspection disables the write; rollback-based simulated writes are not previews. Ordinary SQL bindings contain one statement, with a configured `max_affected_rows` limit. Declared outputs form one validated object; encode collections in a declared JSON output. Decimal values cross the public boundary as exact strings.
+
+Transactional PostgreSQL bindings and fixed HTTP bindings are executable.
+An HTTP binding contains a fixed `method`, `url`, optional static `headers`,
+optional `auth` credential reference, optional JSON `body_template`, `timeout`,
+and `write` flag. In `body_template`, a string that is exactly `$parameter`
+substitutes one Action input or target-key value; embedded interpolation is not
+supported. Deployment code, not the T-Box, registers an adapter by exact
+`Concept.action` to classify responses, declare an idempotency header for
+writes, and (when needed) reconcile asynchronous handles. Do not put secrets,
+provider-specific response schemas, or code references in the T-Box.
+
+HTTP writes use the same preview/execute/status, approval, and idempotency
+lifecycle as SQL writes. Oda never retries an uncertain HTTP mutation. A 202
+style asynchronous response must be explicitly adapter-classified with a
+usable operation handle; its later reconciliation is trusted operations work,
+not an Agent request. The Chinook example demonstrates production-shaped SQL
+inspection/output bindings and a non-mutating lifecycle check. See [Action
+implementation status](ACTION_IMPLEMENTATION_STATUS.md).
 
 ## Rules (T-Box v4) [experimental]
 

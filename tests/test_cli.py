@@ -278,6 +278,13 @@ def test_top_level_help_groups_commands_and_hides_development_markers(capsys) ->
     assert "tbox-lint" in help_text
 
 
+def test_actions_migrate_applies_only_action_metadata_to_a_disposable_database(capsys) -> None:
+    code = main(["actions", "migrate", "--abox", "sqlite+pysqlite:///:memory:"])
+
+    assert code == 0
+    assert "Action metadata migrations applied" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "argv, expected",
     [
@@ -311,6 +318,15 @@ def test_top_level_help_groups_commands_and_hides_development_markers(capsys) ->
                 "list",
                 "approve",
                 "deny",
+            ],
+        ),
+        (
+            ["actions", "reconcile", "--help"],
+            [
+                "--tenant",
+                "--tbox",
+                "--once",
+                "--watch",
             ],
         ),
         (

@@ -12,7 +12,6 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from oda.errors import OdaError
-from oda.abox.actions.operations import _action_key_params
 from oda.application.service import OdaService, _query_fingerprint
 from oda.tbox.loader import load_tbox, parse_tbox
 
@@ -488,122 +487,13 @@ def test_domains(service) -> None:
     assert {d["name"] for d in result["domains"]} == {"catalog", "sales", "support"}
 
 
-def test_invoke_read_action(service) -> None:
-    result = service.invoke_action("Customer", "lookup_invoices", key=1)
-    assert len(result["rows"]) > 0
-    assert "invoice_id" in result["rows"][0]
-
-
-def test_action_key_params_expose_each_v2_identity_part() -> None:
-    tbox = parse_tbox(
-        {
-            "version": 2,
-            "object_types": {
-                "Order": {
-                    "description": "tenant-scoped order",
-                    "source": "orders",
-                    "key": {"parts": ["tenant_id", "order_number"]},
-                    "title": "order_number",
-                    "properties": {
-                        "tenant_id": {"type": "uuid", "description": "tenant"},
-                        "order_number": {"type": "string", "description": "number"},
-                    },
-                }
-            },
-        }
-    )
-
-    params = _action_key_params(
-        tbox.object_types["Order"], {"tenant_id": "t-1", "order_number": "A-42"}
-    )
-
-    assert params == {
-        "id": {"tenant_id": "t-1", "order_number": "A-42"},
-        "key_tenant_id": "t-1",
-        "key_order_number": "A-42",
-    }
-
-
-def test_action_key_params_reject_incomplete_composite_key() -> None:
-    tbox = parse_tbox(
-        {
-            "version": 2,
-            "object_types": {
-                "Order": {
-                    "description": "tenant-scoped order",
-                    "source": "orders",
-                    "key": {"parts": ["tenant_id", "order_number"]},
-                    "title": "order_number",
-                    "properties": {
-                        "tenant_id": {"type": "uuid", "description": "tenant"},
-                        "order_number": {"type": "string", "description": "number"},
-                    },
-                }
-            },
-        }
-    )
-
-    with pytest.raises(OdaError, match="composite key"):
-        _action_key_params(tbox.object_types["Order"], {"tenant_id": "t-1"})
-
-
+# Action provider, composite-key, approval and replay coverage lives in
+# tests/actions/ with isolated databases; service defaults are fail-closed.
 def test_invoke_write_blocked_by_default(service) -> None:
     with pytest.raises(OdaError) as exc:
-        service.invoke_action("Playlist", "rename", key=1, args={"name": "x"})
-    assert exc.value.code == "action_needs_approval"
-
-
-def test_invoke_write_allowed_when_enabled(engine) -> None:
-    service = OdaService(
-        load_tbox("examples/chinook/tbox.yaml"), engine, allow_write_actions=True
-    )
-    with engine.begin() as conn:
-        conn.execute(sa.text("UPDATE chinook.playlist SET name = 'Music' WHERE playlist_id = 1"))
-    result = service.invoke_action("Playlist", "rename", key=1, args={"name": "Chill"})
-    assert result["rowcount"] == 1
-    with engine.connect() as conn:
-        name = conn.execute(sa.text("SELECT name FROM chinook.playlist WHERE playlist_id = 1")).scalar_one()
-    assert name == "Chill"
-
-
-def test_invoke_unknown_action(service) -> None:
-    with pytest.raises(OdaError) as exc:
-        service.invoke_action("Playlist", "nope", key=1)
-    assert exc.value.code == "unknown_concept"
-
-
-def test_invoke_http_write_requests_approval(engine) -> None:
-    """HTTP actions execute (not interface-only); writes are gated."""
-    service = OdaService(
-        parse_tbox(
-            {
-                "object_types": {
-                    "Notification": {
-                        "description": "A test-only external notification target.",
-                        "source": "chinook.playlist",
-                        "key": "playlist_id",
-                        "actions": {
-                            "notify": {
-                                "description": "Send a test notification.",
-                                "effect": "http",
-                                "http": {"method": "POST", "url": "https://example.com/notify"},
-                            }
-                        },
-                    }
-                }
-            }
-        ),
-        engine,
-    )
-    with pytest.raises(OdaError) as exc:
-        service.invoke_action("Notification", "notify", key=1)
-    assert exc.value.code == "action_needs_approval"
-
-
-def test_invoke_missing_required_input(service) -> None:
-    with pytest.raises(OdaError) as exc:
-        service.invoke_action("Track", "set_unit_price", key=1)
-    assert exc.value.code == "validation_error"
+        service.invoke_action(mode="execute", concept="Playlist", action="rename", key=1,
+                              args={"name": "x"}, idempotency_key="blocked-service")
+    assert exc.value.code == "permission_denied"
 
 
 def test_service_query_emits_sql_and_rows(service) -> None:
@@ -627,14 +517,12 @@ def test_service_recall_emits_cards(service) -> None:
     assert "score" in event["cards"][0]
 
 
-def test_service_expand_and_action_emit(service) -> None:
+def test_service_expand_emits(service) -> None:
     events: list[tuple[str, dict]] = []
     service.set_listener(lambda kind, payload: events.append((kind, payload)))
     service.expand("Invoice")
-    service.invoke_action("Customer", "lookup_invoices", key=1)
     kinds = [k for k, _ in events]
     assert "get_ontology_entity" in kinds
-    assert "invoke_action" in kinds
 
 
 def test_service_relate_customer_to_genre(service) -> None:

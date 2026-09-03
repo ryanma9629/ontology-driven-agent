@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...application.service import OdaService
+from ...abox.actions.contracts import InvokeActionRequest, ActionToolResult
 from ...context.recall.index import OntologyKind
 from ...errors import OdaError, repair_hint
 from ...runtime.tenants import TenantRegistry
@@ -62,16 +63,6 @@ class QueryRequest(ToolRequest):
     )
 
 
-class InvokeActionRequest(ToolRequest):
-    concept: str
-    action: str
-    key: Any
-    args: dict = Field(default_factory=dict)
-    idempotency_key: Optional[str] = None
-    dry_run: bool = False
-    approval_id: Optional[int] = None
-
-
 class FeedbackRequest(BaseModel):
     query: str
     concept: str
@@ -111,6 +102,8 @@ def _api_key(request: Request) -> str:
 
 def create_app(registry: TenantRegistry) -> FastAPI:
     app = FastAPI(title="Oda", version="0.1.0")
+    from .action_admin import action_admin_router
+    app.include_router(action_admin_router(registry, _api_key))
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
@@ -255,17 +248,15 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             ),
         )
 
-    @app.post("/tools/invoke_action")
+    @app.post("/tools/invoke_action", response_model=ActionToolResult, response_model_exclude_none=True)
     @guard
     def invoke_action(request: Request, req: InvokeActionRequest) -> dict:
-        return invoke_tool(
-            request,
-            "invoke_action",
-            lambda service: service.invoke_action(
-                req.concept, req.action, req.key, req.args, req.idempotency_key,
-                req.approval_id, dry_run=req.dry_run,
-            ),
-        )
+        resolved = registry.resolve_identity(_api_key(request))
+        if resolved is None:
+            raise OdaError("permission_denied", "Invalid or missing API key")
+        service, actor = resolved
+        with service.admit_tool("invoke_action", mode=req.mode):
+            return service.invoke_action(_actor=actor, **req.model_dump(exclude_unset=True))
 
     @app.post("/feedback/recall")
     @guard

@@ -8,6 +8,7 @@ recall, query rewriting).
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
@@ -58,7 +59,13 @@ class ParamDef(BaseModel):
     type: ScalarType
     required: bool = False
     description: Optional[str] = None
+    aliases: list[str] = Field(default_factory=list)
     values: Optional[list[str]] = None
+    minimum: Decimal | None = None
+    maximum: Decimal | None = None
+    min_length: int | None = Field(default=None, ge=0)
+    max_length: int | None = Field(default=None, ge=0)
+    pattern: str | None = None
 
     @model_validator(mode="after")
     def _enum_values(self) -> "ParamDef":
@@ -66,6 +73,20 @@ class ParamDef(BaseModel):
             raise ValueError("parameter of type 'enum' must declare 'values'")
         if self.values is not None and self.type != "enum":
             raise ValueError("'values' is only valid for parameters of type 'enum'")
+        numeric = {"int", "float", "decimal"}
+        if (self.minimum is not None or self.maximum is not None) and self.type not in numeric:
+            raise ValueError("numeric bounds are only valid for int, float, or decimal parameters")
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("minimum must not exceed maximum")
+        string_constraints = (self.min_length, self.max_length, self.pattern)
+        if any(value is not None for value in string_constraints) and self.type != "string":
+            raise ValueError("string constraints are only valid for string parameters")
+        if (
+            self.min_length is not None
+            and self.max_length is not None
+            and self.min_length > self.max_length
+        ):
+            raise ValueError("min_length must not exceed max_length")
         return self
 
 
@@ -248,11 +269,13 @@ class SqlEffect(BaseModel):
     write: bool = True
     statement: Optional[str] = None
     procedure: Optional[str] = None
+    inspection_statement: Optional[str] = None
+    max_affected_rows: int = Field(default=100, ge=1)
 
     @model_validator(mode="after")
     def _one_of(self) -> "SqlEffect":
-        if not self.statement and not self.procedure:
-            raise ValueError("sql effect requires 'statement' or 'procedure'")
+        if (self.statement is None) == (self.procedure is None):
+            raise ValueError("sql effect requires exactly one of 'statement' or 'procedure'")
         return self
 
 
@@ -273,7 +296,7 @@ class HttpEffect(BaseModel):
     auth: Optional[HttpAuth] = None
     headers: dict[str, str] = Field(default_factory=dict)
     body_template: Optional[str] = None  # $placeholder JSON; default: args as body
-    timeout: float = 15.0
+    timeout: float = Field(default=15.0, gt=0)
     write: bool = True  # write effects go through the approval gate (ADR-0006)
 
 
@@ -283,6 +306,7 @@ class ActionDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     description: str
+    aliases: list[str] = Field(default_factory=list)
     inputs: dict[str, ParamDef] = Field(default_factory=dict)
     outputs: dict[str, ParamDef] = Field(default_factory=dict)
     effect: Literal["sql", "http"]

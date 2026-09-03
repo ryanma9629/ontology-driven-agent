@@ -15,12 +15,28 @@ Top-level ``tbox`` / ``dsn`` also accept the legacy ``ODA_TBOX`` /
 from __future__ import annotations
 
 import os
-from typing import Optional, Type
+from typing import Literal, Optional, Type
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "rate_limit", "agent", "embedding", "chat")
+_SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "rate_limit", "agent", "embedding", "chat", "actions")
+
+
+class ActionsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    principal_id: str | None = Field(default=None, min_length=1, pattern=r"\S")
+    grants: dict[str, list[Literal["preview", "execute", "status"]]] = Field(default_factory=dict)
+    preauthorized: list[str] = Field(default_factory=list)
+    reconcilers: list[str] = Field(default_factory=list)
+    statement_timeout_ms: int = Field(default=5000, ge=1)
+    lock_timeout_ms: int = Field(default=1000, ge=1)
+    max_affected_rows: int = Field(default=100, ge=1)
+    max_output_bytes: int = Field(default=1048576, ge=1)
+    max_input_bytes: int = Field(default=65536, ge=1)
+    max_http_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    max_http_response_bytes: int = Field(default=1048576, ge=1)
 
 
 class EngineConfig(BaseModel):
@@ -104,6 +120,7 @@ class ChatConfig(BaseModel):
 
 
 class OdaConfig(BaseModel):
+    actions: ActionsConfig = Field(default_factory=ActionsConfig)
     tbox: Optional[str] = None
     abox: Optional[str] = None  # A-Box data source DSN (primary name)
     dsn: Optional[str] = None  # deprecated alias for abox

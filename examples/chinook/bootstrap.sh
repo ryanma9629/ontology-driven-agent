@@ -260,7 +260,10 @@ Run the CLI demo:
 Evaluate recall:
   uv run oda eval-recall --tbox examples/chinook/tbox.yaml --abox "$abox_dsn" --golden examples/chinook/recall_golden.yaml
 
+Verify the non-mutating Action lifecycle:
+  uv run python examples/chinook/action_demo.py --tbox examples/chinook/tbox.yaml --abox "$abox_dsn"
+
 Note: demo needs chat + embedding settings; eval-recall only needs embedding
-settings. Configure them in oda.config.yaml, .env, or ODA_* environment
-variables.
+settings. The Action lifecycle demo needs neither; configure demo/evaluation
+settings in oda.config.yaml, .env, or ODA_* environment variables.
 EOF
