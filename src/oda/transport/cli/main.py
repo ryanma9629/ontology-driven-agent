@@ -123,7 +123,7 @@ def _add_service_args(parser: argparse.ArgumentParser) -> None:
         "--allow-write-actions",
         action="store_true",
         default=os.environ.get("ODA_ALLOW_WRITE_ACTIONS") == "1",
-        help="permit write actions without approval (dangerous; default: off)",
+        help="retired: configure explicit Action grants and per-Action preauthorization instead",
     )
     parser.add_argument(
         "--embedding-model",
@@ -224,6 +224,7 @@ def _make_service(args: argparse.Namespace):
         allow_write_actions=args.allow_write_actions,
         embedder=embedder,
         statement_timeout_ms=config.engine.statement_timeout_ms,
+        config=config,
     )
 
 
@@ -236,17 +237,18 @@ def _run_serve(args: argparse.Namespace) -> int:
 
     tenants_path = os.environ.get("ODA_TENANTS")
     if tenants_path:
-        registry = TenantRegistry.from_tenants_file(tenants_path)
-        print(f"\u2713 {len(registry._factories)} tenant(s) from {tenants_path}")
+        registry = TenantRegistry.from_tenants_file(tenants_path, config=_load_config(args))
+        print(f"\u2713 tenant credentials loaded from {tenants_path}")
     else:
         api_key = args.api_key or os.environ.get("ODA_API_KEY", "dev")
         registry = TenantRegistry.single(
-            args.tbox,
+            _resolve_tbox(args),
             _resolve_abox(args),
             api_key=api_key,
             allow_write_actions=args.allow_write_actions,
+            config=_load_config(args),
         )
-        print(f"\u2713 single tenant, API key: {api_key!r}")
+        print("\u2713 single tenant; API key authentication enabled")
 
     from ...runtime.tracing import init_tracing
 
@@ -379,24 +381,39 @@ def _run_approvals(args: argparse.Namespace) -> int:
     _require_dsn(args, _APPROVALS_PARSER)
     import sqlalchemy as sa
 
-    from ...abox.actions import store as actions
+    from .actions import run_approvals
 
     dsn = _resolve_abox(args)
     engine = sa.create_engine(dsn)
     try:
-        if args.approval_cmd == "list":
-            for item in actions.list_approvals(engine, status=args.status):
-                print(
-                    f"#{item['id']} {item['status']:<8} {item['concept']}.{item['action']} "
-                    f"key={item['instance_key']} args={json.dumps(item['args'], sort_keys=True)}"
-                )
+        return run_approvals(args, engine)
+    finally:
+        engine.dispose()
+
+
+def _run_actions(args: argparse.Namespace) -> int:
+    """Operate only the durable Action metadata ledger, never business data."""
+    _require_dsn(args, _ACTIONS_PARSER)
+    import sqlalchemy as sa
+
+    from ...abox.actions.store import migrate_action_metadata
+    from .actions import run_http_reconciliation
+
+    engine = sa.create_engine(_resolve_abox(args))
+    try:
+        if args.actions_command == "migrate":
+            migrate_action_metadata(engine)
+            print("Action metadata migrations applied")
             return 0
-        status = "approved" if args.approval_cmd == "approve" else "denied"
-        if actions.set_approval_status(engine, args.id, status):
-            print(f"\u2713 approval #{args.id} {status}")
-            return 0
-        print(f"\u2717 approval #{args.id} not found or already decided", file=sys.stderr)
-        return 1
+        if args.actions_command == "reconcile":
+            return run_http_reconciliation(args, engine)
+
+        inspector = sa.inspect(engine)
+        schema = "oda" if engine.dialect.name == "postgresql" else None
+        tables = set(inspector.get_table_names(schema=schema))
+        ready = {"action_invocations", "action_invocation_events"}.issubset(tables)
+        print("Action metadata: ready" if ready else "Action metadata: not initialized")
+        return 0 if ready else 1
     finally:
         engine.dispose()
 
@@ -724,6 +741,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
   Operations:
     approvals     review pending write-action approvals
+    actions       migrate, inspect, or reconcile durable Action metadata
 
 Run `oda <command> --help` for command-specific options.""",
         formatter_class=formatter,
@@ -871,13 +889,49 @@ Run `oda <command> --help` for command-specific options.""",
     )
     _common = argparse.ArgumentParser(add_help=False)
     _add_abox_args(_common)
+    _common.add_argument("--tenant", required=True, help="explicit tenant whose Action invocations are reviewed")
     pasub = pa.add_subparsers(dest="approval_cmd", required=True)
     pal = pasub.add_parser("list", parents=[_common], help="list approval records", formatter_class=formatter)
-    pal.add_argument("--status", default=None, choices=["pending", "approved", "denied"], help="filter by approval status")
+    pal.add_argument("--status", default=None, choices=["prepared", "pending_approval", "ready", "running", "succeeded", "failed", "unknown", "denied", "expired"], help="filter by stored invocation status")
+    pal.add_argument("--limit", type=int, default=100, help="maximum records, from 1 to 100")
+    from .actions import invocation_uuid
     pap = pasub.add_parser("approve", parents=[_common], help="approve a pending write action", formatter_class=formatter)
-    pap.add_argument("id", type=int, help="approval id")
+    pap.add_argument("id", type=invocation_uuid, help="invocation UUID (approval never executes)")
+    pap.add_argument("--tbox", required=True, help="current T-Box used to verify the frozen approval binding")
     pad = pasub.add_parser("deny", parents=[_common], help="deny a pending write action", formatter_class=formatter)
-    pad.add_argument("id", type=int, help="approval id")
+    pad.add_argument("id", type=invocation_uuid, help="invocation UUID")
+    pad.add_argument("--tbox", required=True, help="current T-Box used to verify the frozen approval binding")
+
+    pactions = sub.add_parser(
+        "actions",
+        help="manage durable Action metadata",
+        description=(
+            "Apply or inspect the service-owned Action invocation ledger. "
+            "These commands do not execute business Actions."
+        ),
+        formatter_class=formatter,
+    )
+    pactions_common = argparse.ArgumentParser(add_help=False)
+    _add_abox_args(pactions_common)
+    pactions_sub = pactions.add_subparsers(dest="actions_command", required=True)
+    pactions_sub.add_parser(
+        "migrate", parents=[pactions_common], help="apply durable Action metadata migrations", formatter_class=formatter
+    )
+    pactions_sub.add_parser(
+        "storage-status", parents=[pactions_common], help="check durable Action metadata storage", formatter_class=formatter
+    )
+    preconcile = pactions_sub.add_parser(
+        "reconcile", parents=[pactions_common],
+        help="reconcile accepted HTTP Actions without redispatching mutations",
+        formatter_class=formatter,
+    )
+    preconcile.add_argument("--tenant", required=True, help="explicit tenant whose HTTP Actions are reconciled")
+    preconcile.add_argument("--tbox", required=True, help="current T-Box used to verify frozen HTTP bindings")
+    preconcile.add_argument("--limit", type=int, default=100, help="maximum due invocations per pass, from 1 to 1000")
+    reconcile_mode = preconcile.add_mutually_exclusive_group()
+    reconcile_mode.add_argument("--once", action="store_true", help="run one bounded reconciliation pass (default)")
+    reconcile_mode.add_argument("--watch", action="store_true", help="repeat bounded reconciliation passes until interrupted")
+    preconcile.add_argument("--interval", type=float, default=30.0, help="watch interval in seconds (default: 30)")
 
     pi = sub.add_parser(
         "index",
@@ -992,12 +1046,13 @@ Run `oda <command> --help` for command-specific options.""",
         pdemo.error("-vv is supported; -vvv and higher are not")
 
     # stash the parsers so the run handlers can call parser.error on bad args
-    global _SERVE_PARSER, _MCP_PARSER, _DRIFT_PARSER, _APPROVALS_PARSER, _INDEX_PARSER
+    global _SERVE_PARSER, _MCP_PARSER, _DRIFT_PARSER, _APPROVALS_PARSER, _ACTIONS_PARSER, _INDEX_PARSER
     global _SNAPSHOTS_PARSER, _EVAL_PARSER, _DEMO_PARSER
     _SERVE_PARSER = ps
     _MCP_PARSER = pm
     _DRIFT_PARSER = pd
     _APPROVALS_PARSER = pa
+    _ACTIONS_PARSER = pactions
     _INDEX_PARSER = pi
     _SNAPSHOTS_PARSER = psn
     _EVAL_PARSER = pe
@@ -1018,6 +1073,8 @@ Run `oda <command> --help` for command-specific options.""",
             return _run_drift_check(args)
         if args.command == "approvals":
             return _run_approvals(args)
+        if args.command == "actions":
+            return _run_actions(args)
         if args.command == "index":
             return _run_index(args)
         if args.command == "snapshots":
@@ -1038,6 +1095,7 @@ _SERVE_PARSER: Optional[argparse.ArgumentParser] = None
 _MCP_PARSER: Optional[argparse.ArgumentParser] = None
 _DRIFT_PARSER: Optional[argparse.ArgumentParser] = None
 _APPROVALS_PARSER: Optional[argparse.ArgumentParser] = None
+_ACTIONS_PARSER: Optional[argparse.ArgumentParser] = None
 _INDEX_PARSER: Optional[argparse.ArgumentParser] = None
 _SNAPSHOTS_PARSER: Optional[argparse.ArgumentParser] = None
 _EVAL_PARSER: Optional[argparse.ArgumentParser] = None

@@ -180,6 +180,20 @@ def test_prompt_guides_modeled_sql_after_semantic_discovery() -> None:
     assert "non-recursive CTE" in SYSTEM_PROMPT
 
 
+def test_prompt_constrains_query_and_reasoning_to_ontology_paths() -> None:
+    from oda.agent.prompts import SYSTEM_PROMPT
+
+    for snippet in (
+        "identify the exact ordered public Link path",
+        "Never infer a join from similar Property names",
+        "constraint on factual relationship claims, not only on SQL joins",
+        "does not establish a relationship to another",
+        "current ontology does not establish that relationship",
+        "distinguish those derivations from ontology facts",
+    ):
+        assert snippet in SYSTEM_PROMPT
+
+
 def test_prompt_names_portable_aggregate_temporal_and_dialect_repair_forms() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
 
@@ -932,34 +946,39 @@ def test_query_tool_schema_mentions_modeled_sql_constraints() -> None:
     assert "parameters" in description
 
 
-def test_demo_action_dispatch_forwards_approval_and_dry_run() -> None:
+def test_demo_action_dispatch_forwards_canonical_preview() -> None:
     from oda.agent.tool_runner import _run_tool
+    from contextlib import nullcontext
 
     captured: dict = {}
 
     class Service:
+        def admit_tool(self, tool, *, mode):
+            assert (tool, mode) == ("invoke_action", "preview")
+            return nullcontext()
+
         def invoke_action(self, *args, **kwargs):
             captured["args"] = args
             captured["kwargs"] = kwargs
-            return {"dry_run": True}
+            return {"status": "prepared"}
 
     result = _run_tool(
         Service(),
         "invoke_action",
         {
+            "mode": "preview",
             "concept": "Track",
             "action": "set_unit_price",
             "key": 1,
             "args": {"unit_price": 1.29},
             "idempotency_key": "request-1",
-            "approval_id": 42,
-            "dry_run": True,
         },
     )
 
-    assert result == {"ok": True, "data": {"dry_run": True}}
-    assert captured["args"] == ("Track", "set_unit_price", 1, {"unit_price": 1.29}, "request-1", 42)
-    assert captured["kwargs"] == {"dry_run": True}
+    assert result == {"ok": True, "data": {"status": "prepared"}}
+    assert captured["args"] == ()
+    assert captured["kwargs"] == {"mode": "preview", "concept": "Track", "action": "set_unit_price",
+                                  "key": 1, "args": {"unit_price": 1.29}, "idempotency_key": "request-1"}
 
 
 

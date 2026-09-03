@@ -113,24 +113,14 @@ def test_tenants_have_isolated_services(tmp_path, engine) -> None:
     assert mini_ok["ok"] is True
 
 
-def test_tenant_audit_rows_carry_tenant_id(engine) -> None:
+def test_tenant_action_identity_is_derived_from_service(engine) -> None:
     registry = TenantRegistry()
-    registry.register_service(
-        "key-bob",
-        OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, tenant="bob"),
-    )
-    client = TestClient(create_app(registry))
-    _post(
-        client,
-        "/tools/invoke_action",
-        {"concept": "Customer", "action": "lookup_invoices", "key": 1},
-        "key-bob",
-    )
-    with engine.connect() as conn:
-        tenants = conn.execute(
-            sa.text("SELECT DISTINCT tenant FROM oda.action_audit WHERE concept = 'Customer'")
-        ).scalars().all()
-    assert "bob" in tenants
+    service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine, tenant="bob")
+    registry.register_service("key-bob", service)
+    resolved, actor = registry.resolve_identity("key-bob")
+    assert resolved is service
+    assert actor.tenant_id == "bob"
+    assert actor.principal_id == "service:bob"
 
 
 def test_load_tenants_parses_http_secrets(tmp_path) -> None:
@@ -151,40 +141,57 @@ def test_load_tenants_parses_http_secrets(tmp_path) -> None:
     assert tenants["acme"].api_key == "secret"
 
 
-def test_http_auth_secret_comes_from_tenant(tmp_path, engine) -> None:
-    import httpx
+def test_load_tenants_derives_a_non_human_action_identity_and_explicit_mode_grants(tmp_path) -> None:
+    from oda.runtime.tenants import action_actor, action_policy, load_tenants
 
-    yaml_file = tmp_path / "auth_tbox.yaml"
-    yaml_file.write_text(
-        "version: 1\n"
-        "object_types:\n"
-        "  X:\n"
-        "    description: x\n"
-        "    source: chinook.track\n"
-        "    key: track_id\n"
-        "    actions:\n"
-        "      ping:\n"
-        "        description: ping\n"
-        "        effect: http\n"
-        "        http:\n"
-        "          method: GET\n"
-        "          url: https://example.com/ping\n"
-        "          auth: { header: Authorization, from: tenant }\n"
+    path = tmp_path / "tenants.yaml"
+    path.write_text(
+        "tenants:\n"
+        "  acme:\n"
+        "    tbox: x.yaml\n"
+        "    dsn: postgresql://u@h/d\n"
+        "    api_key: secret\n"
+        "    action_principal_id: invoice-agent\n"
+        "    action_grants:\n"
+        "      Track.set_unit_price: [preview, execute]\n"
+        "    preauthorized_actions: [Track.set_unit_price]\n"
+        "    action_reconcilers: [worker-operator]\n"
     )
-    from oda.tbox.loader import load_tbox
 
-    seen = {}
-
-    def handler(request):
-        seen["auth"] = request.headers.get("Authorization")
-        return httpx.Response(200, json={"ok": True})
-
-    service = OdaService(
-        load_tbox(str(yaml_file)),
-        engine,
-        allow_write_actions=True,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-        http_secrets={"Authorization": "Bearer tenant-token"},
+    config = load_tenants(str(path))["acme"]
+    assert action_actor(config).tenant_id == "acme"
+    assert action_actor(config).principal_id == "invoice-agent"
+    assert config.action_grants == {"Track.set_unit_price": ("preview", "execute")}
+    assert action_policy(config).is_preauthorized(
+        action_actor(config), "Track.set_unit_price"
     )
-    assert service.invoke_action("X", "ping", key=1)["status"] == 200
-    assert seen["auth"] == "Bearer tenant-token"
+    assert config.action_reconcilers == ("worker-operator",)
+    assert action_policy(config).require_reconcile(
+        type(action_actor(config))("acme", "worker-operator"), "HTTP Action invocations"
+    ) is None
+
+
+def test_registry_wires_distinct_reviewer_identity_to_same_service(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from oda.runtime.tenants import load_tenants
+    path = tmp_path / "tenants.yaml"
+    path.write_text(
+        "tenants:\n  acme:\n    tbox: x.yaml\n    dsn: postgresql://u@h/d\n"
+        "    api_key: worker-key\n    action_review_api_key: review-key\n"
+        "    action_grants:\n      Track.rename: [preview, execute, status]\n"
+    )
+    calls = []
+    def factory(*args, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(action_identity=kwargs["action_actor"])
+    monkeypatch.setattr(OdaService, "from_config", factory)
+    registry = TenantRegistry.from_tenants_file(str(path))
+    reviewer_service, reviewer = registry.resolve_identity("review-key")
+    worker_service, worker = registry.resolve_identity("worker-key")
+    assert reviewer_service is worker_service and len(calls) == 1
+    assert worker.principal_id == "service:acme"
+    assert reviewer.principal_id == "reviewer:acme"
+    calls[0]["action_policy"].require_review(reviewer, "Track.rename")
+    with pytest.raises(Exception, match="not allowed"):
+        calls[0]["action_policy"].require_review(worker, "Track.rename")
+    assert load_tenants(str(path))["acme"].action_review_api_key == "review-key"

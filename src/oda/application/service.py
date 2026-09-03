@@ -19,7 +19,9 @@ import httpx
 import sqlalchemy as sa
 from pydantic_core import to_jsonable_python
 
-from ..abox.actions.operations import ActionOperations, _action_key_params
+from ..abox.actions.operations import ActionOperations, to_public_result
+from ..abox.actions.contracts import ActionActor, InvokeActionRequest
+from ..abox.actions.policy import ActionPolicy
 from ..abox.exploration import ExplorationOperations
 from ..abox.modeled_sql.catalog import compile_semantic_catalog
 from ..abox.modeled_sql.execute import ExecutedModeledQuery, ModeledSqlExecutor
@@ -407,15 +409,27 @@ class OdaService:
         tenant: str = "default",
         http_client: Optional[httpx.Client] = None,
         http_secrets: Optional[dict] = None,
+        http_adapters: Optional[dict] = None,
         config: Optional[OdaConfig] = None,
+        action_actor: ActionActor | None = None,
+        action_policy: ActionPolicy | None = None,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
         self.semantic_catalog = compile_semantic_catalog(tbox, self.snapshot_hash)
-        self.allow_write_actions = allow_write_actions
+        if allow_write_actions:
+            raise ValueError("allow_write_actions is retired; configure explicit Action mode grants and preauthorization")
         self._tenant = tenant
         self._engine = engine
         self._config = config or DEFAULT_CONFIG
+        self.action_identity = action_actor or ActionActor(tenant, self._config.actions.principal_id or f"service:{tenant}")
+        if self.action_identity.tenant_id != tenant:
+            raise ValueError("Action identity must belong to this tenant")
+        self.action_policy = action_policy or ActionPolicy(
+            {self.action_identity.principal_id: self._config.actions.grants},
+            preauthorized={self.action_identity.principal_id: self._config.actions.preauthorized},
+            reconcilers=self._config.actions.reconcilers,
+        )
         self._admission = AdmissionController(self._config.rate_limit)
         rc = self._config.recall
         self._modeled_sql_executor = ModeledSqlExecutor(engine)
@@ -447,13 +461,20 @@ class OdaService:
         self._introspection = RuleIntrospection(self.tbox)
         self._actions = ActionOperations(
             tbox=self.tbox,
+            schema_ver=self.snapshot_hash,
             engine=self._engine,
             tenant=self._tenant,
-            allow_write_actions=self.allow_write_actions,
-            http_client=http_client,
-            http_secrets=http_secrets,
-            init_lock=self._init_lock,
+            policy=self.action_policy,
+            limits=self._config.actions,
             emit=self._emit,
+        )
+        if http_adapters is None:
+            from ..abox.actions.http import installed_http_adapters
+            http_adapters = installed_http_adapters()
+        self._actions.configure_http(
+            client=http_client or httpx.Client(follow_redirects=False),
+            secrets=http_secrets,
+            adapters=http_adapters,
         )
         self._feedback = FeedbackOperations(
             engine=self._engine,
@@ -490,7 +511,10 @@ class OdaService:
         statement_timeout_ms: Optional[int] = None,
         tenant: str = "default",
         http_secrets: Optional[dict] = None,
+        http_adapters: Optional[dict] = None,
         config: Optional[OdaConfig] = None,
+        action_actor: ActionActor | None = None,
+        action_policy: ActionPolicy | None = None,
     ) -> "OdaService":
         """Build a service from a T-Box file and a SQLAlchemy DSN.
 
@@ -523,12 +547,15 @@ class OdaService:
             ),
             tenant=tenant,
             http_secrets=http_secrets,
+            http_adapters=http_adapters,
             config=config,
+            action_actor=action_actor,
+            action_policy=action_policy,
         )
 
-    def admit_tool(self, tool: str):
+    def admit_tool(self, tool: str, *, mode: str | None = None):
         """Acquire the per-tenant transport admission lease for one tool call."""
-        return self._admission.admit(tool)
+        return self._admission.admit(tool, mode=mode)
 
     def readiness(self) -> dict:
         """Check dependencies that must be available before serving tools."""
@@ -897,34 +924,41 @@ class OdaService:
 
     # -- actions --------------------------------------------------------
 
-    def invoke_action(
-        self,
-        concept: str,
-        action_name: str,
-        key: Any,
-        args: Optional[dict] = None,
-        idempotency_key: Optional[str] = None,
-        approval_id: Optional[int] = None,
-        dry_run: bool = False,
-    ) -> dict:
-        return self._actions.invoke(
-            concept=concept,
-            action_name=action_name,
-            key=key,
-            args=args,
-            idempotency_key=idempotency_key,
-            approval_id=approval_id,
-            dry_run=dry_run,
-        )
+    def invoke_action(self, *, _actor: ActionActor | None = None, **arguments) -> dict:
+        """The trusted actor is supplied by deployment/transport, never tool JSON."""
+        request = InvokeActionRequest.model_validate(arguments)
+        import json
+        if len(json.dumps(request.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")) > self._config.actions.max_input_bytes:
+            raise OdaError("validation_error", "Action request exceeds its input budget")
+        return self._actions.invoke(request, _actor or self.action_identity).model_dump(mode="json")
 
-    def list_approvals(self, status: Optional[str] = None) -> list[dict]:
-        return self._actions.list_approvals(status=status)
+    def _require_action_reviewer(self, actor: ActionActor) -> None:
+        if actor.tenant_id != self._tenant:
+            raise OdaError("permission_denied", "Action tenant does not match this service")
+        self.action_policy.require_review(actor, "Action invocations")
 
-    def approve_approval(self, approval_id: int) -> dict:
-        return self._actions.approve(approval_id)
+    def review_action_invocation(self, invocation_id, *, actor: ActionActor) -> dict:
+        self._require_action_reviewer(actor)
+        record = self._actions.store.get_for_review(actor.tenant_id, invocation_id)
+        return {**to_public_result(record, mode="status").model_dump(mode="json"),
+                "requester": record.actor.principal_id, "args": record.args}
 
-    def deny_approval(self, approval_id: int) -> dict:
-        return self._actions.deny(approval_id)
+    def list_action_invocations(self, *, actor: ActionActor, status=None, limit=100) -> list[dict]:
+        self._require_action_reviewer(actor)
+        records = self._actions.store.list_for_review(actor.tenant_id, status=status, limit=limit)
+        return [{**to_public_result(record, mode="status").model_dump(mode="json"),
+                 "requester": record.actor.principal_id, "args": record.args} for record in records]
+
+    def decide_action_invocation(self, invocation_id, decision: str, *, actor: ActionActor) -> dict:
+        self._require_action_reviewer(actor)
+        record = self._actions.approvals.decide(actor, invocation_id, decision)
+        return to_public_result(record, mode="status").model_dump(mode="json")
+
+    def reconcile_http_actions(self, *, actor: ActionActor, now=None, limit: int = 100) -> dict[str, int]:
+        """Trusted host/operations hook; never exposed through invoke_action."""
+        if actor.tenant_id != self._tenant:
+            raise OdaError("permission_denied", "Action tenant does not match this service")
+        return self._actions.reconcile_http(actor, now=now, limit=limit)
 
     # -- feedback (SPEC §13: recall quality loop) -----------------------
 

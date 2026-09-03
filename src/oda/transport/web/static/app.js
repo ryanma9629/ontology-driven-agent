@@ -86,7 +86,7 @@ function summarize(kind, payload) {
     case "get_ontology_entity":
       return payload.concept || "";
     case "invoke_action":
-      return `${payload.concept}.${payload.action}`;
+      return [payload.action, payload.status, payload.invocation_id].filter(Boolean).join(" · ");
     case "llm_tool_calls":
       return (payload.calls || []).map((c) => c.name).join(", ");
     case "chat_request":
@@ -96,6 +96,9 @@ function summarize(kind, payload) {
     case "tool_started":
       return `${payload.name} · ${payload.call_id}`;
     case "tool_finished":
+      if (payload.name === "invoke_action" && payload.result?.ok) {
+        return `${payload.name} · ${payload.result.data.status} · ${payload.result.data.invocation_id}`;
+      }
       if (payload.result?.ok) return `${payload.name} · ${payload.call_id} · ok`;
       switch (toolFailureStatus(payload)) {
         case "recovered":

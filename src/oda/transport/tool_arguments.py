@@ -19,6 +19,11 @@ def normalize_tool_arguments(tool: str, arguments: Mapping[str, Any]) -> dict[st
     # Python transport adapters pass optional omitted fields as ``None``;
     # removing them lets the canonical model apply its declared defaults,
     # matching an absent field in REST JSON.
+    if tool == "invoke_action":
+        # Presence is part of the Action contract: even null legacy/spoofed
+        # fields must be rejected, and status cannot include business intent.
+        from ..abox.actions.contracts import InvokeActionRequest
+        return InvokeActionRequest.model_validate(dict(arguments)).model_dump(exclude_unset=True)
     raw = {key: value for key, value in dict(arguments).items() if value is not None}
     if tool == "query_abox":
         raw = normalize_query_abox_arguments(raw)

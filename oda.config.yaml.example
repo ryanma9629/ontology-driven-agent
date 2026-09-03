@@ -37,6 +37,21 @@ relate:
   max_path_depth: 4
   max_paths: 20
 
+# Action permissions are deny-by-default, even for read Actions.
+# Grants map exact Concept.action names to [preview, execute, status].
+actions:
+  principal_id: null  # defaults to service:<tenant>
+  grants: {}
+  preauthorized: []  # named Actions only; does not grant modes by itself
+  reconcilers: []    # trusted principals for service-hosted HTTP reconciliation
+  statement_timeout_ms: 5000
+  lock_timeout_ms: 1000
+  max_affected_rows: 100
+  max_input_bytes: 65536
+  max_output_bytes: 1048576
+  max_http_timeout_seconds: 30
+  max_http_response_bytes: 1048576
+
 digest:
   max_distinct: 50      # category-like columns get a distribution
   max_values: 20        # per-column value cap

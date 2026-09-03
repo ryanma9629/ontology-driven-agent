@@ -156,10 +156,20 @@ object_types:
             type: string
             required: true
             description: "The new track name."
+        outputs:
+          name:
+            type: string
+            required: true
+            description: "The recorded track name."
         effect: sql
         sql:
           write: true
-          statement: "UPDATE chinook.track SET name = :name WHERE track_id = :id"
+          inspection_statement: >
+            SELECT TRUE AS allowed,
+                   jsonb_build_object('name', name) AS state,
+                   jsonb_build_array(jsonb_build_object('property', 'name', 'before', name, 'after', CAST(:name AS text))) AS preview
+            FROM chinook.track WHERE track_id = :id
+          statement: "UPDATE chinook.track SET name = :name WHERE track_id = :id RETURNING name"
       set_unit_price:
         description: "Change the unit price of this track."
         idempotent: true
@@ -168,10 +178,20 @@ object_types:
             type: decimal
             required: true
             description: "The new unit price."
+        outputs:
+          unit_price:
+            type: decimal
+            required: true
+            description: "The recorded unit price."
         effect: sql
         sql:
           write: true
-          statement: "UPDATE chinook.track SET unit_price = :unit_price WHERE track_id = :id"
+          inspection_statement: >
+            SELECT TRUE AS allowed,
+                   jsonb_build_object('unit_price', unit_price::text) AS state,
+                   jsonb_build_array(jsonb_build_object('property', 'unit_price', 'before', unit_price::text, 'after', CAST(:unit_price AS numeric))) AS preview
+            FROM chinook.track WHERE track_id = :id
+          statement: "UPDATE chinook.track SET unit_price = :unit_price WHERE track_id = :id RETURNING unit_price"
       bump_price:
         description: "Increase the unit price of this track by a delta (non-idempotent)."
         idempotent: false
@@ -180,10 +200,20 @@ object_types:
             type: decimal
             required: true
             description: "How much to add."
+        outputs:
+          unit_price:
+            type: decimal
+            required: true
+            description: "The recorded unit price after the increase."
         effect: sql
         sql:
           write: true
-          statement: "UPDATE chinook.track SET unit_price = unit_price + :delta WHERE track_id = :id"
+          inspection_statement: >
+            SELECT TRUE AS allowed,
+                   jsonb_build_object('unit_price', unit_price::text) AS state,
+                   jsonb_build_array(jsonb_build_object('property', 'unit_price', 'before', unit_price::text, 'after', unit_price + CAST(:delta AS numeric))) AS preview
+            FROM chinook.track WHERE track_id = :id
+          statement: "UPDATE chinook.track SET unit_price = unit_price + :delta WHERE track_id = :id RETURNING unit_price"
 
   Genre:
     description: "A musical category such as rock or jazz."
@@ -251,10 +281,20 @@ object_types:
             type: string
             required: true
             description: "The new name."
+        outputs:
+          name:
+            type: string
+            required: true
+            description: "The recorded playlist name."
         effect: sql
         sql:
           write: true
-          statement: "UPDATE chinook.playlist SET name = :name WHERE playlist_id = :id"
+          inspection_statement: >
+            SELECT TRUE AS allowed,
+                   jsonb_build_object('name', name) AS state,
+                   jsonb_build_array(jsonb_build_object('property', 'name', 'before', name, 'after', CAST(:name AS text))) AS preview
+            FROM chinook.playlist WHERE playlist_id = :id
+          statement: "UPDATE chinook.playlist SET name = :name WHERE playlist_id = :id RETURNING name"
       add_track:
         description: "Add a track to this playlist (idempotent on conflict)."
         idempotent: true
@@ -266,6 +306,16 @@ object_types:
         effect: sql
         sql:
           write: true
+          inspection_statement: >
+            SELECT EXISTS (SELECT 1 FROM chinook.playlist WHERE playlist_id = :id)
+                   AND EXISTS (SELECT 1 FROM chinook.track WHERE track_id = :track_id) AS allowed,
+                   jsonb_build_object(
+                     'already_present', EXISTS (SELECT 1 FROM chinook.playlist_track WHERE playlist_id = :id AND track_id = :track_id)
+                   ) AS state,
+                   CASE WHEN EXISTS (SELECT 1 FROM chinook.playlist_track WHERE playlist_id = :id AND track_id = :track_id)
+                     THEN '[]'::jsonb
+                     ELSE jsonb_build_array(jsonb_build_object('link', 'tracks', 'before', false, 'after', true))
+                   END AS preview
           statement: "INSERT INTO chinook.playlist_track (playlist_id, track_id) VALUES (:id, :track_id) ON CONFLICT DO NOTHING"
   # ------------------------------------------------------------------ sales
   Customer:
@@ -338,11 +388,27 @@ object_types:
                 target_property: employee_id
     actions:
       lookup_invoices:
-        description: "List the invoices issued to this customer (read-only)."
+        description: "List up to twenty recent invoices issued to this customer (read-only)."
+        outputs:
+          invoices:
+            type: json
+            required: true
+            description: "Recent invoices, newest first."
         effect: sql
         sql:
           write: false
-          statement: "SELECT invoice_id, invoice_date, total FROM chinook.invoice WHERE customer_id = :id ORDER BY invoice_date DESC"
+          statement: >
+            SELECT COALESCE(
+              jsonb_agg(jsonb_build_object('invoice_id', recent.invoice_id, 'invoice_date', recent.invoice_date, 'total', recent.total) ORDER BY recent.invoice_date DESC),
+              '[]'::jsonb
+            ) AS invoices
+            FROM (
+              SELECT invoice_id, invoice_date, total
+              FROM chinook.invoice
+              WHERE customer_id = :id
+              ORDER BY invoice_date DESC
+              LIMIT 20
+            ) AS recent
       update_email:
         description: "Change this customer's contact email."
         idempotent: true
@@ -351,10 +417,20 @@ object_types:
             type: string
             required: true
             description: "The new email address."
+        outputs:
+          email:
+            type: string
+            required: true
+            description: "The recorded contact email."
         effect: sql
         sql:
           write: true
-          statement: "UPDATE chinook.customer SET email = :email WHERE customer_id = :id"
+          inspection_statement: >
+            SELECT TRUE AS allowed,
+                   jsonb_build_object('email', email) AS state,
+                   jsonb_build_array(jsonb_build_object('property', 'email', 'before', email, 'after', CAST(:email AS text))) AS preview
+            FROM chinook.customer WHERE customer_id = :id
+          statement: "UPDATE chinook.customer SET email = :email WHERE customer_id = :id RETURNING email"
 
   Invoice:
     description: "A bill for a customer's purchases."

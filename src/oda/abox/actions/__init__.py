@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .operations import ActionOperations, _action_key_params
+from .operations import ActionOperations
 from .store import *  # noqa: F401,F403
 
-__all__ = ["ActionOperations", "_action_key_params"]
+__all__ = ["ActionOperations"]

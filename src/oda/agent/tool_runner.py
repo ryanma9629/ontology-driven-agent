@@ -209,14 +209,15 @@ def _public_service_event(kind: str, payload: dict) -> dict | None:
             },
         }
     if kind == "invoke_action":
-        result = payload.get("result") or {}
         return {
             "kind": kind,
             "payload": {
                 "concept": payload.get("concept"),
                 "action": payload.get("action"),
-                "rows": result.get("rows"),
-                "rowcount": result.get("rowcount"),
+                "mode": payload.get("mode"),
+                "invocation_id": payload.get("invocation_id"),
+                "status": payload.get("status"),
+                "effect_state": payload.get("effect_state"),
             },
         }
     return None
@@ -248,15 +249,8 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
                 expected_schema_ver=arguments.get("expected_schema_ver"),
             )
         elif name == "invoke_action":
-            data = service.invoke_action(
-                arguments["concept"],
-                arguments["action"],
-                arguments["key"],
-                arguments.get("args"),
-                arguments.get("idempotency_key"),
-                arguments.get("approval_id"),
-                dry_run=arguments.get("dry_run", False),
-            )
+            with service.admit_tool(name, mode=arguments["mode"]):
+                data = service.invoke_action(**arguments)
         elif name == "find_entity_paths":
             data = service.relate(
                 arguments["concept_a"],

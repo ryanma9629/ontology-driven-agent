@@ -112,31 +112,8 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             ),
         )
 
-    @mcp.tool(description=tool_description("invoke_action"))
-    @guard
-    def invoke_action(
-        concept: str,
-        action: str,
-        key: Any,
-        args: Optional[dict] = None,
-        idempotency_key: Optional[str] = None,
-        dry_run: bool = False,
-        approval_id: Optional[int] = None,
-    ) -> dict:
-        """Run a permissioned action on an instance (write actions gated).
-        dry_run previews SQL effects (rolled back) or the HTTP request,
-        without executing or approving."""
-        return invoke_tool(
-            "invoke_action",
-            {"concept": concept, "action": action, "key": key, "args": args,
-             "idempotency_key": idempotency_key, "approval_id": approval_id,
-             "dry_run": dry_run},
-            lambda arguments: service.invoke_action(
-                arguments["concept"], arguments["action"], arguments["key"],
-                arguments.get("args"), arguments.get("idempotency_key"),
-                arguments.get("approval_id"), dry_run=arguments.get("dry_run", False),
-            ),
-        )
+    from .mcp_action import register_action_tool
+    register_action_tool(mcp, service)
 
     @mcp.tool(description=tool_description("find_entity_paths"))
     @guard

@@ -131,9 +131,14 @@ Oda exposes 9 ontology tools:
 | Discover | `find_ontology_entities`, `list_ontology_entities`, `find_properties` |
 | Understand | `get_ontology_entity`, `find_entity_paths`, `inspect_abox` |
 | Analyze | `get_modeled_sql_recipe`, `query_abox` (execute or statically validate read-only Modeled SQL) |
-| Act | `invoke_action` |
+| Act | `invoke_action` (required `preview`, `execute`, or `status` mode) |
 
 The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).
+
+Actions require explicit grants and migrated metadata. Trusted approval does
+not execute a write; the invocation owner continues it explicitly. The durable
+providers support PostgreSQL and adapter-gated HTTP actions; uncertain HTTP
+writes are never retried. See [Action status](docs/ACTION_IMPLEMENTATION_STATUS.md).
 
 ## Agent skills
 

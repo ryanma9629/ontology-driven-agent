@@ -17,7 +17,7 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - Modeled SQL: explicit joins, `EXISTS`, aggregation, subqueries, CTEs, and
   window functions within a read-only semantic profile — §6
 - Multi-tenancy with API-key auth (`ODA_TENANTS`) — §12
-- Action audit (writes mandatory, failures recorded via savepoints), approval flow (`oda approvals`), idempotency keys — §10, §13, ADR-0006
+- Durable PostgreSQL Action invocations, frozen approval binding, owner-scoped idempotency and atomic success receipts — §10, §13
 - Snapshot registry + GC (`oda index`, `oda snapshots`) — §11, ADR-0005
 - Schema-drift checks (`oda drift-check`) and query-time `schema_drift` mapping — §9, ADR-0005
 - Statement timeout (default 5000 ms) with `timeout` error mapping — §9
@@ -38,12 +38,11 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
   in one message round run concurrently (bounded at 4 workers), with results
   attached in the original call order; service init paths and metrics are
   lock-guarded for thread safety — §3
-- HTTP action execution (replacing the v1 interface-only status): effects call
-  the configured URL with injected auth/headers and a `$placeholder` body,
-  gated by the same approval/audit/idempotency pipeline as SQL writes — §10, §14
-- Action dry-run preview: `invoke_action(dry_run=true)` runs SQL effects inside
-  a rolled-back transaction (exact rowcount/preview rows, zero side effects)
-  and returns the request an HTTP effect would send, without sending it — §10
+- HTTP Action definitions use a durable provider with deployment-registered
+  adapters; uncertain writes are never automatically retried — §10, §14
+- Action preparation: `invoke_action(mode="preview")` performs read-only
+  inspection and persists a frozen invocation without running business writes.
+  Execute/status modes share its durable identity for both SQL and HTTP Actions — §10
 - Failure self-healing (F2): the demo agent retries a failed tool call once
   with corrected arguments before switching approach (prompt rule), while
   failure-mode records remain internal semantic-quality signals — §13
@@ -62,7 +61,9 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 Deviations from this document, as implemented:
 
 - **`internal_error` error code added** — the §8 list gains one code for unexpected failures; `db_error` is reserved for database-originated errors and is always sanitized.
-- **`http_error` error code added** — HTTP action failures (transport errors, non-2xx responses) use this code; it is never sanitized.
+- **HTTP provider is adapter-gated** — a fixed T-Box HTTP binding dispatches
+  only through a deployment-registered adapter. Missing adapters fail closed;
+  uncertain mutations remain `unknown` and are never automatically retried.
 - **Flat Modeled SQL results only** — relationship navigation uses explicit
   canonical joins or correlated subqueries; nested traversal response shaping
   is not part of the read profile.
@@ -210,7 +211,7 @@ object_types:
 
 **Link (v4)**: `target` (required), `description`, `aliases`, two-sided `multiplicity`, object-form `inverse`, and one `binding`. A direct binding has ordered typed `{source_property, target_property}` pairs. A pure M:N binding has `through.join_table`, `source_columns`, and `target_columns`, ordered to the source and target keys. The inverse navigation is generated; do not declare a reciprocal Link. Versions 1–3 remain loadable only through catalog normalization.
 
-**Action**: `description` (required), `inputs`, `outputs`, `effect` (required), `idempotent`, plus exactly one of `sql` (`write`, `statement` or `procedure`) or `http` (`method`, `url`, `auth`).
+**Action**: `description` (required), `inputs`, `outputs`, `effect` (required), `idempotent`, plus exactly one of `sql` (`write`, `statement` or `procedure`) or `http` (`method`, `url`, `auth`, `headers`, `body_template`, `timeout`, `write`). HTTP adapters are deployment-owned and selected only by exact Action ID.
 
 ### Scalar types
 
@@ -376,11 +377,11 @@ Error codes (machine-readable):
 | `schema_version_mismatch` | caller's expected T-Box snapshot is no longer active |
 | `permission_denied` | tenant or action not authorized |
 | `rate_limited` | request or concurrency admission limit exceeded |
-| `action_needs_approval` | write action awaiting approval |
+| `action_configuration_error` | unavailable provider, inspection, or Action metadata configuration |
+| `action_outcome_unknown` | outcome cannot yet be established; retain invocation ID and do not redispatch |
 | `query_too_expensive` | exceeds guardrails without truncation |
 | `not_found` | instance not found |
 | `db_error` | database failure (sanitized — never leaks SQL, schema, or connection strings) |
-| `http_error` | HTTP action transport failure or non-2xx response |
 | `timeout` | query or action timed out (statement_timeout, SQLSTATE 57014) |
 | `internal_error` | unexpected failure (added by implementation; see §0) |
 
@@ -407,14 +408,20 @@ has no opaque cursor.
 
 ## 10. Actions and safety
 
-- Read-only SQL actions execute directly.
-- Write SQL actions are denied by default; they require per-action approval or tenant pre-authorization (`action_needs_approval`).
-- HTTP actions have a separate per-tenant switch (they reach outside the mapped database).
-- Non-idempotent actions return an `idempotency_key`; retries deduplicate on it.
-- SQL actions run in a transaction that rolls back on failure. HTTP actions cannot roll back; they report a committed/unknown outcome.
-- Every action is audited (write actions mandatory): who, tenant, action, parameter hash, result, timestamp.
+- One public tool requires `mode=preview|execute|status`; no actor, approval flag, legacy numeric approval ID, or `dry_run` is accepted.
+- Every mode requires an exact Action grant. Writes also require a trusted administrative decision or named preauthorization; the blanket bypass is retired. A pending review is a normal invocation result with `status=pending_approval`, not a request error.
+- New writes require a caller-supplied idempotency key from their first preview/execute. Tenant/principal/key identify one immutable intent, including its frozen validation contract. Completed receipts remain replayable after the Action definition changes.
+- Preview never performs business writes. Approval never executes. The owner continues a ready invocation explicitly by ID. Status is a pure ledger projection with no provider I/O or state update, including when an invocation has expired.
+- SQL dispatch rechecks current authority, versions, expiry and relevant state. Business mutation, validated receipt and success event commit atomically. Concurrency is protected by durable claims, attempt tokens and row locks, not Agent memory.
+- `ok=true` means the tool request was handled; only `data.status=succeeded` reports successful completion. Running/unknown outcomes must not trigger automatic mutation retries. Errors and traces exclude private bindings and inspection state.
+- HTTP dispatch uses a deployment-registered adapter selected by exact Action
+  ID. It bounds time and captured output, redacts private binding data, requires
+  an explicit idempotency-header contract for writes, and never retries an
+  uncertain mutation. Accepted asynchronous work is reconciled only through a
+  trusted operational path.
 
-Rationale: [`0006-action-safety.md`](./adr/0006-action-safety.md).
+Current scope and remaining release work: [Action implementation status](ACTION_IMPLEMENTATION_STATUS.md).
+The historical rationale in [ADR-0006](./adr/0006-action-safety.md) predates this durable lifecycle.
 
 ## 11. Versioning and upgrades
 

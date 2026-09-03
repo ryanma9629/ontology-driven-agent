@@ -167,7 +167,7 @@ Only two typed CTE/subquery Derived Relations may use a direct compatible output
 
 Run a permissioned action on an ontology instance.
 
-**When to use:** Use for an explicitly defined read or write action after calling get_ontology_entity on the target concept; dry-run before consequential writes.
+**When to use:** Inspect the Action through get_ontology_entity first. Required mode: preview prepares without business writes; execute submits a new intent or continues an invocation_id; status reads an invocation_id without provider calls or state changes. New writes require a stable idempotency_key from their first preview/execute. Status and by-ID execute accept no business arguments. Approval happens outside Agent tools and never executes. Only status=succeeded means completion; pending_approval and ready do not. Never automatically retry unknown effects or change keys to bypass a pending operation.
 
 **Available through:** REST `/tools/invoke_action`, MCP, Demo Agent.
 
@@ -175,17 +175,18 @@ Run a permissioned action on an ontology instance.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `concept` | `string` | yes |  |
-| `action` | `string` | yes |  |
-| `key` | `value` | yes |  |
-| `args` | `object` | no |  |
+| `mode` | `string` | yes |  |
+| `concept` | `string | null` | no |  |
+| `action` | `string | null` | no |  |
+| `key` | `value` | no |  |
+| `args` | `object | null` | no |  |
 | `idempotency_key` | `string | null` | no |  |
-| `dry_run` | `boolean` | no |  |
-| `approval_id` | `integer | null` | no |  |
+| `expected_schema_ver` | `string | null` | no |  |
+| `invocation_id` | `string | null` | no |  |
 
-**Successful result:** Action result, or an approval / idempotency outcome for protected operations.
+**Successful result:** Durable invocation_id, mode, status, effect_state, versions, timestamps, approval, public preview, result availability, receipt/error, and next_step. Transport ok=true does not imply business completion.
 
-**Handle errors:** `validation_error`, `unknown_concept`, `action_needs_approval`, `not_found`, `permission_denied`, `db_error`.
+**Handle errors:** `validation_error`, `unknown_concept`, `conflict`, `not_found`, `permission_denied`, `action_configuration_error`, `action_outcome_unknown`, `schema_drift`, `db_error`.
 
 ## `find_entity_paths`
 

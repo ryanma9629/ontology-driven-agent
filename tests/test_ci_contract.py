@@ -16,6 +16,7 @@ def test_ci_runs_the_suite_with_a_required_pgvector_database() -> None:
     assert "pgvector/pgvector" in text
     assert 'ODA_REQUIRE_TEST_DB: "1"' in text
     assert "uv run --locked oda docs check" in text
+    assert "examples/chinook/action_demo.py" in text
     assert "uv run --locked pytest -q" in text
 
 
@@ -48,6 +49,13 @@ def test_chinook_example_has_reproducible_bootstrap_script_and_docs() -> None:
     assert "uv run oda validate examples/chinook/tbox.yaml" in script_text
     assert "uv run oda demo --tbox examples/chinook/tbox.yaml" in script_text
 
+    action_demo = Path("examples/chinook/action_demo.py")
+    assert action_demo.exists(), "Chinook Action lifecycle demo is missing"
+    demo_text = action_demo.read_text(encoding="utf-8")
+    assert "Customer.lookup_invoices" in demo_text
+    assert "migrate_action_metadata" in demo_text
+    assert "never changes a Chinook business table" in demo_text
+
     guide_text = guide.read_text(encoding="utf-8")
     assert "mcp-client.example.json" in guide_text
     assert "optional" in guide_text
@@ -57,6 +65,7 @@ def test_chinook_example_has_reproducible_bootstrap_script_and_docs() -> None:
     assert "uv run oda demo --cli" in guide_text
     assert "uv run oda eval-recall" in guide_text
     assert "examples/chinook/recall_golden.yaml" in guide_text
+    assert "action_demo.py" in guide_text
 
 
 def test_public_docs_are_product_facing_and_layered() -> None:

@@ -237,13 +237,54 @@ links, and non-idempotent write actions.
 
 ## Approvals
 
-Write actions are approval-gated unless explicitly allowed by policy.
+Migrate Action metadata explicitly before enabling Actions. Preview may persist
+preparation metadata; status never migrates, renews, reconciles, or calls a
+provider. All modes require grants; writes additionally require trusted review
+or named preauthorization.
 
 ```bash
-uv run oda approvals list --abox <postgres-dsn>
-uv run oda approvals approve <id> --abox <postgres-dsn>
-uv run oda approvals deny <id> --abox <postgres-dsn>
+uv run oda actions migrate --abox <postgres-dsn>
+uv run oda actions storage-status --abox <postgres-dsn>
+uv run oda approvals list --tenant <tenant> --status pending_approval --abox <postgres-dsn>
+uv run oda approvals approve <invocation-uuid> --tenant <tenant> --tbox <current-tbox.yaml> --abox <postgres-dsn>
+uv run oda approvals deny <invocation-uuid> --tenant <tenant> --tbox <current-tbox.yaml> --abox <postgres-dsn>
 ```
+
+CLI review trusts the local operator's database access and records the OS user.
+There is no `--actor` option. Numeric legacy approval IDs cannot authorize new
+invocations. Review checks the current T-Box against the frozen invocation.
+Approval changes `pending_approval` to `ready`, without executing business SQL;
+the owner must explicitly call `invoke_action(mode="execute", invocation_id=...)`.
+
+REST administration uses a separate configured reviewer credential:
+
+- `GET /admin/actions/invocations?status=pending_approval&limit=100`
+- `GET /admin/actions/invocations/{invocation_id}`
+- `POST /admin/actions/invocations/{invocation_id}/decision`, with only
+  `{"decision":"approve"}` or `{"decision":"deny"}` in the body.
+
+These are not Agent tools. Worker credentials cannot review; reviewer
+credentials do not gain execution grants. Public status is tenant- and
+owner-scoped. `ok=true` means the request was handled, not that a mutation
+succeeded: inspect `data.status`, `effect_state`, and `next_step`. On an
+uncertain outcome, retain the same invocation ID and never automatically
+redispatch a mutation. SQL recovery exists internally. HTTP reconciliation is
+an explicit trusted operations pass, never a public Agent tool:
+
+```bash
+uv run oda actions reconcile \
+  --tenant <tenant> \
+  --tbox <current-tbox.yaml> \
+  --abox <postgres-dsn> \
+  --once
+```
+
+Use `--watch --interval 30` only when an operator intentionally wants repeated
+bounded passes. The command loads only deployment-installed HTTP adapters,
+reconciles due accepted invocations, and never resends their original request.
+It authenticates as the local OS operator; it has no `--actor` override. A
+service host may instead call `OdaService.reconcile_http_actions` with a
+principal explicitly listed in `actions.reconcilers`.
 
 ## Evaluate recall
 
