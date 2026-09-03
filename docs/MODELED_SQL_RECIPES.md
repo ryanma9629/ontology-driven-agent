@@ -63,6 +63,25 @@ LIMIT 20
 Use `ORDER BY ... LIMIT 1` for a single top result. Do not create a top-value
 CTE and join it back to a Model merely to recover that same row.
 
+## Static preflight and evidence boundaries
+
+Before execution, an Agent may call `query_abox` with the exact same `sql` and
+`parameters`, plus `mode="validate"`. Oda then parses, validates, and rewrites
+the Modeled SQL without opening a database connection. The result contains
+`valid`, `schema_ver`, typed output `columns`, and `effective_limit`; it never
+contains rows or physical SQL. Validation proves only the static semantic and
+compiler path, not data availability, mapping freshness, or answer quality.
+
+Use the `schema_ver` returned by `find_ontology_entities` or
+`get_ontology_entity` as `expected_schema_ver` on validation or execution when
+the query must use the ontology version just inspected. A mismatch should cause
+the Agent to re-ground, not blindly retry the prior query.
+
+Executed results retain `items` and `truncated`, and add metadata including
+typed columns, the effective limit, truncation reasons, and whether references
+are absent, query-level, or row-level. Treat a truncated result as bounded
+evidence rather than a complete population.
+
 ## Multi-Model analysis
 
 For a query that spans Models, call `find_entity_paths` first. Pass the returned

@@ -1,6 +1,6 @@
 # Agent-agnostic service with dual MCP transport (SaaS + self-hosted)
 
-ontology-driven-agent does not host its own agent and does not sell one. It is an agent-agnostic ontology service that any agent integrates with by *pulling* content through the Oda tool contract. The core interaction is pull, not push: the agent calls tools such as `find_ontology_entities`, `get_ontology_entity`, `plan_abox_query`, and `query_abox`, then places results into its own context, because push-style automatic injection requires controlling the agent's loop, which is impossible across arbitrary third-party agents.
+ontology-driven-agent does not host its own agent and does not sell one. It is an agent-agnostic ontology service that any agent integrates with by *pulling* content through the Oda tool contract. The core interaction is pull, not push: the agent calls tools such as `find_ontology_entities`, `get_ontology_entity`, `get_modeled_sql_recipe`, and `query_abox`, then places results into its own context, because push-style automatic injection requires controlling the agent's loop, which is impossible across arbitrary third-party agents.
 
 ## Consequences
 

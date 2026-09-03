@@ -10,6 +10,12 @@ as a separate rule engine.
 The main product form is an MCP / REST backend. The Web and CLI demo agent are
 reference front-ends for testing the service locally.
 
+An external Agent owns conversation state and may optionally preflight a query
+with `query_abox(mode="validate")`. This compiles the query without accessing
+business data; use the discovered `schema_ver` as `expected_schema_ver` to
+reject a query authored against a different active T-Box. Validation is not
+data evidence and does not replace execution.
+
 Oda is currently a working framework and demo for an ontology service layer,
 not a complete industrial-grade ontology platform. It intentionally focuses on
 the core service contract, T-Box grounding, safe Modeled SQL A-Box access, and
@@ -143,6 +149,8 @@ not change Oda service configuration and do not require a demo chat model.
 ## Documentation
 
 - [docs/TOOLS.md](docs/TOOLS.md) — agent-facing tool contract.
+- [docs/MODELED_SQL_RECIPES.md](docs/MODELED_SQL_RECIPES.md) — public query
+  patterns, preflight, and evidence boundaries.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — config file, environment variables, embeddings, chat, tenants, and runtime limits.
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — REST/MCP serving, readiness, metrics, snapshots, drift checks, approvals, T-Box linting, and recall evaluation.
 - [docs/AUTHORING_TBOX.md](docs/AUTHORING_TBOX.md) — how to design a T-Box as a business ontology rather than a database mirror, including semantic Rules [experimental].

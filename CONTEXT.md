@@ -83,8 +83,12 @@ A deterministic fetch of A-Box instances by submitting validated Modeled SQL aga
 _Avoid_: retrieval, recall
 
 **T-Box snapshot**:
-An immutable, content-hash-pinned version of a T-Box that a tenant runs against; sessions stay on the snapshot they started with.
-_Avoid_: live schema, current schema
+An immutable, content-hash-pinned version of a T-Box that a running tenant service uses until it is restarted or recreated. Oda does not host or pin Agent sessions.
+_Avoid_: live schema, current schema, server session
+
+**Schema version**:
+The public `schema_ver` representation of the active T-Box snapshot hash. Discovery, inspection, and query results identify it; an external Agent can send it as `expected_schema_ver` to reject a query authored against a different ontology. It identifies semantic mappings, not A-Box data freshness.
+_Avoid_: database version, data snapshot, session id
 
 **Concept card**:
 The unit returned by recall — a compact, typed summary of one T-Box concept such as an Object Type or Rule, without its full definition.

@@ -122,7 +122,14 @@ query:
 Modeled SQL validates every `LIMIT` against `max_rows` and every `OFFSET`
 against `max_offset`; excesses return `query_too_expensive`. The executor also
 enforces the row and response-byte budgets and returns `truncated: true` when
-it trims a response.
+it trims a response. Execution metadata identifies the `effective_limit` and
+`truncation_reasons` (`row_limit` or `response_bytes`).
+
+`query_abox(mode="validate")` has no configuration switch: it always uses the
+active query budgets and compiles without database I/O. Agents may provide
+`expected_schema_ver`, obtained from ontology discovery or inspection, to
+require the active T-Box content hash. It is a semantic precondition, not a
+database snapshot or a session mechanism.
 
 ## Rate limits
 

@@ -4,6 +4,20 @@ Oda provides an ontology service that lets agents discover and inspect T-Box
 concepts, retrieve grounded A-Box evidence through constrained read-only Modeled SQL, and invoke
 permissioned actions.
 
+## Agent-neutral query contract
+
+The same nine public tools are exposed through REST, MCP, and the reference
+demo. An external Agent owns conversation state and retry history; Oda returns
+grounding, deterministic query validation, bounded evidence, and stateless
+repair requirements.
+
+`query_abox` defaults to execution. Its optional `mode="validate"` performs
+the same parse, semantic validation, and physical compilation without querying
+the A-Box. Discovery and inspection return `schema_ver`; pass it as
+`expected_schema_ver` to prevent a query authored against an older ontology
+from running. A successful validation is not an execution, freshness, or
+answer-correctness claim.
+
 ## Semantic Rules [experimental]
 
 Rules are retrievable T-Box business definitions. When a question matches a

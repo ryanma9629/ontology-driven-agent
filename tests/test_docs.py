@@ -71,6 +71,22 @@ def test_current_guidance_uses_modeled_sql_and_has_no_query_planner() -> None:
     assert "Query DSL" not in content
 
 
+def test_current_docs_match_the_agent_agnostic_query_contract() -> None:
+    context = Path("CONTEXT.md").read_text(encoding="utf-8")
+    spec = Path("docs/SPEC.md").read_text(encoding="utf-8")
+    product_form = Path("docs/adr/0008-product-form.md").read_text(encoding="utf-8")
+    chinook = Path("examples/chinook/README.md").read_text(encoding="utf-8")
+
+    assert "external Agent" in context
+    assert "sessions stay on the snapshot" not in context
+    assert "Nine tools" in spec
+    assert "mode=\"validate\"" in spec
+    assert "expected_schema_ver" in spec
+    assert "plan_abox_query" not in product_form
+    assert "9 MCP tools" in chinook
+    assert "matching normalized request" in chinook
+
+
 def test_modeled_sql_authoring_and_metrics_docs_match_the_runtime_contract() -> None:
     """Current docs must not weaken v4 Links or invent observability labels."""
     adr = Path("docs/adr/0010-modeled-sql-and-canonical-links.md").read_text(encoding="utf-8")

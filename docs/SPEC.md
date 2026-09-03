@@ -10,7 +10,7 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
 - T-Box-grounded Modeled SQL validated with SQLGlot and rewritten to PostgreSQL
   CTEs with bounded execution — §6, §9
 - Hybrid recall over pgvector (`oda.context.recall`), pluggable embedder (`openai`/`hash`) — §7, §11
-- REST + MCP transports with 8 agent-facing tools and the §8 envelope — §7, §8
+- REST + MCP transports with 9 agent-facing tools and the §8 envelope — §7, §8
 - T-Box/A-Box retrieval: `find_entity_paths` (path search), `find_properties` (field ownership),
   `list_ontology_entities` (domain and ontology browsing), `inspect_abox` (samples, value domains, and data-shape statistics),
   `query_abox.digest` (result summary) — §7
@@ -28,6 +28,8 @@ Implemented (see [`../README.md`](../README.md) for the current CLI surface):
   Web UI by default and `--cli` for line REPL sessions — §3, F1-B
 - Answer-level attribution (`query_abox.include_refs`: per-row `row_key` +
   query `fingerprint` + `schema_ver`, query-level for aggregations) — §7
+- Static query preflight (`query_abox(mode="validate")`), snapshot-version
+  preconditions, typed output metadata, and stateless repair requirements — §6, §8
 - Interactive quality in the demo agent: `[clarify]` turns (the agent asks a
   concise question instead of guessing when intent is ambiguous; the user's
   answer continues the task; capped at two per conversation) and an automatic
@@ -110,7 +112,7 @@ ontology-driven-agent does not host its own agent. It is an agent-agnostic servi
 | Mapping / query rewrite | SQLGlot AST validation/rewrite + SQLAlchemy bound execution (owns no schema) |
 | Schema validation | Pydantic (T-Box and tool arguments) |
 | T-Box embeddings | pgvector, in the same PostgreSQL instance |
-| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 8 tool contracts |
+| Agent surface | MCP server (streamable HTTP + stdio) + REST API — both exposing the same 9 tool contracts |
 | Embedding model | Pluggable OpenAI-compatible or deterministic hash embedder; vector dimension is probed automatically and stored in pgvector |
 
 **Deployment**: SaaS multi-tenant (`tenant_id → (oda.yaml path, PostgreSQL connection, API key)`) **and** a self-hostable image for customers who will not expose their production database to an external service. Self-hosted installs connect over local stdio or in-network HTTP.
@@ -273,6 +275,17 @@ single `SELECT` or `UNION`, non-recursive CTEs, nested subqueries, explicit
 joins, correlated `EXISTS`, standard scalar/aggregate/window functions,
 `CASE`, casts, ordering, and bounded `LIMIT`/`OFFSET`.
 
+`query_abox` defaults to `mode="execute"`. Its optional
+`mode="validate"` takes the same parser, semantic validator, and physical
+compiler path without opening a database connection; it returns `valid`,
+`schema_ver`, typed output columns, and `effective_limit`, but no rows or
+physical SQL. Validation is not evidence that a mapping is current, a database
+is available, or a query answers the intended question. Discovery and
+inspection return the active `schema_ver`; an Agent may supply it as
+`expected_schema_ver` on either mode to reject a query before compilation when
+the active ontology has changed. This is a semantic T-Box precondition, not a
+data snapshot or server-side session.
+
 It rejects `SELECT *`, DML, DDL, commands, external sources, table-valued
 functions, multiple statements, physical identifiers, unqualified columns,
 internal Properties, and noncanonical join predicates. Internal `__oda_*` keys
@@ -314,7 +327,8 @@ ANSI-like portable syntax, not a multi-database execution promise.
 ## 7. Tool contract
 
 Nine tools, exposed identically over MCP (streamable HTTP and stdio) and REST.
-`get_ontology_entity` also returns `incoming_links` (reverse edges), `row_count`, and a
+`find_ontology_entities` and `get_ontology_entity` return the active
+`schema_ver`. `get_ontology_entity` also returns `incoming_links` (reverse edges), `row_count`, and a
 T-Box-derived `query_context` with public Modeled SQL `FROM` / `JOIN` skeletons. The
 context is generated for the active snapshot and never contains physical mappings.
 Each v4 incoming edge carries its role direction and both multiplicity
@@ -322,10 +336,10 @@ dimensions; generated inverse navigations are ordinary reverse edges.
 
 | Tool | Purpose | Returns |
 |---|---|---|
-| `find_ontology_entities` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[]}` |
+| `find_ontology_entities` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[], exact_matches, schema_ver}` |
 | `get_modeled_sql_recipe` | Supported query-shape template grounded in a root Model | `{recipe, query_context, path_context?, template, guidance, evidence_requirements}` |
-| `get_ontology_entity` | Full definition of a concept | full Object Type definition |
-| `query_abox` | Validated read-only Modeled SQL fetch (optional `digest` summary) | `{items, truncated, digest?, ref?}` |
+| `get_ontology_entity` | Full definition of a concept | Object Type or Rule definition plus `schema_ver` |
+| `query_abox` | Validated read-only Modeled SQL execution or static preflight | execute: `{items, truncated, metadata, digest?, ref?}`; validate: `{mode, valid, validation_scope, schema_ver, columns, effective_limit}` |
 | `invoke_action` | Permissioned execution | result or approval request |
 | `find_entity_paths` | Shortest T-Box link chains between two concepts (with per-hop instance counts) | `{paths: [{concepts, hops, summary, query_context}]}` |
 | `find_properties` | Find object types that declare a named property | `{matches: [...]}` |
@@ -343,11 +357,14 @@ There is **no automatic T-Box injection** at session start; recall is the sole d
 
 Every tool returns a structured envelope.
 
-- Success: `{ "ok": true, "data": <tool result> }` (plus tool-specific fields like `truncated`, `next_cursor`).
-- Failure: `{ "ok": false, "error": { "code", "message", "hint", "details" } }`.
+- Success: `{ "ok": true, "data": <tool result> }`.
+- Failure: `{ "ok": false, "error": { "code", "message", "hint?", "details?", "repair?" } }`.
   For parseable Modeled SQL with multiple independent mechanical authoring defects, `details`
   retains the primary `repair_class` and may add a public-safe `diagnostics` list. Diagnostics
   are advisory only: they never relax validation, infer semantic names, or expose physical mappings.
+  Recognized repair classes also include stateless `repair` requirements:
+  `{class, max_equivalent_retries, next_step}`. The external Agent owns attempt
+  counters and circuit state; Oda never stores conversational retry history.
 
 Error codes (machine-readable):
 
@@ -356,6 +373,7 @@ Error codes (machine-readable):
 | `validation_error` | invalid YAML, Modeled SQL, or arguments |
 | `unknown_concept` | unknown Object Type / Property / Link / Action |
 | `schema_drift` | mapping no longer matches the physical schema |
+| `schema_version_mismatch` | caller's expected T-Box snapshot is no longer active |
 | `permission_denied` | tenant or action not authorized |
 | `rate_limited` | request or concurrency admission limit exceeded |
 | `action_needs_approval` | write action awaiting approval |
@@ -378,10 +396,13 @@ Error codes (machine-readable):
 | Exact-match priority | always — `name` + `aliases` matches rank above semantic score |
 | Query max rows | 100 |
 | Query max offset | 10,000 |
+| Query max response bytes | 1 MiB |
 | Query statement timeout | 5 s |
 
 An explicit SQL limit above the configured budget is rejected; a response
-trimmed by row or byte budgets returns `{truncated: true}`. Initial Modeled SQL
+trimmed by row or byte budgets returns `{truncated: true}`. Execute-mode
+metadata reports `effective_limit` and `truncation_reasons`
+(`row_limit` / `response_bytes`), even for an empty result. Initial Modeled SQL
 has no opaque cursor.
 
 ## 10. Actions and safety
@@ -399,6 +420,9 @@ Rationale: [`0006-action-safety.md`](./adr/0006-action-safety.md).
 
 - A T-Box snapshot is identified by its content hash (sha256).
 - Runtime services bind to the loaded T-Box snapshot until restarted or recreated.
+- Discovery and inspection expose the active hash as `schema_ver`; a request may
+  require it with `expected_schema_ver`. A mismatch does not select an older
+  snapshot: it asks the Agent to re-ground against the active ontology.
 - Snapshot garbage collection is age-based in v1 (`oda snapshots gc`); service-side session-pinning and explicit tenant upgrade workflows are outside the v1 service boundary per ADR-0009.
 - No file-watch hot reload in production; development iterates by restart.
 - Mapping drift is checked at load (`information_schema`) as warnings; at query time it surfaces as `schema_drift`, never a silent empty result.

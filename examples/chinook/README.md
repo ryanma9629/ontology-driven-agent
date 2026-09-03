@@ -124,8 +124,11 @@ The report includes a record for every question (including its answer, tool
 attempts, and structured failures), plus a summary for every public ODA tool —
 including tools called zero times. The summary records calls, failures, and
 repairs. A repair means that, after a failed call, a later call to the same
-tool succeeded within the same question; an answer produced after a failure is
-not counted as a repair by itself. The summary also identifies questions with
+tool succeeds with a matching normalized request; only presentation controls
+(`digest`, `include_refs`) may differ. A changed SQL statement, parameters, or
+query mode is recorded as a later tool success, not proof that the earlier
+failure was repaired. An answer produced after a failure is not counted as a
+repair by itself. The summary also identifies questions with
 unrepaired calls, `wound_down` outcomes, per-question failure modes, and any
 of three high-value objective traces that miss their required `answer` outcome
 or have an unrepaired tool call. These are trace-quality signals, not a judge
@@ -158,7 +161,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks the T-Box/A-Box/pgvector
-readiness, lists the 8 MCP tools, and runs one `find_ontology_entities` call.
+readiness, lists the 9 MCP tools, and runs one `find_ontology_entities` call.
 
 Copy the generated JSON into Claude Desktop, Cursor, pi, or another
 MCP-capable client's configuration file. You can also start from
