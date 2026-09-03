@@ -28,12 +28,23 @@ def test_zyb_native_dates_are_not_reparsed_as_yyyy_mm_dd_strings() -> None:
 
 
 def test_zyb_integer_flags_compare_against_integer_literals() -> None:
-    """The imported A-Box stores these flags as integers rather than text."""
+    """The imported A-Box stores these customer and organization flags as integers."""
     tbox = load_tbox("examples/zyb_marketing/tbox.yaml", strict=True)
 
     assert tbox.object_types["Customer"].properties["is_payroll_customer"].source == "is_payroll_cust = 1"
     assert tbox.object_types["OrganizationUnit"].properties["is_site"].source == "is_site = 1"
-    assert tbox.object_types["Account"].properties["is_financial_account"].source == "fin_acct_flag = 1"
+
+
+def test_zyb_migrated_account_and_term_deposit_mappings_match_source_types() -> None:
+    """The MySQL-imported A-Box uses a text account flag and term_id identity."""
+    tbox = load_tbox("examples/zyb_marketing/tbox.yaml", strict=True)
+
+    account = tbox.object_types["Account"].properties
+    term_deposit = tbox.object_types["TermDepositHolding"].properties
+
+    assert account["is_financial_account"].source == "fin_acct_flag = '1'"
+    assert term_deposit["account_id"].source == "term_id::text"
+    assert term_deposit["is_early_withdrawal"].source == "if_adv_withdraw = 1"
 
 
 def test_customer_manager_is_a_bidirectional_business_object() -> None:

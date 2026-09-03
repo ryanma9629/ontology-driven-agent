@@ -184,6 +184,13 @@ def test_trace_distinguishes_recovered_and_fatal_tool_failures() -> None:
     assert ".trace-fatal" in styles
 
 
+def test_web_deterministic_grounding_label_is_english() -> None:
+    source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")
+
+    assert 'g.textContent = "Evidence · "' in source
+    assert "依据" not in source
+
+
 def test_ontology_modal_static_shell_exists() -> None:
     page = Path("src/oda/transport/web/static/index.html").read_text(encoding="utf-8")
     source = Path("src/oda/transport/web/static/app.js").read_text(encoding="utf-8")

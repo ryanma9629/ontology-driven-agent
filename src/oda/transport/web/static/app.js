@@ -555,7 +555,7 @@ function renderAnswer(evt) {
     if (grounding.concepts && grounding.concepts.length) parts.push(`concepts: ${grounding.concepts.join(", ")}`);
     if (grounding.rows != null) parts.push(`query: ${grounding.rows} rows${grounding.truncated ? " (truncated)" : ""}`);
     if (grounding.refs) parts.push(`cited: ${grounding.refs} rows`);
-    g.textContent = "依据 · " + parts.join(" · ");
+    g.textContent = "Evidence · " + parts.join(" · ");
     wrap.appendChild(g);
   }
 
