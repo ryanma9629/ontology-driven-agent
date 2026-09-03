@@ -19,6 +19,7 @@ from ...application.service import OdaService
 from ...context.recall.index import OntologyKind
 from ...errors import OdaError, repair_hint
 from ...runtime.tenants import TenantRegistry
+from ..results import QueryToolResult
 from .envelope import err, guard, ok
 
 
@@ -53,6 +54,12 @@ class QueryRequest(ToolRequest):
     parameters: dict[str, Any] = Field(default_factory=dict)
     digest: bool = True
     include_refs: bool = False
+    mode: Literal["execute", "validate"] = Field(
+        default="execute", description="Use validate for static compilation only, with no database I/O."
+    )
+    expected_schema_ver: str | None = Field(
+        default=None, description="Optional T-Box version precondition; not a database snapshot."
+    )
 
 
 class InvokeActionRequest(ToolRequest):
@@ -232,7 +239,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             lambda service: service.modeled_sql_recipe(req.recipe, req.root_model, req.link_path),
         )
 
-    @app.post("/tools/query_abox")
+    @app.post("/tools/query_abox", response_model=QueryToolResult)
     @guard
     def query_abox(request: Request, req: QueryRequest) -> dict:
         return invoke_tool(
@@ -243,6 +250,8 @@ def create_app(registry: TenantRegistry) -> FastAPI:
                 req.parameters,
                 digest=req.digest,
                 include_refs=req.include_refs,
+                mode=req.mode,
+                expected_schema_ver=req.expected_schema_ver,
             ),
         )
 

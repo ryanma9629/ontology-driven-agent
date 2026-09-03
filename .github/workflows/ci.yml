@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -52,5 +54,6 @@ jobs:
       - name: Seed Chinook and enable pgvector
         run: bash .github/scripts/load_chinook.sh
 
-      - name: Run complete test suite with required database integration
-        run: uv run --locked pytest -q
+      # These two example suites require private/local assets not tracked in Git.
+      - name: Run core suite with required database integration
+        run: uv run --locked pytest -q --ignore=tests/test_zyb_marketing_tbox.py --ignore=tests/test_zyb_mysql_import.py

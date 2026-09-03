@@ -61,6 +61,11 @@ def service(engine):
     return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
 
 
+def test_discovery_and_rule_inspection_share_query_schema_version(service):
+    assert service.recall("customer")["schema_ver"] == service.snapshot_hash
+    assert service.expand("high_value_invoice", kind="rule")["schema_ver"] == service.snapshot_hash
+
+
 def test_recall_lazy_indexes(service) -> None:
     result = service.recall("bill")
     assert result["cards"][0]["name"] == "Invoice"

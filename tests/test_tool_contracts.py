@@ -48,7 +48,9 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     query = next(contract for contract in TOOL_CONTRACTS if contract.name == "query_abox")
     query_schema = contract_input_schema(query)
     assert query_schema["required"] == ["sql"]
-    assert set(query_schema["properties"]) == {"sql", "parameters", "digest", "include_refs"}
+    assert set(query_schema["properties"]) == {
+        "sql", "parameters", "digest", "include_refs", "mode", "expected_schema_ver",
+    }
 
     recipe = next(contract for contract in TOOL_CONTRACTS if contract.name == "get_modeled_sql_recipe")
     recipe_schema = contract_input_schema(recipe)
@@ -247,6 +249,10 @@ def test_registry_matches_mcp_public_tool_names() -> None:
     from oda.transport.mcp import create_mcp
 
     tools = asyncio.run(create_mcp(None).list_tools())
+    from oda.transport.rest.contracts import demo_tool_specs
+
+    descriptions = {spec["function"]["name"]: spec["function"]["description"] for spec in demo_tool_specs()}
+    assert {tool.name: tool.description for tool in tools} == descriptions
     assert {tool.name for tool in tools} == {
         contract.name for contract in TOOL_CONTRACTS if contract.mcp_exposed
     }

@@ -12,7 +12,7 @@ uv run oda serve \
   --api-key dev
 ```
 
-REST exposes the same 8 ontology tools at `POST /tools/<tool-name>`.
+REST exposes the same 9 ontology tools at `POST /tools/<tool-name>`.
 
 Useful endpoints:
 
@@ -60,6 +60,70 @@ Oda remains stateless across MCP/REST calls. An external Agent owns conversation
 history and may load the optional repository [Agent Skills](../skills/) to
 apply the tool contract consistently across discovery, analysis, and follow-up
 questions.
+
+## Query validation, diagnostics, and evidence
+
+`query_abox` defaults to `mode="execute"`. Optional `mode="validate"`
+runs the same parse, semantic validation, and physical compilation, without
+connecting to the database. A successful validation returns `valid=true`,
+`validation_scope="static"`, `schema_ver`, ordered `columns` (name and
+semantic type), and `effective_limit`. It returns no rows or physical SQL.
+Validation cannot prove that physical mappings are current, runtime
+expressions will succeed, or a query answers the user's intended question.
+
+For example, after discovering Customer:
+
+```json
+{
+  "sql": "SELECT c.customer_id AS id FROM Customer AS c LIMIT 10",
+  "mode": "validate"
+}
+```
+
+Both modes accept optional `expected_schema_ver`, taken from the top-level
+`data.schema_ver` of `find_ontology_entities` or `get_ontology_entity`.
+Model and Rule inspection both expose this version. A mismatch returns
+`schema_version_mismatch` before compilation or database access. Re-read
+the ontology before continuing. A T-Box version identifies semantic mappings;
+it is not a database snapshot, data freshness guarantee, or resumable session.
+
+Execution retains `items`, `truncated`, optional `digest` and attribution
+references. New `metadata` contains `schema_ver`, ordered `columns`,
+`effective_limit`, `truncation_reasons` (`row_limit` / `response_bytes`),
+and `reference_level` (`none`, `query`, or `row`). Empty results retain
+column types. Types describe semantic values, not wire encoding; Decimal
+values can be serialized as strings by the transports. The reference level describes attribution granularity, not
+answer confidence. The byte budget bounds executor rows/keys, not the entire
+serialized transport envelope including digest, references, and metadata.
+
+REST and MCP publish the same query response schema; MCP also provides
+structured query output. All nine MCP tool descriptions come from the same
+registry as the reference Agent's descriptions.
+
+Known repair classes include stateless `error.repair` requirements:
+`class`, `next_step`, and `max_equivalent_retries`. The client must
+enforce the retry policy; Oda does not track conversational attempts.
+`schema_mapping_required` permits no equivalent retry. Other classified
+authoring failures allow at most one equivalent retry before changing paths,
+re-reading the ontology, or answering from existing evidence. An unknown
+repair class carries no invented policy. Static validation success never
+clears a known execution failure circuit in the reference Agent.
+
+## Deterministic verification and trace reports
+
+CI runs on pushes, pull requests, and manual dispatch. PostgreSQL and pgvector
+are required; database tests must not silently skip. The core suite excludes
+`test_zyb_marketing_tbox.py` and `test_zyb_mysql_import.py` because their
+private/local example assets are not tracked. Run those separately when the
+ZYB fixtures are available. No live paid model call is required by CI.
+
+The Chinook trace helper is not an answer-correctness judge.
+`later_tool_success` means a subsequent invocation of the same tool succeeded;
+it does not establish that an earlier failure was repaired. `repaired=true`
+requires a matching normalized request, including parameters and query mode.
+Only presentation flags (`digest`, `include_refs`) are ignored. A changed
+query may be a useful recovery, but its relationship to the original failure
+remains unverified.
 
 ## Readiness
 

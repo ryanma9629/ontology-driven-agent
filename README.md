@@ -84,7 +84,7 @@ uv run oda mcp smoke-test \
 ```
 
 The smoke test prints the MCP client JSON, checks T-Box/A-Box/pgvector
-readiness, lists the 8 tools, and runs one `find_ontology_entities` call.
+readiness, lists the 9 tools, and runs one `find_ontology_entities` call.
 
 ## Run the service
 
@@ -118,13 +118,13 @@ uv run oda mcp \
 
 ## What agents get
 
-Oda exposes 8 ontology tools:
+Oda exposes 9 ontology tools:
 
 | Area | Tools |
 |---|---|
 | Discover | `find_ontology_entities`, `list_ontology_entities`, `find_properties` |
 | Understand | `get_ontology_entity`, `find_entity_paths`, `inspect_abox` |
-| Analyze | `query_abox` (read-only Modeled SQL) |
+| Analyze | `get_modeled_sql_recipe`, `query_abox` (execute or statically validate read-only Modeled SQL) |
 | Act | `invoke_action` |
 
 The full agent-facing contract is generated in [docs/TOOLS.md](docs/TOOLS.md).

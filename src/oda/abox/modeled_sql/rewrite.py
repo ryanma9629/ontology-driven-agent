@@ -436,7 +436,9 @@ def _materialize_semantic_through_joins(
     used: set[int] = set()
     aliases = {table.alias_or_name.lower() for table in statement.find_all(exp.Table)}
     selects = {
-        f"scope_{index}": query for index, query in enumerate(statement.find_all(exp.Select))
+        query.meta["oda_scope_id"]: query
+        for query in statement.find_all(exp.Select)
+        if "oda_scope_id" in query.meta
     }
     counter = 0
     for scope_id, query in selects.items():

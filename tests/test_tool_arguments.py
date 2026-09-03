@@ -40,6 +40,7 @@ def test_normalize_tool_arguments_uses_canonical_query_contract() -> None:
         "parameters": {},
         "digest": True,
         "include_refs": True,
+        "mode": "execute",
     }
 
 

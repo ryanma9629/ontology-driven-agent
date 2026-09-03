@@ -86,7 +86,7 @@
         "title": "RecallRequest",
         "type": "object"
       },
-      "output_description": "Ranked concept cards with enough context to decide which entity to fetch next.",
+      "output_description": "Ranked concept cards with enough context to decide which entity to fetch next, and schema_ver identifying the inspected T-Box.",
       "error_codes": [
         "validation_error",
         "query_too_expensive",
@@ -135,7 +135,7 @@
         "title": "ExpandRequest",
         "type": "object"
       },
-      "output_description": "The requested object type or Rule [experimental] T-Box definition, including public per-Property query and inspection capabilities and T-Box-derived Modeled SQL FROM/JOIN skeletons, never physical mappings.",
+      "output_description": "The requested object type or Rule [experimental] T-Box definition and schema_ver; includes public per-Property query and inspection capabilities and T-Box-derived Modeled SQL FROM/JOIN skeletons, never physical mappings. Pass this schema_ver as query_abox.expected_schema_ver to pin the inspected ontology.",
       "error_codes": [
         "validation_error",
         "unknown_concept",
@@ -214,7 +214,7 @@
     {
       "name": "query_abox",
       "summary": "Read A-Box instances with validated read-only Modeled SQL grounded in the active T-Box.",
-      "when_to_use": "Use after identifying Models, public Properties, and their capabilities. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; join Models only as source.link = target_alias using a declared T-Box Link, with INNER JOIN or LEFT JOIN only. On validation errors, inspect error.details.repair_class, re-read the T-Box facts, then retry once. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution.",
+      "when_to_use": "Use after identifying Models, public Properties, and their capabilities. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; join Models only as source.link = target_alias using a declared T-Box Link, with INNER JOIN or LEFT JOIN only. On errors, follow error.repair.next_step and max_equivalent_retries; the caller owns retry history. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution. Optional mode=validate compiles without database I/O and is not data evidence. Pass expected_schema_ver to require the inspected T-Box version.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -237,6 +237,29 @@
             "default": false,
             "title": "Include Refs",
             "type": "boolean"
+          },
+          "mode": {
+            "default": "execute",
+            "description": "Use validate for static compilation only, with no database I/O.",
+            "enum": [
+              "execute",
+              "validate"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "expected_schema_ver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional T-Box version precondition; not a database snapshot.",
+            "title": "Expected Schema Ver"
           }
         },
         "required": [
@@ -245,13 +268,314 @@
         "title": "QueryRequest",
         "type": "object"
       },
-      "output_description": "Flat rows by explicit SQL projection alias, optional digest, and optional attribution references.",
+      "output_description": "Execute: flat items, truncated, optional digest/refs, and metadata with schema_ver, typed columns, effective_limit, truncation_reasons, reference_level. Validate: mode, valid, validation_scope=static, schema_ver, typed columns, effective_limit; no rows or physical SQL.",
+      "output_schema": {
+        "$defs": {
+          "QueryColumn": {
+            "properties": {
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "type": {
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "type"
+            ],
+            "title": "QueryColumn",
+            "type": "object"
+          },
+          "QueryExecutionResult": {
+            "additionalProperties": false,
+            "properties": {
+              "items": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Items",
+                "type": "array"
+              },
+              "truncated": {
+                "title": "Truncated",
+                "type": "boolean"
+              },
+              "metadata": {
+                "$ref": "#/$defs/QueryMetadata"
+              },
+              "digest": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Digest"
+              },
+              "ref": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ref"
+              }
+            },
+            "required": [
+              "items",
+              "truncated",
+              "metadata"
+            ],
+            "title": "QueryExecutionResult",
+            "type": "object"
+          },
+          "QueryMetadata": {
+            "properties": {
+              "schema_ver": {
+                "title": "Schema Ver",
+                "type": "string"
+              },
+              "columns": {
+                "items": {
+                  "$ref": "#/$defs/QueryColumn"
+                },
+                "title": "Columns",
+                "type": "array"
+              },
+              "effective_limit": {
+                "minimum": 0,
+                "title": "Effective Limit",
+                "type": "integer"
+              },
+              "truncation_reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Truncation Reasons",
+                "type": "array"
+              },
+              "reference_level": {
+                "enum": [
+                  "none",
+                  "query",
+                  "row"
+                ],
+                "title": "Reference Level",
+                "type": "string"
+              }
+            },
+            "required": [
+              "schema_ver",
+              "columns",
+              "effective_limit",
+              "truncation_reasons",
+              "reference_level"
+            ],
+            "title": "QueryMetadata",
+            "type": "object"
+          },
+          "QuerySuccess": {
+            "additionalProperties": false,
+            "properties": {
+              "ok": {
+                "const": true,
+                "title": "Ok",
+                "type": "boolean"
+              },
+              "data": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/QueryValidationResult"
+                  },
+                  {
+                    "$ref": "#/$defs/QueryExecutionResult"
+                  }
+                ],
+                "title": "Data"
+              }
+            },
+            "required": [
+              "ok",
+              "data"
+            ],
+            "title": "QuerySuccess",
+            "type": "object"
+          },
+          "QueryValidationResult": {
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "const": "validate",
+                "title": "Mode",
+                "type": "string"
+              },
+              "valid": {
+                "const": true,
+                "title": "Valid",
+                "type": "boolean"
+              },
+              "validation_scope": {
+                "const": "static",
+                "title": "Validation Scope",
+                "type": "string"
+              },
+              "schema_ver": {
+                "title": "Schema Ver",
+                "type": "string"
+              },
+              "columns": {
+                "items": {
+                  "$ref": "#/$defs/QueryColumn"
+                },
+                "title": "Columns",
+                "type": "array"
+              },
+              "effective_limit": {
+                "minimum": 0,
+                "title": "Effective Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mode",
+              "valid",
+              "validation_scope",
+              "schema_ver",
+              "columns",
+              "effective_limit"
+            ],
+            "title": "QueryValidationResult",
+            "type": "object"
+          },
+          "RepairRequirements": {
+            "properties": {
+              "class": {
+                "title": "Class",
+                "type": "string"
+              },
+              "max_equivalent_retries": {
+                "minimum": 0,
+                "title": "Max Equivalent Retries",
+                "type": "integer"
+              },
+              "next_step": {
+                "title": "Next Step",
+                "type": "string"
+              }
+            },
+            "required": [
+              "class",
+              "max_equivalent_retries",
+              "next_step"
+            ],
+            "title": "RepairRequirements",
+            "type": "object"
+          },
+          "ToolError": {
+            "properties": {
+              "code": {
+                "title": "Code",
+                "type": "string"
+              },
+              "message": {
+                "title": "Message",
+                "type": "string"
+              },
+              "hint": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Hint"
+              },
+              "details": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Details"
+              },
+              "repair": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RepairRequirements"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "title": "ToolError",
+            "type": "object"
+          },
+          "ToolFailure": {
+            "additionalProperties": false,
+            "properties": {
+              "ok": {
+                "const": false,
+                "title": "Ok",
+                "type": "boolean"
+              },
+              "error": {
+                "$ref": "#/$defs/ToolError"
+              }
+            },
+            "required": [
+              "ok",
+              "error"
+            ],
+            "title": "ToolFailure",
+            "type": "object"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/$defs/QuerySuccess"
+          },
+          {
+            "$ref": "#/$defs/ToolFailure"
+          }
+        ],
+        "title": "QueryToolResult",
+        "type": "object"
+      },
       "error_codes": [
         "validation_error",
         "unknown_concept",
         "query_too_expensive",
         "query_execution_error",
         "schema_drift",
+        "schema_version_mismatch",
         "timeout",
         "db_error"
       ],

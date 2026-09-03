@@ -4,6 +4,21 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .query_diagnostics import repair_requirements
+
+
+def error_payload(code: str, message: str, hint: str | None = None, details: dict | None = None) -> dict:
+    """Build the same public diagnostic for REST, MCP and reference agents."""
+    payload = {"code": code, "message": message}
+    if hint:
+        payload["hint"] = hint
+    if details:
+        payload["details"] = details
+    requirements = repair_requirements(details)
+    if requirements is not None:
+        payload["repair"] = requirements
+    return payload
+
 
 _DRIFT_SQLSTATES = {"42P01", "42703"}
 _TIMEOUT_SQLSTATES = {"57014"}

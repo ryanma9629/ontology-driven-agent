@@ -70,6 +70,32 @@ def test_expand_ok_envelope(client) -> None:
     assert body["data"]["concept"]["query_context"]["from"] == "FROM Track AS track"
 
 
+def test_query_schema_preserves_legacy_decimal_serialization(client, engine):
+    from fastapi import FastAPI
+    from oda.transport.rest.envelope import guard
+
+    sql = "SELECT i.total AS total FROM Invoice AS i ORDER BY i.invoice_id LIMIT 1"
+    service = OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
+    baseline = FastAPI()
+
+    @baseline.post("/query")
+    @guard
+    def legacy_query() -> dict:
+        return service.query(sql)
+
+    result = _post(client, "/tools/query_abox", {
+        "sql": sql,
+    }).json()
+    assert result["ok"] is True
+    # The locked FastAPI version already serializes the old -> dict route
+    # through Pydantic. Compare actual HTTP output, not jsonable_encoder alone.
+    assert result == TestClient(baseline).post("/query").json()
+    assert isinstance(result["data"]["items"][0]["total"], str)
+    schema = client.get("/openapi.json").json()
+    response = schema["paths"]["/tools/query_abox"]["post"]["responses"]["200"]
+    assert response["content"]["application/json"]["schema"]["$ref"].endswith("/QueryToolResult")
+
+
 def test_modeled_sql_recipe_endpoint(client) -> None:
     body = _post(
         client,

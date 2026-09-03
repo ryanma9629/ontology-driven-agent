@@ -43,6 +43,7 @@ class ValidatedModeledQuery:
     ast: exp.Expression
     snapshot_hash: str
     output_labels: tuple[str, ...]
+    output_types: dict[str, str]
     parameter_types: dict[str, str]
     bound_parameters: dict[str, object]
     outer_limit: int | None
@@ -2555,6 +2556,9 @@ def _validate_query(
     # Allocate before CTE recursion: the root stays scope_0 even when a CTE is
     # visited before its consumer.
     scope = state.new_scope(outer_aliases)
+    # Compiler-owned identity survives AST copies and is independent of SELECT
+    # traversal order (UNION and CTE nodes also participate in scope allocation).
+    statement.meta["oda_scope_id"] = scope.scope_id
     _scope_budgets(statement, query_config)
     visible_ctes = _validate_with(statement, ctes, catalog, state, query_config)
     if isinstance(statement, exp.Union):
@@ -2707,6 +2711,7 @@ def parse_and_validate_modeled_sql(
         ast=statement,
         snapshot_hash=catalog.snapshot_hash,
         output_labels=tuple(relation.columns),
+        output_types=dict(relation.columns),
         parameter_types=state.parameter_types,
         bound_parameters=bound_parameters,
         outer_limit=outer_limit,

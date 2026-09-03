@@ -128,12 +128,16 @@ def test_mcp_normalizes_query_arguments_with_the_canonical_contract() -> None:
         def admit_tool(self, _tool):
             yield
 
-        def query(self, sql, parameters, *, digest=True, include_refs=False):
+        def query(self, sql, parameters, *, digest=True, include_refs=False, mode="execute", expected_schema_ver=None):
             assert sql == "SELECT t.track_id AS track_id FROM Track AS t LIMIT 1"
             assert parameters == {}
             assert digest is True
             assert include_refs is False
-            return {"items": []}
+            assert mode == "execute" and expected_schema_ver is None
+            return {"items": [], "truncated": False, "metadata": {
+                "schema_ver": "test", "columns": [{"name": "track_id", "type": "int"}],
+                "effective_limit": 1, "truncation_reasons": [], "reference_level": "none",
+            }}
 
     result = _call(
         create_mcp(Service()),
@@ -141,7 +145,8 @@ def test_mcp_normalizes_query_arguments_with_the_canonical_contract() -> None:
         sql="SELECT t.track_id AS track_id FROM Track AS t LIMIT 1",
         parameters={},
     )
-    assert result == {"ok": True, "data": {"items": []}}
+    assert result["ok"] is True and result["data"]["items"] == []
+    assert "digest" not in result["data"] and "ref" not in result["data"]
 
 
 def test_query_error_envelope(mcp) -> None:

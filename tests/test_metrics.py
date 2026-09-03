@@ -171,7 +171,9 @@ def test_query_budget_rejection_metric_has_only_budget_label(client) -> None:
     ).json()
 
     assert body["error"]["code"] == "query_too_expensive"
-    assert body["error"]["details"] == {"budget": "max_offset"}
+    assert body["error"]["details"] == {
+        "budget": "max_offset", "failure_stage": "semantic_validation",
+    }
     rendered = client.get("/metrics").text
     assert 'oda_query_budget_rejections_total{budget="max_offset"} 1' in rendered
     assert 'oda_errors_total{code="query_too_expensive",tool="query_abox"} 1' in rendered

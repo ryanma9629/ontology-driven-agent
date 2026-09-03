@@ -680,7 +680,7 @@ def test_public_query_trace_uses_an_allowlisted_event_dto() -> None:
             finally:
                 self._listener = None
 
-        def query(self, sql, parameters, *, digest=True, include_refs=False):
+        def query(self, sql, parameters, *, digest=True, include_refs=False, mode="execute", expected_schema_ver=None):
             assert self._listener is not None
             self._listener(
                 "query_abox",

@@ -15,7 +15,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from ...errors import OdaError, classify_database_error, repair_hint
+from ...errors import OdaError, classify_database_error, error_payload, repair_hint
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +24,7 @@ def ok(data: Any) -> dict:
 
 
 def err(code: str, message: str, hint: str | None = None, details: dict | None = None) -> dict:
-    payload = {"code": code, "message": message}
-    if hint:
-        payload["hint"] = hint
-    if details:
-        payload["details"] = details
-    return {"ok": False, "error": payload}
+    return {"ok": False, "error": error_payload(code, message, hint, details)}
 
 
 def guard(fn: Callable, metrics: Any = None) -> Callable:

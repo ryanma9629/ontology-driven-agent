@@ -8,7 +8,14 @@ import pytest
 
 
 def _missing(module: str) -> bool:
-    return importlib.util.find_spec(module) is None
+    try:
+        return importlib.util.find_spec(module) is None
+    except ModuleNotFoundError as exc:
+        # A removed parent package also proves this dotted module is absent.
+        # Do not hide an unrelated missing dependency inside a present package.
+        if exc.name and (module == exc.name or module.startswith(exc.name + ".")):
+            return True
+        raise
 
 
 def test_canonical_application_agent_modules_are_importable() -> None:

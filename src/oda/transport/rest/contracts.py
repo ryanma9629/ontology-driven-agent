@@ -14,6 +14,8 @@ from typing import Any, Optional, Sequence, Type
 
 from pydantic import BaseModel
 
+from ..results import QueryToolResult
+
 from .app import (
     ExpandRequest,
     InspectAboxRequest,
@@ -148,7 +150,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         "Discover relevant T-Box concepts using hybrid exact and semantic recall.",
         "Start when the task mentions unfamiliar business terms or you need to find the relevant object types.",
         RecallRequest,
-        "Ranked concept cards with enough context to decide which entity to fetch next.",
+        "Ranked concept cards with enough context to decide which entity to fetch next, and schema_ver identifying the inspected T-Box.",
         "validation_error", "query_too_expensive", "db_error",
     ),
     _tool(
@@ -156,7 +158,7 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
         "Return the complete definition of one object type or Rule [experimental].",
         "Use after find_ontology_entities to inspect an object type's properties, links, actions, and bindings, or a Rule's name, purpose, definition, aliases, and domains [experimental]. A Rule is semantic context, not executable evidence.",
         ExpandRequest,
-        "The requested object type or Rule [experimental] T-Box definition, including public per-Property query and inspection capabilities and T-Box-derived Modeled SQL FROM/JOIN skeletons, never physical mappings.",
+        "The requested object type or Rule [experimental] T-Box definition and schema_ver; includes public per-Property query and inspection capabilities and T-Box-derived Modeled SQL FROM/JOIN skeletons, never physical mappings. Pass this schema_ver as query_abox.expected_schema_ver to pin the inspected ontology.",
         "validation_error", "unknown_concept", "ambiguous_concept", "db_error",
     ),
     _tool(
@@ -170,10 +172,10 @@ TOOL_CONTRACTS: tuple[ToolContract, ...] = (
     _tool(
         "query_abox",
         "Read A-Box instances with validated read-only Modeled SQL grounded in the active T-Box.",
-        "Use after identifying Models, public Properties, and their capabilities. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; join Models only as source.link = target_alias using a declared T-Box Link, with INNER JOIN or LEFT JOIN only. On validation errors, inspect error.details.repair_class, re-read the T-Box facts, then retry once. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution.",
+        "Use after identifying Models, public Properties, and their capabilities. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; join Models only as source.link = target_alias using a declared T-Box Link, with INNER JOIN or LEFT JOIN only. On errors, follow error.repair.next_step and max_equivalent_retries; the caller owns retry history. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution. Optional mode=validate compiles without database I/O and is not data evidence. Pass expected_schema_ver to require the inspected T-Box version.",
         QueryRequest,
-        "Flat rows by explicit SQL projection alias, optional digest, and optional attribution references.",
-        "validation_error", "unknown_concept", "query_too_expensive", "query_execution_error", "schema_drift", "timeout", "db_error",
+        "Execute: flat items, truncated, optional digest/refs, and metadata with schema_ver, typed columns, effective_limit, truncation_reasons, reference_level. Validate: mode, valid, validation_scope=static, schema_ver, typed columns, effective_limit; no rows or physical SQL.",
+        "validation_error", "unknown_concept", "query_too_expensive", "query_execution_error", "schema_drift", "schema_version_mismatch", "timeout", "db_error",
         examples=_QUERY_ONTOLOGY_EXAMPLES,
     ),
     _tool(
@@ -257,6 +259,7 @@ def _contract_payload(contract: ToolContract) -> dict[str, Any]:
         "when_to_use": contract.when_to_use,
         "input_schema": contract_input_schema(contract),
         "output_description": contract.output_description,
+        **({"output_schema": QueryToolResult.model_json_schema()} if contract.name == "query_abox" else {}),
         "error_codes": list(contract.error_codes),
         "examples": list(contract.examples),
         "transports": {
@@ -395,6 +398,16 @@ def render_tools_markdown(contracts: Sequence[ToolContract] = TOOL_CONTRACTS) ->
     return "\n".join(lines) + "\n"
 
 
+def tool_description(contract: ToolContract | str) -> str:
+    """Render one canonical description for MCP and OpenAI-compatible tools."""
+    if isinstance(contract, str):
+        contract = next(item for item in TOOL_CONTRACTS if item.name == contract)
+    return (
+        f"{contract.summary} When to use: {contract.when_to_use}"
+        f"{_compact_example_text(contract.examples)}"
+    )
+
+
 def demo_tool_specs(contracts: Sequence[ToolContract] = TOOL_CONTRACTS) -> list[dict]:
     """Build OpenAI-compatible function specs for the reference Demo Agent."""
     return [
@@ -402,10 +415,7 @@ def demo_tool_specs(contracts: Sequence[ToolContract] = TOOL_CONTRACTS) -> list[
             "type": "function",
             "function": {
                 "name": contract.name,
-                "description": (
-                    f"{contract.summary} When to use: {contract.when_to_use}"
-                    f"{_compact_example_text(contract.examples)}"
-                ),
+                "description": tool_description(contract),
                 "parameters": contract_input_schema(contract),
             },
         }

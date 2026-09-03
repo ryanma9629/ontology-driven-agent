@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import yaml
+import sqlglot
+from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "src") not in sys.path:
@@ -24,9 +26,11 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from oda.agent import ChatClient, Conversation, DemoAgent  # noqa: E402
 from oda.application.service import OdaService  # noqa: E402
+from oda.errors import OdaError  # noqa: E402
 from oda.context.recall.factory import embedder_from_env  # noqa: E402
 from oda.runtime.config import AgentConfig, load_config  # noqa: E402
 from oda.transport.rest.contracts import TOOL_CONTRACTS  # noqa: E402
+from oda.transport.tool_arguments import normalize_tool_arguments  # noqa: E402
 
 
 DEFAULT_QUESTIONS_PATH = "examples/chinook/demo_questions.yaml"
@@ -149,12 +153,30 @@ def _coerce_questions(
     return coerced
 
 
+def _request_identity(tool: str, arguments: dict) -> str | None:
+    """Match requests conservatively; SQL equivalence and answer quality are not inferred."""
+    try:
+        normalized = normalize_tool_arguments(tool, arguments)
+        if tool == "query_abox":
+            normalized = {
+                key: value for key, value in normalized.items()
+                if key not in {"digest", "include_refs"}
+            }
+            statements = sqlglot.parse(normalized["sql"], read="postgres")
+            if len(statements) != 1 or statements[0] is None:
+                return None
+            normalized["sql"] = statements[0].sql(dialect="postgres", pretty=False)
+        return json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+    except (OdaError, ValidationError, sqlglot.errors.SqlglotError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
     started: dict[str, dict] = {}
     failures: list[dict] = []
 
     completed = [
-        (index, payload.get("name"), (payload.get("result") or {}).get("ok"))
+        (index, payload.get("name"), (payload.get("result") or {}).get("ok"), payload.get("call_id"))
         for index, (kind, payload) in enumerate(events)
         if kind == "tool_finished"
     ]
@@ -178,6 +200,11 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
             continue
         start = started.get(call_id, {})
         tool = payload.get("name") or start.get("tool")
+        identity = _request_identity(tool, start["arguments"]) if "arguments" in start else None
+        later_successes = [
+            completed_id for completed_index, completed_tool, ok, completed_id in completed
+            if completed_index > index and completed_tool == tool and ok is True
+        ]
         failures.append(
             {
                 "call_id": call_id,
@@ -187,9 +214,11 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
                 "message": error.get("message"),
                 "hint": error.get("hint"),
                 "repair_class": (error.get("details") or {}).get("repair_class"),
-                "repaired": any(
-                    completed_index > index and completed_tool == tool and ok is True
-                    for completed_index, completed_tool, ok in completed
+                "later_tool_success": bool(later_successes),
+                "repaired": identity is not None and any(
+                    completed_id in started
+                    and _request_identity(tool, started[completed_id]["arguments"]) == identity
+                    for completed_id in later_successes
                 ),
             }
         )

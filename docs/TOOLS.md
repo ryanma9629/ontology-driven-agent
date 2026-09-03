@@ -23,7 +23,7 @@ Discover relevant T-Box concepts using hybrid exact and semantic recall.
 | `token_budget` | `integer | null` | no |  |
 | `kinds` | `array | null` | no |  |
 
-**Successful result:** Ranked concept cards with enough context to decide which entity to fetch next.
+**Successful result:** Ranked concept cards with enough context to decide which entity to fetch next, and schema_ver identifying the inspected T-Box.
 
 **Handle errors:** `validation_error`, `query_too_expensive`, `db_error`.
 
@@ -42,7 +42,7 @@ Return the complete definition of one object type or Rule [experimental].
 | `concept` | `string` | yes |  |
 | `kind` | `string | null` | no |  |
 
-**Successful result:** The requested object type or Rule [experimental] T-Box definition, including public per-Property query and inspection capabilities and T-Box-derived Modeled SQL FROM/JOIN skeletons, never physical mappings.
+**Successful result:** The requested object type or Rule [experimental] T-Box definition and schema_ver; includes public per-Property query and inspection capabilities and T-Box-derived Modeled SQL FROM/JOIN skeletons, never physical mappings. Pass this schema_ver as query_abox.expected_schema_ver to pin the inspected ontology.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `ambiguous_concept`, `db_error`.
 
@@ -70,7 +70,7 @@ Return one supported Modeled SQL authoring shape for a public root Model.
 
 Read A-Box instances with validated read-only Modeled SQL grounded in the active T-Box.
 
-**When to use:** Use after identifying Models, public Properties, and their capabilities. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; join Models only as source.link = target_alias using a declared T-Box Link, with INNER JOIN or LEFT JOIN only. On validation errors, inspect error.details.repair_class, re-read the T-Box facts, then retry once. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution.
+**When to use:** Use after identifying Models, public Properties, and their capabilities. Write one SELECT or UNION query with explicit projection aliases, Model aliases, named parameters, and LIMIT <= 100; join Models only as source.link = target_alias using a declared T-Box Link, with INNER JOIN or LEFT JOIN only. On errors, follow error.repair.next_step and max_equivalent_retries; the caller owns retry history. COUNT(*) is valid for row counts; use EXTRACT(YEAR FROM timestamp) for temporal buckets and CAST('2025-01-01' AS DATE) for typed temporal literals. A CTE-to-CTE Derived Relation comparison may use direct compatible output-column equality; it never creates a Link. Enable refs when the answer needs data attribution. Optional mode=validate compiles without database I/O and is not data evidence. Pass expected_schema_ver to require the inspected T-Box version.
 
 **Available through:** REST `/tools/query_abox`, MCP, Demo Agent.
 
@@ -82,10 +82,12 @@ Read A-Box instances with validated read-only Modeled SQL grounded in the active
 | `parameters` | `object` | no |  |
 | `digest` | `boolean` | no |  |
 | `include_refs` | `boolean` | no |  |
+| `mode` | `string` | no | Use validate for static compilation only, with no database I/O. |
+| `expected_schema_ver` | `string | null` | no | Optional T-Box version precondition; not a database snapshot. |
 
-**Successful result:** Flat rows by explicit SQL projection alias, optional digest, and optional attribution references.
+**Successful result:** Execute: flat items, truncated, optional digest/refs, and metadata with schema_ver, typed columns, effective_limit, truncation_reasons, reference_level. Validate: mode, valid, validation_scope=static, schema_ver, typed columns, effective_limit; no rows or physical SQL.
 
-**Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `query_execution_error`, `schema_drift`, `timeout`, `db_error`.
+**Handle errors:** `validation_error`, `unknown_concept`, `query_too_expensive`, `query_execution_error`, `schema_drift`, `schema_version_mismatch`, `timeout`, `db_error`.
 
 **Examples**
 

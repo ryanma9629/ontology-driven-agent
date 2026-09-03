@@ -13,7 +13,7 @@ import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Literal, Mapping, Optional
 
 import httpx
 import sqlalchemy as sa
@@ -23,8 +23,8 @@ from ..abox.actions.operations import ActionOperations, _action_key_params
 from ..abox.exploration import ExplorationOperations
 from ..abox.modeled_sql.catalog import compile_semantic_catalog
 from ..abox.modeled_sql.execute import ExecutedModeledQuery, ModeledSqlExecutor
-from ..abox.modeled_sql.rewrite import rewrite_modeled_sql
-from ..abox.modeled_sql.validate import parse_and_validate_modeled_sql
+from ..abox.modeled_sql.rewrite import PhysicalQuery, rewrite_modeled_sql
+from ..abox.modeled_sql.validate import ValidatedModeledQuery, parse_and_validate_modeled_sql
 from ..context.digest import build_digest
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash
 from ..context.recall.embed import Embedder
@@ -602,7 +602,10 @@ class OdaService:
             self._emit(
                 "find_ontology_entities", query=query, cards=cards, exact=result.exact_matches
             )
-            return {"cards": cards, "exact_matches": result.exact_matches}
+            return {
+                "cards": cards, "exact_matches": result.exact_matches,
+                "schema_ver": self.snapshot_hash,
+            }
 
     # -- sample --------------------------------------------------------
 
@@ -691,9 +694,11 @@ class OdaService:
     def expand(self, concept: str, kind: OntologyKind | None = None) -> dict:
         resolved = self._introspection.resolve(concept, kind)
         if resolved.kind == "rule":
-            return self._introspection.expand_rule(resolved.name, self.snapshot_hash)
-        result = self._exploration.expand(resolved.name)
-        result["concept"]["kind"] = "object_type"
+            result = self._introspection.expand_rule(resolved.name, self.snapshot_hash)
+        else:
+            result = self._exploration.expand(resolved.name)
+            result["concept"]["kind"] = "object_type"
+        result["schema_ver"] = self.snapshot_hash
         return result
 
     def modeled_sql_recipe(
@@ -727,6 +732,38 @@ class OdaService:
 
     # -- query ----------------------------------------------------------
 
+    def _compile_modeled_sql(
+        self,
+        sql: str,
+        parameters: Mapping[str, object] | None = None,
+        *,
+        _exploration_token: object | None = None,
+    ) -> tuple[ValidatedModeledQuery, PhysicalQuery]:
+        """Compile caller text without database I/O; capability objects stay private."""
+        values: Mapping[str, object] = {} if parameters is None else parameters
+        try:
+            validated = parse_and_validate_modeled_sql(
+                sql,
+                values,
+                self.semantic_catalog,
+                self._config.query,
+                _allows_internal_exploration_keys=(
+                    _exploration_token is self._exploration_query_token
+                ),
+                _reject_caller_internal_vocabulary=(
+                    _exploration_token is not self._exploration_query_token
+                ),
+            )
+        except OdaError as exc:
+            exc.details = {"failure_stage": "semantic_validation", **(exc.details or {})}
+            raise
+        try:
+            physical = rewrite_modeled_sql(validated, self.semantic_catalog)
+        except OdaError as exc:
+            exc.details = {"failure_stage": "physical_compilation", **(exc.details or {})}
+            raise
+        return validated, physical
+
     def _execute_modeled_sql(
         self,
         sql: str,
@@ -734,21 +771,10 @@ class OdaService:
         *,
         _exploration_token: object | None = None,
     ) -> tuple[str, str, ExecutedModeledQuery, Mapping[str, object]]:
-        """Run only caller text through the catalog-pinned SQL safety pipeline."""
-        values: Mapping[str, object] = {} if parameters is None else parameters
-        validated = parse_and_validate_modeled_sql(
-            sql,
-            values,
-            self.semantic_catalog,
-            self._config.query,
-            _allows_internal_exploration_keys=(
-                _exploration_token is self._exploration_query_token
-            ),
-            _reject_caller_internal_vocabulary=(
-                _exploration_token is not self._exploration_query_token
-            ),
+        """Execute compiler-owned exploration through the same safety pipeline."""
+        validated, physical = self._compile_modeled_sql(
+            sql, parameters, _exploration_token=_exploration_token,
         )
-        physical = rewrite_modeled_sql(validated, self.semantic_catalog)
         result = self._modeled_sql_executor.execute(
             physical,
             validated.bound_parameters,
@@ -776,15 +802,40 @@ class OdaService:
         *,
         digest: bool = True,
         include_refs: bool = False,
+        mode: Literal["execute", "validate"] = "execute",
+        expected_schema_ver: str | None = None,
     ) -> dict:
-        """Execute one catalog-pinned Modeled SQL statement.
+        """Execute or statically validate one catalog-pinned Modeled SQL statement.
 
         The façade deliberately accepts only SQL text and separately bound values.
         Parsed, validated, and rewritten capability objects stay internal to this
         service so callers cannot bypass the semantic read profile.
         """
-        values: dict[str, Any] = {} if parameters is None else parameters
-        canonical_sql, physical_sql, result, bound_parameters = self._execute_modeled_sql(sql, values)
+        if mode not in ("execute", "validate"):
+            raise OdaError("validation_error", "query mode must be execute or validate")
+        if expected_schema_ver is not None and expected_schema_ver != self.snapshot_hash:
+            raise OdaError(
+                "schema_version_mismatch",
+                "The expected ontology version does not match the active catalog.",
+                "Re-read the ontology and author the query against its current schema_ver.",
+                {"failure_stage": "schema_precondition", "repair_class": "schema_mapping_required",
+                 "schema_ver": self.snapshot_hash},
+            )
+        validated, physical = self._compile_modeled_sql(sql, parameters)
+        columns = [
+            {"name": label, "type": validated.output_types[label]}
+            for label in validated.output_labels
+        ]
+        if mode == "validate":
+            return {
+                "mode": "validate", "valid": True, "validation_scope": "static",
+                "schema_ver": self.snapshot_hash, "columns": columns,
+                "effective_limit": physical.effective_limit,
+            }
+        bound_parameters = validated.bound_parameters
+        canonical_sql = validated.ast.sql(dialect="", pretty=False)
+        physical_sql = physical.sql
+        result = self._modeled_sql_executor.execute(physical, bound_parameters, self._config.query)
         from ..runtime.metrics import get_metrics
         from ..runtime.tracing import get_tracer
 
@@ -812,6 +863,15 @@ class OdaService:
             response = {
                 "items": result.items,
                 "truncated": result.truncated,
+                "metadata": {
+                    "schema_ver": self.snapshot_hash,
+                    "columns": columns,
+                    "effective_limit": physical.effective_limit,
+                    "truncation_reasons": list(result.truncation_reasons),
+                    "reference_level": (
+                        "none" if not include_refs else "row" if result.keys is not None else "query"
+                    ),
+                },
             }
             if include_refs:
                 # answer-level attribution: query fingerprint + schema version,

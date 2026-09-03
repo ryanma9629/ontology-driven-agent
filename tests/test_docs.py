@@ -5,6 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+
+def test_analysis_skill_matches_public_link_and_validation_contract():
+    text = Path("skills/oda-abox-analysis/SKILL.md").read_text(encoding="utf-8")
+    assert "source.link = target_alias" in text
+    assert 'mode="validate"' in text
+    assert "generated Link join fragment" not in text
+    assert "schema_mapping_required" in text
+
 from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.tbox.loader import load_tbox
 

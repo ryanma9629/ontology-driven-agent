@@ -127,7 +127,7 @@ def test_chinook_demo_question_suites_are_loadable() -> None:
     assert helper.default_questions_path("boundary") == helper.DEFAULT_QUESTIONS_PATH
 
 
-def test_failure_records_mark_a_failure_repaired_only_by_later_successful_same_tool() -> None:
+def test_later_unrelated_tool_success_is_not_proof_of_repair() -> None:
     helper = _eval_helper()
 
     failures = helper._failure_records(
@@ -169,7 +169,8 @@ def test_failure_records_mark_a_failure_repaired_only_by_later_successful_same_t
             "message": "bad query",
             "hint": None,
             "repair_class": None,
-            "repaired": True,
+            "later_tool_success": True,
+            "repaired": False,
         }
     ]
 
@@ -225,6 +226,50 @@ def test_repair_guard_is_reported_separately_from_a_tool_failure() -> None:
     assert summary["failed_tool_calls"] == 0
     assert summary["guarded_tool_calls"] == 1
     assert summary["guarded_question_ids"] == ["guarded"]
+
+
+@pytest.mark.parametrize(("changes", "repaired"), [
+    ({"digest": False, "include_refs": True}, True),
+    ({"sql": "select c.name as name from Customer as c where c.customer_id = :id"}, True),
+    ({"parameters": {"id": 2}}, False),
+    ({"parameters": {"id": True}}, False),
+    ({"mode": "validate"}, False),
+    ({"sql": "SELECT c.customer_id AS id FROM Customer AS c"}, False),
+])
+def test_repair_evidence_requires_same_normalized_request(changes, repaired):
+    helper = _eval_helper()
+    arguments = {
+        "sql": "SELECT c.name AS name FROM Customer AS c WHERE c.customer_id = :id",
+        "parameters": {"id": 1},
+    }
+    events = [
+        ("tool_started", {"call_id": "bad", "name": "query_abox", "arguments": arguments}),
+        ("tool_finished", {"call_id": "bad", "name": "query_abox", "result": {
+            "ok": False, "error": {"code": "timeout", "message": "timeout"},
+        }}),
+        ("tool_started", {"call_id": "later", "name": "query_abox", "arguments": {**arguments, **changes}}),
+        ("tool_finished", {"call_id": "later", "name": "query_abox", "result": {"ok": True, "data": {}}}),
+    ]
+    failure = helper._failure_records(events)[0]
+    assert failure["later_tool_success"] is True
+    assert failure["repaired"] is repaired
+
+
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("retired_tool", {}),
+    ("query_abox", {"query": {"sql": "SELECT 1"}}),
+])
+def test_failure_reporting_survives_arguments_rejected_before_dispatch(tool, arguments):
+    helper = _eval_helper()
+    events = [
+        ("tool_started", {"call_id": "bad", "name": tool, "arguments": arguments}),
+        ("tool_finished", {"call_id": "bad", "name": tool, "result": {
+            "ok": False, "error": {"code": "validation_error", "message": "invalid arguments"},
+        }}),
+    ]
+    failure = helper._failure_records(events)[0]
+    assert failure["repaired"] is False
+    assert failure["later_tool_success"] is False
 
 
 def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> None:
@@ -293,7 +338,7 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
     assert first["answer"] == "Recovered answer."
     assert first["tool_calls"] == 2
     assert first["failed_tool_calls"] == 1
-    assert first["repaired_tool_calls"] == 1
+    assert first["repaired_tool_calls"] == 0
     assert first["failures"] == [
         {
             "call_id": "call_bad",
@@ -307,7 +352,8 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
             "hint": "Use an exact Model name returned by T-Box recall or get_ontology_entity; "
             "never use a physical table name.",
             "repair_class": None,
-            "repaired": True,
+            "later_tool_success": True,
+            "repaired": False,
         }
     ]
 
@@ -373,7 +419,7 @@ def test_demo_trace_summary_lists_every_public_tool_and_counts_actual_repairs(se
         "tool": "query_abox",
         "calls": 2,
         "failures": 1,
-        "repairs": 1,
+        "repairs": 0,
     }
 
 

@@ -13,6 +13,8 @@ from mcp.server.fastmcp import FastMCP
 from ..application.service import OdaService
 from ..context.recall.index import OntologyKind
 from .rest.envelope import guard
+from .rest.contracts import tool_description
+from .results import QueryToolResult
 from .tool_arguments import normalize_tool_arguments
 
 INSTRUCTIONS = (
@@ -38,7 +40,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         with service.admit_tool(tool):
             return callback(arguments)
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("find_ontology_entities"))
     @guard
     def find_ontology_entities(
         query: str,
@@ -56,7 +58,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             lambda arguments: service.recall(**arguments),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("get_ontology_entity"))
     @guard
     def get_ontology_entity(concept: str, kind: Optional[OntologyKind] = None) -> dict:
         """Return the full definition of an object type or Rule [experimental]."""
@@ -65,7 +67,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             lambda arguments: service.expand(arguments["concept"], arguments.get("kind")),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("get_modeled_sql_recipe"))
     @guard
     def get_modeled_sql_recipe(
         recipe: Literal["row_lookup", "grouped_aggregate", "ranked_aggregate", "exists", "not_exists"],
@@ -81,14 +83,16 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             ),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("query_abox"))
     @guard
     def query_abox(
         sql: str,
         parameters: Optional[dict] = None,
         digest: bool = True,
         include_refs: bool = False,
-    ) -> dict:
+        mode: Literal["execute", "validate"] = "execute",
+        expected_schema_ver: str | None = None,
+    ) -> QueryToolResult:
         """Fetch A-Box instances with read-only Modeled SQL and named parameters.
 
         Use T-Box Model and Property names, explicit aliases, and catalog-defined
@@ -97,15 +101,18 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         """
         return invoke_tool(
             "query_abox",
-            {"sql": sql, "parameters": parameters, "digest": digest, "include_refs": include_refs},
+            {"sql": sql, "parameters": parameters, "digest": digest, "include_refs": include_refs,
+             "mode": mode, "expected_schema_ver": expected_schema_ver},
             lambda arguments: service.query(
                 arguments["sql"], arguments.get("parameters", {}),
                 digest=arguments.get("digest", True),
                 include_refs=arguments.get("include_refs", False),
+                mode=arguments.get("mode", "execute"),
+                expected_schema_ver=arguments.get("expected_schema_ver"),
             ),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("invoke_action"))
     @guard
     def invoke_action(
         concept: str,
@@ -131,7 +138,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             ),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("find_entity_paths"))
     @guard
     def find_entity_paths(
         concept_a: str,
@@ -149,7 +156,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             ),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("inspect_abox"))
     @guard
     def inspect_abox(
         mode: Literal["sample", "stats", "values"],
@@ -173,7 +180,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             "inspect_abox", {"mode": mode, "concept": concept, "property": property, "limit": limit}, run
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("find_properties"))
     @guard
     def find_properties(property: str) -> dict:
         """Reverse T-Box index: which object types declare this property."""
@@ -182,7 +189,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
             lambda arguments: service.find_properties(arguments["property"]),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=tool_description("list_ontology_entities"))
     @guard
     def list_ontology_entities(
         domain: Optional[str] = None,
