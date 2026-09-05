@@ -465,3 +465,4 @@ One service can host many tenants; each tenant is isolated by API key and maps t
 | [0005](./adr/0005-versioned-tbox-snapshots.md) | T-Box snapshots are versioned; GC is age-based in v1 |
 | [0006](./adr/0006-action-safety.md) | Write actions require approval; reads execute directly |
 | [0007](./adr/0007-recall-is-the-only-discovery-primitive.md) | Recall is the only discovery primitive |
+| [0012](./adr/0012-multi-abox-backend-boundary.md) | Separate A-Box physical backends from Modeled SQL semantics |

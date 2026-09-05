@@ -58,7 +58,8 @@ uv run oda demo --cli \
 
 Use `-vv` for CLI trace summaries plus formatted JSON event details.
 
-To batch-run the `objective` Chinook question region and collect a tool-failure report:
+To batch-run the `objective` Chinook question region and collect a tool-failure,
+timing, and provider-token report:
 
 ```bash
 bash examples/chinook/eval-demo.sh \

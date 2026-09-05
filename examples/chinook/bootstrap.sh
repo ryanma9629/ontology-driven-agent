@@ -154,7 +154,7 @@ verify_checksum "$sql_file"
 echo "→ loading Chinook database"
 if [[ "$skip_docker" -eq 0 ]]; then
   docker exec -i "$container" psql -U "$pg_user" -d postgres -v ON_ERROR_STOP=1 < "$sql_file"
-  docker exec "$container" psql -U "$pg_user" -d chinook -v ON_ERROR_STOP=1 <<SQL
+  docker exec -i "$container" psql -U "$pg_user" -d chinook -v ON_ERROR_STOP=1 <<SQL
 CREATE SCHEMA IF NOT EXISTS ${CHINOOK_SCHEMA};
 DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.playlist_track CASCADE;
 DROP TABLE IF EXISTS ${CHINOOK_SCHEMA}.invoice_line CASCADE;

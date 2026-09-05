@@ -100,8 +100,9 @@ uv run oda tbox-lint examples/chinook/tbox.yaml
 ## Collect demo tool-failure reports
 
 Use the Chinook example script to batch-run objective demo questions and write
-a complete JSON report. This is for tracking tool-call failures and actual
-tool repairs during agent execution. It does not judge whether the final
+a complete JSON report. This tracks tool-call failures and actual tool repairs,
+per-question wall time, per-call LLM and tool duration, and provider-reported
+token usage during agent execution. It does not judge whether the final
 natural-language answer is correct.
 
 ```bash
@@ -119,6 +120,13 @@ a custom flat questions YAML instead of a bundled region.
 The bundled objective questions follow the loaded Chinook fixture: invoice
 dates span 2021 through 2025, so the annual-sales question uses that window
 rather than the dates used by older Chinook distributions.
+
+The report uses `format_version: 2`. Token counters are emitted only when the
+chat provider returns OpenAI-compatible `usage`; missing usage is counted
+explicitly and is never replaced by a character-based estimate. The report has
+no cost estimate because model pricing, cache treatment, and reasoning-token
+charges are provider-specific. It contains no API keys, HTTP headers, physical
+SQL, or complete tool results.
 
 ## Verify the Action lifecycle safely
 

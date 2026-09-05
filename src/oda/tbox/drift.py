@@ -18,9 +18,8 @@ from typing import Optional
 
 import sqlalchemy as sa
 
+from ..abox.backends.base import ABoxBackend
 from ..abox.modeled_sql.catalog import Navigation, SemanticCatalog
-from ..abox.modeled_sql.execute import ModeledSqlExecutor
-from ..abox.modeled_sql.rewrite import rewrite_modeled_sql
 from ..abox.modeled_sql.validate import parse_and_validate_modeled_sql
 from ..errors import OdaError
 from ..runtime.config import QueryConfig
@@ -206,7 +205,7 @@ def _navigation_path(navigation: Navigation) -> str:
 
 
 def check_executable_links(
-    engine: sa.Engine,
+    backend: ABoxBackend,
     catalog: SemanticCatalog,
     query_config: QueryConfig,
 ) -> list[MappingIssue]:
@@ -214,10 +213,10 @@ def check_executable_links(
 
     Structural introspection proves that mapped relations and columns exist; it
     cannot prove that a generated bridge predicate is ordered correctly.  This
-    check intentionally validates and rewrites the same public Link grammar an
-    agent uses, then executes a one-row probe without exposing physical SQL.
+    check intentionally validates and compiles the same public Link grammar an
+    agent uses through the selected A-Box backend, then executes a one-row
+    probe without exposing physical query text.
     """
-    executor = ModeledSqlExecutor(engine)
     issues: list[MappingIssue] = []
     for navigation in catalog.navigations:
         statement = (
@@ -228,8 +227,8 @@ def check_executable_links(
         )
         try:
             validated = parse_and_validate_modeled_sql(statement, {}, catalog, query_config)
-            physical = rewrite_modeled_sql(validated, catalog)
-            executor.execute(physical, validated.bound_parameters, query_config)
+            compiled = backend.compile(validated, catalog)
+            backend.execute(compiled, validated.bound_parameters, query_config)
         except OdaError as exc:
             issues.append(
                 MappingIssue(

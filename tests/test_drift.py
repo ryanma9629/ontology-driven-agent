@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
+from oda.abox.backends.relational import PostgresABoxBackend
 from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.runtime.config import QueryConfig
 from oda.tbox.drift import MappingIssue, check_executable_links, check_mapping
@@ -91,18 +92,40 @@ def test_missing_join_table_reported(engine, tmp_path) -> None:
 
 def test_executable_link_probe_reports_an_expression_mapping_that_structural_check_cannot_validate(engine) -> None:
     """A Link can have real relations yet fail only after Modeled SQL compilation."""
+
+    class RecordingBackend:
+        def __init__(self) -> None:
+            self._delegate = PostgresABoxBackend(engine)
+            self.compile_calls = 0
+            self.execute_calls = 0
+
+        def compile(self, validated, catalog):
+            self.compile_calls += 1
+            return self._delegate.compile(validated, catalog)
+
+        def execute(self, compiled, parameters, query_config):
+            self.execute_calls += 1
+            return self._delegate.execute(compiled, parameters, query_config)
+
     tbox = load_tbox("examples/chinook/tbox.yaml")
     tbox.object_types["Playlist"].properties["playlist_id"].source = "missing_playlist_id + 0"
 
     assert check_mapping(engine, tbox) == []
     catalog = compile_semantic_catalog(tbox, "drift-probe")
-    issues = check_executable_links(engine, catalog, QueryConfig(max_rows=1, max_offset=20))
+    backend = RecordingBackend()
+    issues = check_executable_links(
+        backend,
+        catalog,
+        QueryConfig(max_rows=1, max_offset=20),
+    )
 
     assert MappingIssue(
         "object_types.Playlist.links.tracks",
         "unexecutable_link",
         "Modeled SQL Link probe failed with schema_drift.",
     ) in issues
+    assert backend.compile_calls > 0
+    assert backend.execute_calls > 0
 
 
 def test_v2_composite_key_and_join_columns_checked(engine) -> None:

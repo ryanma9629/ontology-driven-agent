@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from oda.agent import ChatClient, Conversation, DemoAgent  # noqa: E402
+from oda.agent import ChatClient, ChatResult, ChatUsage, Conversation, DemoAgent  # noqa: E402
 from oda.application.service import OdaService  # noqa: E402
 from oda.errors import OdaError  # noqa: E402
 from oda.context.recall.factory import embedder_from_env  # noqa: E402
@@ -58,6 +60,68 @@ class TraceQuestion:
 class TraceSession:
     id: str
     questions: tuple[TraceQuestion, ...]
+
+
+@dataclass(frozen=True)
+class TimedTraceEvent:
+    """One existing agent trace event annotated only for local evaluation."""
+
+    kind: str
+    payload: dict
+    at: float
+
+
+@dataclass(frozen=True)
+class ChatCallMeasurement:
+    """Safe timing and provider usage from one chat-completions request."""
+
+    elapsed_ms: float
+    usage: ChatUsage | None
+    error_code: str | None = None
+
+
+class TimedTraceCollector:
+    """Capture existing trace events with a monotonic timestamp for this run."""
+
+    def __init__(self) -> None:
+        self.events: list[TimedTraceEvent] = []
+
+    def __call__(self, kind: str, payload: dict) -> None:
+        self.events.append(TimedTraceEvent(kind, payload, time.perf_counter()))
+
+    def checkpoint(self) -> int:
+        return len(self.events)
+
+
+class MeasuredChatClient:
+    """Evaluation-only wrapper; it does not alter prompts or chat behavior."""
+
+    def __init__(self, delegate: ChatClient) -> None:
+        self._delegate = delegate
+        self.calls: list[ChatCallMeasurement] = []
+
+    def complete(self, messages: list[dict], tools: Sequence[dict]) -> ChatResult:
+        started = time.perf_counter()
+        usage: ChatUsage | None = None
+        error_code: str | None = None
+        try:
+            result = self._delegate.complete(messages, tools)
+            usage = result.usage
+            return result
+        except OdaError as exc:
+            error_code = exc.code
+            raise
+        finally:
+            self.calls.append(
+                ChatCallMeasurement(
+                    elapsed_ms=(time.perf_counter() - started) * 1000,
+                    usage=usage,
+                    error_code=error_code,
+                )
+            )
+
+    def checkpoint(self) -> int:
+        return len(self.calls)
 
 
 def load_trace_questions(path: str | Path, *, region: str | None = None) -> list[TraceQuestion]:
@@ -257,16 +321,129 @@ def _guard_records(events: list[tuple[str, dict]]) -> list[dict]:
     return guards
 
 
+def _round_ms(value: float) -> float:
+    return round(max(0.0, value), 2)
+
+
+def _latency_summary(values: Sequence[float]) -> dict[str, float | int]:
+    """Summarize positive-duration samples with nearest-rank percentiles."""
+    if not values:
+        return {"count": 0, "sum": 0.0, "p50": 0.0, "p95": 0.0, "max": 0.0}
+    ordered = sorted(values)
+
+    def percentile(fraction: float) -> float:
+        return ordered[max(0, math.ceil(len(ordered) * fraction) - 1)]
+
+    return {
+        "count": len(ordered),
+        "sum": _round_ms(sum(ordered)),
+        "p50": _round_ms(percentile(0.50)),
+        "p95": _round_ms(percentile(0.95)),
+        "max": _round_ms(ordered[-1]),
+    }
+
+
+def _tool_measurements(events: Sequence[TimedTraceEvent]) -> list[dict]:
+    """Pair the existing public tool lifecycle events without retaining results."""
+    started: dict[str, TimedTraceEvent] = {}
+    measurements: list[dict] = []
+    for event in events:
+        call_id = event.payload.get("call_id")
+        if not isinstance(call_id, str):
+            continue
+        if event.kind == "tool_started":
+            started[call_id] = event
+            continue
+        if event.kind != "tool_finished":
+            continue
+        begin = started.pop(call_id, None)
+        if begin is None:
+            continue
+        result = event.payload.get("result") or {}
+        measurements.append(
+            {
+                "call_id": call_id,
+                "tool": event.payload.get("name") or begin.payload.get("name"),
+                "elapsed_ms": _round_ms((event.at - begin.at) * 1000),
+                "ok": result.get("ok") is True,
+            }
+        )
+    return measurements
+
+
+def _usage_totals(calls: Sequence[ChatCallMeasurement]) -> dict[str, int]:
+    fields = (
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "cached_prompt_tokens",
+        "reasoning_tokens",
+    )
+    totals = {field: 0 for field in fields}
+    for call in calls:
+        if call.usage is None:
+            continue
+        for field in fields:
+            value = getattr(call.usage, field)
+            if value is not None:
+                totals[field] += value
+    return totals
+
+
+def _performance_record(
+    *,
+    wall_ms: float,
+    chat_calls: Sequence[ChatCallMeasurement],
+    timed_events: Sequence[TimedTraceEvent],
+) -> dict:
+    tool_calls = _tool_measurements(timed_events)
+    by_tool: dict[str, list[float]] = {}
+    for call in tool_calls:
+        name = str(call.get("tool") or "unknown")
+        by_tool.setdefault(name, []).append(float(call["elapsed_ms"]))
+    return {
+        "wall_ms": _round_ms(wall_ms),
+        "llm": {
+            "requests": len(chat_calls),
+            "reported_usage_calls": sum(call.usage is not None for call in chat_calls),
+            "usage_unavailable_calls": sum(call.usage is None for call in chat_calls),
+            "token_usage": _usage_totals(chat_calls),
+            "latency_ms": _latency_summary([call.elapsed_ms for call in chat_calls]),
+            "calls": [
+                {
+                    "elapsed_ms": _round_ms(call.elapsed_ms),
+                    "usage": call.usage.to_dict() if call.usage is not None else None,
+                    "error_code": call.error_code,
+                }
+                for call in chat_calls
+            ],
+        },
+        "tools": {
+            "calls": len(tool_calls),
+            "sum_elapsed_ms": _round_ms(sum(float(call["elapsed_ms"]) for call in tool_calls)),
+            "by_tool": [
+                {"tool": name, "latency_ms": _latency_summary(values)}
+                for name, values in sorted(by_tool.items())
+            ],
+            "call_details": tool_calls,
+        },
+    }
+
+
 def _record(
     question: TraceQuestion,
     answer: str,
     outcome: str,
     attempts: list[dict],
     events: list[tuple[str, dict]],
+    *,
+    wall_ms: float | None = None,
+    chat_calls: Sequence[ChatCallMeasurement] = (),
+    timed_events: Sequence[TimedTraceEvent] = (),
 ) -> dict:
     failures = _failure_records(events)
     guards = _guard_records(events)
-    return {
+    record = {
         "id": question.id,
         "question": question.question,
         "outcome": outcome,
@@ -279,6 +456,13 @@ def _record(
         "guarded_calls": guards,
         "attempts": attempts,
     }
+    if wall_ms is not None:
+        record["performance"] = _performance_record(
+            wall_ms=wall_ms,
+            chat_calls=chat_calls,
+            timed_events=timed_events,
+        )
+    return record
 
 
 def run_demo_trace(
@@ -292,21 +476,33 @@ def run_demo_trace(
 ) -> list[dict]:
     """Run each question through a fresh DemoAgent and collect objective trace data."""
     records: list[dict] = []
+    measured_chat = MeasuredChatClient(chat)
     items = _coerce_questions(questions)
     total = len(items)
     for index, question in enumerate(items, 1):
         if progress is not None:
             progress(f"→ [{index}/{total}] {question.id}: {question.question}")
-        events: list[tuple[str, dict]] = []
+        collector = TimedTraceCollector()
+        chat_start = measured_chat.checkpoint()
+        started = time.perf_counter()
         agent = DemoAgent(
             service,
-            chat,
+            measured_chat,
             max_turns=max_turns,
             agent_config=agent_config,
-            trace=lambda kind, payload: events.append((kind, payload)),
+            trace=collector,
         )
         answer = agent.run(question.question)
-        record = _record(question, answer, agent.last_outcome, agent.last_attempts, events)
+        record = _record(
+            question,
+            answer,
+            agent.last_outcome,
+            agent.last_attempts,
+            [(event.kind, event.payload) for event in collector.events],
+            wall_ms=(time.perf_counter() - started) * 1000,
+            chat_calls=measured_chat.calls[chat_start:],
+            timed_events=collector.events,
+        )
         records.append(record)
         if progress is not None:
             progress(
@@ -342,19 +538,20 @@ def run_demo_trace_sessions(
         )
 
     records: list[dict] = []
+    measured_chat = MeasuredChatClient(chat)
     for session_index, session in enumerate(normalized, 1):
         if progress is not None:
             progress(
                 f"→ session [{session_index}/{len(normalized)}] {session.id}: "
                 f"{len(session.questions)} question(s)"
             )
-        events: list[tuple[str, dict]] = []
+        collector = TimedTraceCollector()
         conversation = Conversation(
             service,
-            chat,
+            measured_chat,
             max_turns=max_turns,
             agent_config=agent_config,
-            trace=lambda kind, payload: events.append((kind, payload)),
+            trace=collector,
         )
         for question_index, question in enumerate(session.questions, 1):
             if progress is not None:
@@ -362,14 +559,20 @@ def run_demo_trace_sessions(
                     f"  → [{question_index}/{len(session.questions)}] "
                     f"{question.id}: {question.question}"
                 )
-            event_start = len(events)
+            event_start = collector.checkpoint()
+            chat_start = measured_chat.checkpoint()
+            started = time.perf_counter()
             answer = conversation.ask(question.question)
+            question_events = collector.events[event_start:]
             record = _record(
                 question,
                 answer,
                 conversation.last_outcome,
                 conversation.last_attempts,
-                events[event_start:],
+                [(event.kind, event.payload) for event in question_events],
+                wall_ms=(time.perf_counter() - started) * 1000,
+                chat_calls=measured_chat.calls[chat_start:],
+                timed_events=question_events,
             )
             record["session_id"] = session.id
             record["session_question_index"] = question_index
@@ -395,6 +598,74 @@ def write_json_report(path: str | Path, report: dict) -> None:
         json.dumps(report, ensure_ascii=False, default=str, indent=2) + "\n",
         encoding="utf-8",
     )
+
+
+def _performance_summary(records: Sequence[dict]) -> dict:
+    """Aggregate only measured report fields; absent legacy records stay zeroed."""
+    question_walls: list[float] = []
+    llm_calls: list[dict] = []
+    tool_calls: list[dict] = []
+    for record in records:
+        performance = record.get("performance")
+        if not isinstance(performance, dict):
+            continue
+        wall = performance.get("wall_ms")
+        if isinstance(wall, (int, float)) and not isinstance(wall, bool):
+            question_walls.append(float(wall))
+        llm = performance.get("llm")
+        if isinstance(llm, dict):
+            llm_calls.extend(call for call in llm.get("calls") or [] if isinstance(call, dict))
+        tools = performance.get("tools")
+        if isinstance(tools, dict):
+            tool_calls.extend(call for call in tools.get("call_details") or [] if isinstance(call, dict))
+
+    token_fields = (
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "cached_prompt_tokens",
+        "reasoning_tokens",
+    )
+    token_usage = {field: 0 for field in token_fields}
+    reported_usage_calls = 0
+    for call in llm_calls:
+        usage = call.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        reported_usage_calls += 1
+        for field in token_fields:
+            value = usage.get(field)
+            if isinstance(value, int) and not isinstance(value, bool):
+                token_usage[field] += value
+
+    by_tool: dict[str, list[float]] = {}
+    for call in tool_calls:
+        elapsed = call.get("elapsed_ms")
+        if not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool):
+            continue
+        by_tool.setdefault(str(call.get("tool") or "unknown"), []).append(float(elapsed))
+    return {
+        "question_wall_ms": _latency_summary(question_walls),
+        "llm": {
+            "requests": len(llm_calls),
+            "reported_usage_calls": reported_usage_calls,
+            "usage_unavailable_calls": len(llm_calls) - reported_usage_calls,
+            "token_usage": token_usage,
+            "latency_ms": _latency_summary(
+                [float(call["elapsed_ms"]) for call in llm_calls if isinstance(call.get("elapsed_ms"), (int, float))]
+            ),
+        },
+        "tools": {
+            "calls": len(tool_calls),
+            "sum_elapsed_ms": _round_ms(
+                sum(float(call["elapsed_ms"]) for call in tool_calls if isinstance(call.get("elapsed_ms"), (int, float)))
+            ),
+            "by_tool": [
+                {"tool": name, "latency_ms": _latency_summary(values)}
+                for name, values in sorted(by_tool.items())
+            ],
+        },
+    }
 
 
 def summarize_records(records: Sequence[dict]) -> dict:
@@ -489,6 +760,7 @@ def summarize_records(records: Sequence[dict]) -> dict:
             )
         ],
         "repair_classes": [repair_classes[name] for name in sorted(repair_classes)],
+        "performance": _performance_summary(records),
     }
 
 
@@ -499,10 +771,11 @@ def build_report(
     questions_path: str,
     tbox: str,
     sessions: Sequence[TraceSession] | None = None,
+    run_wall_ms: float | None = None,
 ) -> dict:
     """Build the self-contained, non-sensitive evaluation report."""
     report = {
-        "format_version": 1,
+        "format_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "suite": suite,
         "questions_path": questions_path,
@@ -510,6 +783,8 @@ def build_report(
         "summary": summarize_records(records),
         "records": list(records),
     }
+    if run_wall_ms is not None:
+        report["run"] = {"wall_ms": _round_ms(run_wall_ms)}
     if sessions is not None:
         report["sessions"] = [
             {
@@ -654,17 +929,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"chat model: {chat_model}")
         print("")
         chat = ChatClient(chat_base, chat_key, chat_model, timeout=chat_timeout)
+        run_started = time.perf_counter()
         records = run_demo_trace_sessions(
             sessions, service, chat, max_turns=max_turns, agent_config=config.agent, progress=print,
         ) if sessions is not None else run_demo_trace(
             questions or [], service, chat, max_turns=max_turns, agent_config=config.agent, progress=print,
         )
+        run_wall_ms = (time.perf_counter() - run_started) * 1000
         report = build_report(
             records,
             suite="sessions" if sessions is not None else args.suite,
             questions_path=questions_path,
             tbox=tbox,
             sessions=sessions,
+            run_wall_ms=run_wall_ms,
         )
         write_json_report(args.json, report)
     except ValueError as exc:
@@ -677,6 +955,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"tool calls: {summary['tool_calls']}  "
         f"failed: {summary['failed_tool_calls']}  "
         f"repaired: {summary['repaired_tool_calls']}"
+    )
+    performance = summary["performance"]
+    llm = performance["llm"]
+    print(
+        f"timing: wall={report.get('run', {}).get('wall_ms', 0):.2f}ms  "
+        f"llm p50/p95={llm['latency_ms']['p50']:.2f}/{llm['latency_ms']['p95']:.2f}ms"
+    )
+    print(
+        f"tokens (provider-reported {llm['reported_usage_calls']}/{llm['requests']} calls): "
+        f"prompt={llm['token_usage']['prompt_tokens']}  "
+        f"completion={llm['token_usage']['completion_tokens']}  "
+        f"total={llm['token_usage']['total_tokens']}"
     )
     print("tools:")
     for item in summary["tools"]:

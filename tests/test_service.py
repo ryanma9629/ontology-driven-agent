@@ -692,11 +692,12 @@ def test_service_delegates_readiness_to_application_check(service, monkeypatch) 
     expected = {"ok": False, "checks": {"fixture": "called"}}
     passed = {}
 
-    def readiness_check(_tbox, _engine):
-        passed["called"] = True
-        return expected
+    class ControlPlane:
+        def readiness(self, tbox):
+            passed["called"] = tbox is service.tbox
+            return expected
 
-    monkeypatch.setattr("oda.application.service.readiness", readiness_check, raising=False)
+    monkeypatch.setattr(service, "_control_plane", ControlPlane())
 
     assert service.readiness() == expected
     assert passed == {"called": True}

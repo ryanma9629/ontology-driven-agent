@@ -7,20 +7,21 @@ import sqlalchemy as sa
 
 from ...errors import OdaError
 from .contracts import ActionActor, ActionInspection, ActionPreview, ActionResult, InvocationRecord, InvokeActionRequest
-from .inspection import inspect_sql
 from .http import HttpActionAdapter, HttpActionExecutor, HttpReconciler
 from .policy import ActionPolicy, ApprovalService
-from .sql import SqlActionExecutor
+from .sql_provider import SqlActionProvider
 from .store import InvocationStore
 from .validation import resolve_action, validate_intent, validate_replay
 
 
 class ActionOperations:
     def __init__(self, *, tbox, schema_ver: str, engine: sa.Engine, tenant: str,
-                 policy: ActionPolicy, emit: Callable, limits=None) -> None:
+                 policy: ActionPolicy, emit: Callable, limits=None,
+                 sql_provider: SqlActionProvider | None = None) -> None:
         self.tbox, self.schema_ver, self.tenant = tbox, schema_ver, tenant
         self.store, self.policy, self.emit = InvocationStore(engine), policy, emit
         self.limits = limits
+        self._sql_provider = sql_provider
         self.http_client = None
         self.http_secrets: dict[str, str] = {}
         self.http_adapters: dict[str, HttpActionAdapter] = {}
@@ -76,7 +77,12 @@ class ActionOperations:
                 resolved = self.resolve(actor.tenant_id, request.concept, request.action)
                 intent = validate_intent(actor, request, resolved)
                 if resolved.action.effect == "sql":
-                    inspection = inspect_sql(self.store.engine, resolved, intent)
+                    if self._sql_provider is None:
+                        raise OdaError(
+                            "unsupported_capability",
+                            "the configured A-Box backend does not support SQL Actions",
+                        )
+                    inspection = self._sql_provider.inspect(resolved, intent)
                 else:
                     adapter = self.http_adapters.get(resolved.action_id)
                     inspection = adapter.inspect(resolved, intent) if adapter is not None else ActionInspection(
@@ -140,8 +146,20 @@ class ActionOperations:
                     "max_output_bytes": self.limits.max_output_bytes,
                 }
                 if resolved.action.effect == "sql":
-                    record = SqlActionExecutor(self.store.engine, self.store, self.policy,
-                                               resolve_current=self.resolve, **options).run(actor, claimed)
+                    if self._sql_provider is None:
+                        record = self.store.reject_before_dispatch(
+                            claimed,
+                            code="unsupported_capability",
+                        )
+                    else:
+                        record = self._sql_provider.execute(
+                            actor,
+                            claimed,
+                            store=self.store,
+                            policy=self.policy,
+                            resolve_current=self.resolve,
+                            **options,
+                        )
                 else:
                     options = {} if self.limits is None else {
                         "max_timeout_seconds": self.limits.max_http_timeout_seconds,

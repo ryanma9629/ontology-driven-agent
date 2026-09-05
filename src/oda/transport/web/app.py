@@ -27,7 +27,6 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from ...agent import ChatClient, Conversation
-from ...abox.schema_profile import profile_database_schema
 from ...application.service import OdaService
 from ...runtime.config import AgentConfig
 from .scenarios import DemoScenario, discover_demo_scenarios
@@ -294,8 +293,7 @@ def create_web_app(
         }
 
     def _abox_payload(service: OdaService) -> dict:
-        report = profile_database_schema(
-            service._engine,
+        report = service.profile_abox_schema(
             schemas=_tbox_source_schemas(service.tbox),
             include_views=True,
             sample_limit=0,

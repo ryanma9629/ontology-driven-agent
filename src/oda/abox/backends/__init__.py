@@ -1,8 +1,13 @@
-"""A-Box physical-renderer extension points.
+"""Physical A-Box backends for validated Modeled SQL."""
 
-``oda.abox.modeled_sql`` is Oda's sole read-query compiler and executor.
-Backend packages reserve names for future physical renderers of validated
-Modeled SQL against storage families with compatible query models.
-"""
+from .base import ABoxBackend, ABoxQueryDiagnostics, ABoxSchemaIntrospection, CompiledABoxQuery
 
-__all__ = ["document", "graph", "relational"]
+__all__ = [
+    "ABoxBackend",
+    "ABoxQueryDiagnostics",
+    "ABoxSchemaIntrospection",
+    "CompiledABoxQuery",
+    "document",
+    "graph",
+    "relational",
+]

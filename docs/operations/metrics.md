@@ -64,12 +64,15 @@ a future histogram implementation and are not implied by this metrics contract.
 
 ## Demo trace evaluation telemetry
 
-The Chinook demo evaluator emits a JSON report for offline quality telemetry.
-It records aggregate question/tool-call counts, repaired and unrepaired tool
-failures, `wound_down` question IDs, per-question failure modes, and terminal
-quality risks for selected objective questions. A repair is credited only when
-a later successful call has the matching normalized request; changes to SQL,
-parameters, or mode are a new path, not evidence that the original call was
-repaired. This is evaluation metadata, not a Prometheus metric: it must not be
-turned into unbounded runtime labels or used as an automated factual-answer
-judge.
+The Chinook demo evaluator emits a versioned JSON report for offline quality
+telemetry. It records aggregate question/tool-call counts, repaired and
+unrepaired tool failures, `wound_down` question IDs, per-question failure
+modes, and terminal quality risks for selected objective questions. Report
+format v2 additionally records monotonic wall time, per-call LLM and tool
+durations, and only provider-reported OpenAI-compatible token usage. Missing
+provider usage is explicit; the evaluator never treats its trace-only token
+estimate as billable usage. A repair is credited only when a later successful
+call has the matching normalized request; changes to SQL, parameters, or mode
+are a new path, not evidence that the original call was repaired. This is
+evaluation metadata, not a Prometheus metric: it must not be turned into
+unbounded runtime labels or used as an automated factual-answer judge.

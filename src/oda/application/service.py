@@ -22,10 +22,17 @@ from pydantic_core import to_jsonable_python
 from ..abox.actions.operations import ActionOperations, to_public_result
 from ..abox.actions.contracts import ActionActor, InvokeActionRequest
 from ..abox.actions.policy import ActionPolicy
+from ..abox.actions.sql_provider import PostgresSqlActionProvider, SqlActionProvider
+from ..abox.backends.base import (
+    ABoxBackend,
+    ABoxQueryDiagnostics,
+    ABoxSchemaIntrospection,
+    CompiledABoxQuery,
+)
+from ..abox.backends.relational import PostgresABoxBackend, PostgresABoxIntrospection
 from ..abox.exploration import ExplorationOperations
 from ..abox.modeled_sql.catalog import compile_semantic_catalog
-from ..abox.modeled_sql.execute import ExecutedModeledQuery, ModeledSqlExecutor
-from ..abox.modeled_sql.rewrite import PhysicalQuery, rewrite_modeled_sql
+from ..abox.modeled_sql.execute import ExecutedModeledQuery
 from ..abox.modeled_sql.validate import ValidatedModeledQuery, parse_and_validate_modeled_sql
 from ..context.digest import build_digest
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash
@@ -38,8 +45,8 @@ from ..runtime.config import DEFAULT_CONFIG, OdaConfig
 from ..tbox.loader import load_tbox
 from ..tbox.model import TBox
 from .admission import AdmissionController
+from .control_plane import ControlPlane, PostgresControlPlane
 from .feedback import FeedbackOperations
-from .readiness import readiness
 
 
 def _recall_int(value: Any, field: str) -> Optional[int]:
@@ -398,7 +405,7 @@ def _recipe_evidence_requirements(recipe: str, root_model: str) -> list[dict[str
 
 
 class OdaService:
-    """Owns the T-Box, the PostgreSQL engine, and the query/recall engines."""
+    """Owns one T-Box, its A-Box query backend, and the control-plane services."""
 
     def __init__(
         self,
@@ -413,6 +420,10 @@ class OdaService:
         config: Optional[OdaConfig] = None,
         action_actor: ActionActor | None = None,
         action_policy: ActionPolicy | None = None,
+        query_backend: ABoxBackend | None = None,
+        control_plane: ControlPlane | None = None,
+        abox_introspection: ABoxSchemaIntrospection | None = None,
+        sql_action_provider: SqlActionProvider | None = None,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
@@ -420,7 +431,8 @@ class OdaService:
         if allow_write_actions:
             raise ValueError("allow_write_actions is retired; configure explicit Action mode grants and preauthorization")
         self._tenant = tenant
-        self._engine = engine
+        self._control_plane = control_plane or PostgresControlPlane(engine)
+        self._engine = self._control_plane.engine
         self._config = config or DEFAULT_CONFIG
         self.action_identity = action_actor or ActionActor(tenant, self._config.actions.principal_id or f"service:{tenant}")
         if self.action_identity.tenant_id != tenant:
@@ -432,7 +444,15 @@ class OdaService:
         )
         self._admission = AdmissionController(self._config.rate_limit)
         rc = self._config.recall
-        self._modeled_sql_executor = ModeledSqlExecutor(engine)
+        self._abox_backend: ABoxBackend = query_backend or PostgresABoxBackend(engine)
+        if abox_introspection is not None:
+            self._abox_introspection: ABoxSchemaIntrospection | None = abox_introspection
+        elif isinstance(self._abox_backend, ABoxSchemaIntrospection):
+            self._abox_introspection = self._abox_backend
+        elif query_backend is None:
+            self._abox_introspection = PostgresABoxIntrospection(engine)
+        else:
+            self._abox_introspection = None
         self._recall = RecallIndex(
             engine,
             embedder or HashEmbedder(),
@@ -467,6 +487,11 @@ class OdaService:
             policy=self.action_policy,
             limits=self._config.actions,
             emit=self._emit,
+            sql_provider=(
+                sql_action_provider
+                if sql_action_provider is not None
+                else PostgresSqlActionProvider(engine) if query_backend is None else None
+            ),
         )
         if http_adapters is None:
             from ..abox.actions.http import installed_http_adapters
@@ -559,7 +584,16 @@ class OdaService:
 
     def readiness(self) -> dict:
         """Check dependencies that must be available before serving tools."""
-        return readiness(self.tbox, self._engine)
+        return self._control_plane.readiness(self.tbox)
+
+    def profile_abox_schema(self, **options: object) -> dict:
+        """Profile the configured A-Box through its inspection capability."""
+        if self._abox_introspection is None:
+            raise OdaError(
+                "unsupported_capability",
+                "the configured A-Box backend does not support schema profiling",
+            )
+        return self._abox_introspection.profile_schema(**options)
 
     # -- recall ---------------------------------------------------------
 
@@ -765,7 +799,7 @@ class OdaService:
         parameters: Mapping[str, object] | None = None,
         *,
         _exploration_token: object | None = None,
-    ) -> tuple[ValidatedModeledQuery, PhysicalQuery]:
+    ) -> tuple[ValidatedModeledQuery, CompiledABoxQuery]:
         """Compile caller text without database I/O; capability objects stay private."""
         values: Mapping[str, object] = {} if parameters is None else parameters
         try:
@@ -785,11 +819,17 @@ class OdaService:
             exc.details = {"failure_stage": "semantic_validation", **(exc.details or {})}
             raise
         try:
-            physical = rewrite_modeled_sql(validated, self.semantic_catalog)
+            compiled = self._abox_backend.compile(validated, self.semantic_catalog)
         except OdaError as exc:
             exc.details = {"failure_stage": "physical_compilation", **(exc.details or {})}
             raise
-        return validated, physical
+        return validated, compiled
+
+    def _physical_diagnostics(self, compiled: CompiledABoxQuery) -> str:
+        """Return backend diagnostics only when that optional capability exists."""
+        if isinstance(self._abox_backend, ABoxQueryDiagnostics):
+            return self._abox_backend.diagnostic_sql(compiled) or ""
+        return ""
 
     def _execute_modeled_sql(
         self,
@@ -799,15 +839,20 @@ class OdaService:
         _exploration_token: object | None = None,
     ) -> tuple[str, str, ExecutedModeledQuery, Mapping[str, object]]:
         """Execute compiler-owned exploration through the same safety pipeline."""
-        validated, physical = self._compile_modeled_sql(
+        validated, compiled = self._compile_modeled_sql(
             sql, parameters, _exploration_token=_exploration_token,
         )
-        result = self._modeled_sql_executor.execute(
-            physical,
+        result = self._abox_backend.execute(
+            compiled,
             validated.bound_parameters,
             self._config.query,
         )
-        return validated.ast.sql(dialect="", pretty=False), physical.sql, result, validated.bound_parameters
+        return (
+            validated.ast.sql(dialect="", pretty=False),
+            self._physical_diagnostics(compiled),
+            result,
+            validated.bound_parameters,
+        )
 
     def _execute_exploration_modeled_sql(
         self,
@@ -848,7 +893,7 @@ class OdaService:
                 {"failure_stage": "schema_precondition", "repair_class": "schema_mapping_required",
                  "schema_ver": self.snapshot_hash},
             )
-        validated, physical = self._compile_modeled_sql(sql, parameters)
+        validated, compiled = self._compile_modeled_sql(sql, parameters)
         columns = [
             {"name": label, "type": validated.output_types[label]}
             for label in validated.output_labels
@@ -857,12 +902,12 @@ class OdaService:
             return {
                 "mode": "validate", "valid": True, "validation_scope": "static",
                 "schema_ver": self.snapshot_hash, "columns": columns,
-                "effective_limit": physical.effective_limit,
+                "effective_limit": compiled.effective_limit,
             }
         bound_parameters = validated.bound_parameters
         canonical_sql = validated.ast.sql(dialect="", pretty=False)
-        physical_sql = physical.sql
-        result = self._modeled_sql_executor.execute(physical, bound_parameters, self._config.query)
+        physical_sql = self._physical_diagnostics(compiled)
+        result = self._abox_backend.execute(compiled, bound_parameters, self._config.query)
         from ..runtime.metrics import get_metrics
         from ..runtime.tracing import get_tracer
 
@@ -893,7 +938,7 @@ class OdaService:
                 "metadata": {
                     "schema_ver": self.snapshot_hash,
                     "columns": columns,
-                    "effective_limit": physical.effective_limit,
+                    "effective_limit": compiled.effective_limit,
                     "truncation_reasons": list(result.truncation_reasons),
                     "reference_level": (
                         "none" if not include_refs else "row" if result.keys is not None else "query"

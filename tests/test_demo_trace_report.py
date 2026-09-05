@@ -512,9 +512,61 @@ def test_write_json_report_contains_records_and_summary(tmp_path: Path) -> None:
 
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["suite"] == "objective"
+    assert report["format_version"] == 2
     assert report["questions_path"] == "examples/chinook/demo_questions.yaml"
     assert report["records"] == records
     assert len(report["summary"]["tools"]) == 9
+
+
+def test_record_and_summary_include_measured_usage_and_durations() -> None:
+    helper = _eval_helper()
+    question = helper.TraceQuestion("q1", "one")
+    events = [
+        ("tool_started", {"call_id": "call_1", "name": "query_abox", "arguments": {}}),
+        ("tool_finished", {"call_id": "call_1", "name": "query_abox", "result": {"ok": True}}),
+    ]
+    timed_events = [
+        helper.TimedTraceEvent(events[0][0], events[0][1], 10.0),
+        helper.TimedTraceEvent(events[1][0], events[1][1], 10.125),
+    ]
+    chat_calls = [
+        helper.ChatCallMeasurement(
+            elapsed_ms=250.0,
+            usage=helper.ChatUsage(prompt_tokens=11, completion_tokens=7, total_tokens=18),
+        ),
+        helper.ChatCallMeasurement(elapsed_ms=125.0, usage=None),
+    ]
+
+    record = helper._record(
+        question,
+        "answer",
+        "answer",
+        [],
+        events,
+        wall_ms=500.0,
+        chat_calls=chat_calls,
+        timed_events=timed_events,
+    )
+    performance = record["performance"]
+
+    assert performance["wall_ms"] == 500.0
+    assert performance["llm"]["reported_usage_calls"] == 1
+    assert performance["llm"]["usage_unavailable_calls"] == 1
+    assert performance["llm"]["token_usage"]["total_tokens"] == 18
+    assert performance["llm"]["latency_ms"]["p95"] == 250.0
+    assert performance["tools"]["call_details"] == [
+        {"call_id": "call_1", "tool": "query_abox", "elapsed_ms": 125.0, "ok": True}
+    ]
+
+    summary = helper.summarize_records([record])["performance"]
+    assert summary["llm"]["requests"] == 2
+    assert summary["llm"]["usage_unavailable_calls"] == 1
+    assert summary["tools"]["by_tool"] == [
+        {
+            "tool": "query_abox",
+            "latency_ms": {"count": 1, "sum": 125.0, "p50": 125.0, "p95": 125.0, "max": 125.0},
+        }
+    ]
 
 
 def test_chinook_eval_shell_script_exposes_help() -> None:

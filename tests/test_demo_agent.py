@@ -590,6 +590,34 @@ def test_chat_api_error_raises() -> None:
     assert exc.value.code == "internal_error"
 
 
+def test_chat_result_exposes_provider_reported_usage() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                **_content_response("done"),
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 5,
+                    "total_tokens": 17,
+                    "prompt_tokens_details": {"cached_tokens": 3},
+                    "completion_tokens_details": {"reasoning_tokens": 2},
+                },
+            },
+        )
+
+    result = _chat_client(handler).complete([{"role": "user", "content": "hi"}], TOOL_SPECS)
+
+    assert result.usage is not None
+    assert result.usage.to_dict() == {
+        "prompt_tokens": 12,
+        "completion_tokens": 5,
+        "total_tokens": 17,
+        "cached_prompt_tokens": 3,
+        "reasoning_tokens": 2,
+    }
+
+
 def test_chat_timeout_maps_to_oda_error(monkeypatch) -> None:
     from oda.errors import OdaError
 

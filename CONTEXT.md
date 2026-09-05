@@ -13,8 +13,30 @@ The schema layer of an ontology — the object types, properties, links, actions
 _Avoid_: schema, metamodel
 
 **A-Box**:
-The instance layer of an ontology — the actual objects and the links between them. In Ontoda these are rows in an existing PostgreSQL database, exposed through the T-Box.
+The instance layer of an ontology — the actual objects and the links between them. The current implementation exposes existing PostgreSQL rows through the T-Box; its semantic definition does not require that physical representation.
 _Avoid_: data, records
+
+**Query backend**:
+The deployment-owned implementation that compiles validated Modeled SQL and reads one physical A-Box. It is distinct from the A-Box itself and from the control plane; PostgreSQL is the current implementation.
+_Avoid_: database container, SQL dialect
+
+**A-Box capability**:
+An optional backend operation beyond the required compile-and-execute query contract, such as trusted physical-SQL diagnostics or schema profiling. A transport requests the capability through the service rather than selecting a concrete backend.
+_Avoid_: mandatory backend API, dialect setting
+
+**Executable Link probe**:
+A bounded Modeled SQL query used to verify that every semantic Link compiles and executes against the selected query backend. It is distinct from backend-specific structural schema inspection.
+_Avoid_: PostgreSQL-only rewrite check, data quality query
+
+**Backend conformance suite**:
+Reusable semantic tests that every A-Box backend must pass with its own
+physical fixture: parameter binding, bounded reads, public result shape, and
+response-budget behavior. It does not inspect generated physical queries.
+_Avoid_: dialect smoke test, SQL string snapshot
+
+**Control plane**:
+Oda-owned operational state and services, including recall, feedback, tenant state, durable Action records, and readiness. It is distinct from the query data plane even when both currently use PostgreSQL.
+_Avoid_: A-Box, business data source
 
 **Virtual mapping**:
 The binding from a T-Box to an existing PostgreSQL schema so that A-Box instances are existing rows and no data is migrated. Projection-style: an Object Type's `source` is a table or view; a Property's source is a column, JSON path, or SQL expression; a canonical Link uses typed direct pairs or a pure-association through binding. Modeled SQL is rewritten into physical SQL.
@@ -72,6 +94,12 @@ and outputs. Its declared effect is a read or write SQL binding, or a fixed
 external HTTP binding. An Action is a T-Box capability, not one request to
 perform it.
 _Avoid_: method, function, command
+
+**SQL Action provider**:
+The optional deployment-owned capability that inspects and atomically executes
+a T-Box `effect: sql` Action against its physical A-Box. PostgreSQL is the
+current provider; query backends without one must reject SQL Actions.
+_Avoid_: control-plane SQL, generic dialect switch
 
 **Action Invocation**:
 A service-owned, durable instance of one frozen Action intent for one tenant
