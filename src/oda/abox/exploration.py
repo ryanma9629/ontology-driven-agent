@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from ..errors import OdaError
 from ..tbox.model import TBox
+from .modeled_sql.authoring import ModeledSqlAuthoring
 from .modeled_sql.catalog import JoinTemplate, SemanticCatalog, SemanticColumn, SemanticModel
 from .modeled_sql.execute import ExecutedModeledQuery
 
@@ -61,6 +62,7 @@ class ExplorationOperations:
         self,
         tbox: TBox,
         catalog: SemanticCatalog,
+        authoring: ModeledSqlAuthoring,
         query_modeled_sql: Callable[
             [str, Mapping[str, object]], tuple[str, str, ExecutedModeledQuery]
         ],
@@ -69,6 +71,7 @@ class ExplorationOperations:
     ) -> None:
         self._tbox = tbox
         self._catalog = catalog
+        self._authoring = authoring
         self._query_modeled_sql = query_modeled_sql
         self._config = config
         self._emit = emit
@@ -308,7 +311,7 @@ class ExplorationOperations:
                 "aliases": list(object_type.aliases),
                 "properties": self._public_properties(object_type),
                 "links": self._public_links(object_type),
-                "query_context": self._query_context(model),
+                "query_context": self._authoring.model_context(model),
                 "actions": self._public_actions(object_type),
                 "incoming_links": self._incoming_links(concept),
                 "row_count": self.count_concept(concept),
@@ -317,7 +320,7 @@ class ExplorationOperations:
 
     def query_context(self, concept: str) -> dict[str, Any]:
         """Return only the T-Box-derived Modeled SQL helpers for one Model."""
-        return self._query_context(self._catalog.model(concept))
+        return self._authoring.model_context(self._catalog.model(concept))
 
     @staticmethod
     def _public_properties(object_type: Any) -> dict[str, dict[str, Any]]:
@@ -369,59 +372,6 @@ class ExplorationOperations:
                 )
             links[name] = definition
         return links
-
-    @staticmethod
-    def _query_alias(model_name: str) -> str:
-        """Return a readable deterministic alias without using physical metadata."""
-        return re.sub(r"(?<!^)(?=[A-Z])", "_", model_name).lower()
-
-    def _query_context(self, model: SemanticModel) -> dict[str, Any]:
-        """Derive caller-ready Modeled SQL Link fragments from the active T-Box."""
-        root_alias = self._query_alias(model.name)
-
-        def related_alias(model_name: str) -> str:
-            alias = self._query_alias(model_name)
-            return f"{alias}_related" if alias == root_alias else alias
-
-        outgoing = []
-        for navigation in sorted(
-            (item for item in self._catalog.navigations if item.source_model == model.name),
-            key=lambda item: (item.name, item.target_model),
-        ):
-            target_alias = related_alias(navigation.target_model)
-            outgoing.append(
-                {
-                    "link": navigation.name,
-                    "target": navigation.target_model,
-                    "join": (
-                        f"JOIN {navigation.target_model} AS {target_alias} "
-                        f"ON {root_alias}.{navigation.name} = {target_alias}"
-                    ),
-                }
-            )
-
-        incoming = []
-        for navigation in sorted(
-            (item for item in self._catalog.navigations if item.target_model == model.name),
-            key=lambda item: (item.source_model, item.name),
-        ):
-            source_alias = related_alias(navigation.source_model)
-            incoming.append(
-                {
-                    "from": navigation.source_model,
-                    "link": navigation.name,
-                    "join": (
-                        f"JOIN {navigation.source_model} AS {source_alias} "
-                        f"ON {source_alias}.{navigation.name} = {root_alias}"
-                    ),
-                }
-            )
-
-        return {
-            "from": f"FROM {model.name} AS {root_alias}",
-            "outgoing_links": outgoing,
-            "incoming_links": incoming,
-        }
 
     @staticmethod
     def _public_actions(object_type: Any) -> dict[str, dict[str, Any]]:

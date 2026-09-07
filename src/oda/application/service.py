@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -31,6 +30,7 @@ from ..abox.backends.base import (
 )
 from ..abox.backends.relational import PostgresABoxBackend, PostgresABoxIntrospection
 from ..abox.exploration import ExplorationOperations
+from ..abox.modeled_sql.authoring import ModeledSqlAuthoring
 from ..abox.modeled_sql.catalog import compile_semantic_catalog
 from ..abox.modeled_sql.execute import ExecutedModeledQuery
 from ..abox.modeled_sql.validate import ValidatedModeledQuery, parse_and_validate_modeled_sql
@@ -87,44 +87,6 @@ def _recall_float(value: Any, field: str) -> Optional[float]:
     return normalized
 
 
-def _modeled_sql_alias(model_name: str) -> str:
-    """Return a deterministic alias based only on a public Model name."""
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", model_name).lower()
-
-
-def _path_query_context(path: list[dict[str, Any]]) -> dict[str, Any]:
-    """Render one public T-Box path as a reusable Modeled SQL join skeleton."""
-    start = path[0]["from"]
-    models = [start, *[hop["to"] for hop in path]]
-    occurrences: dict[str, int] = {}
-    node_aliases: list[str] = []
-    for model in models:
-        base = _modeled_sql_alias(model)
-        occurrences[model] = occurrences.get(model, 0) + 1
-        node_aliases.append(base if occurrences[model] == 1 else f"{base}_{occurrences[model]}")
-
-    aliases = {
-        model: alias
-        for model, alias in zip(models, node_aliases)
-        if occurrences[model] == 1
-    }
-    parts = [f"FROM {start} AS {node_aliases[0]}"]
-    for index, hop in enumerate(path):
-        target = hop["to"]
-        source_alias = node_aliases[index]
-        target_alias = node_aliases[index + 1]
-        parts.append(
-            f"JOIN {target} AS {target_alias} ON {source_alias}.{hop['link']} = {target_alias}"
-        )
-    context = {"from_and_joins": " ".join(parts), "aliases": aliases}
-    if len(aliases) != len(models):
-        context["path_aliases"] = [
-            {"path_index": index, "model": model, "alias": alias}
-            for index, (model, alias) in enumerate(zip(models, node_aliases))
-        ]
-    return context
-
-
 def _root_measure_preaggregation_template(
     root_model: str,
     root_alias: str,
@@ -158,6 +120,7 @@ def _root_measure_preaggregation_template(
 
 def _selected_link_path_context(
     catalog: Any,
+    authoring: ModeledSqlAuthoring,
     root_model: str,
     link_path: list[str] | None,
 ) -> dict[str, Any] | None:
@@ -191,10 +154,10 @@ def _selected_link_path_context(
         "links": list(link_path),
         "target_model": current_model,
         "hops": hops,
-        **_path_query_context(hops),
+        **authoring.path_context(hops),
     }
     if fanout_links:
-        root_alias = _modeled_sql_alias(root_model)
+        root_alias = authoring.model_alias(root_model)
         context["fanout"] = {
             "root_to_many_links": fanout_links,
             "root_measure_preaggregation_required_when": (
@@ -428,6 +391,7 @@ class OdaService:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
         self.semantic_catalog = compile_semantic_catalog(tbox, self.snapshot_hash)
+        self._authoring = ModeledSqlAuthoring(self.semantic_catalog)
         if allow_write_actions:
             raise ValueError("allow_write_actions is retired; configure explicit Action mode grants and preauthorization")
         self._tenant = tenant
@@ -474,6 +438,7 @@ class OdaService:
         self._exploration = ExplorationOperations(
             tbox=self.tbox,
             catalog=self.semantic_catalog,
+            authoring=self._authoring,
             query_modeled_sql=self._execute_exploration_modeled_sql,
             config=self._config,
             emit=self._emit,
@@ -740,7 +705,7 @@ class OdaService:
                         {**hop, "count": counts[(hop["to_kind"], hop["to"])]} for hop in path
                     ],
                     "summary": summary,
-                    "query_context": _path_query_context(path),
+                    "query_context": self._authoring.path_context(path),
                 }
             )
         self._emit("find_entity_paths", a=concept_a, b=concept_b, paths=len(result_paths))
@@ -775,9 +740,14 @@ class OdaService:
                 "recipe must be one of row_lookup, grouped_aggregate, ranked_aggregate, exists, not_exists",
             )
         model = self.semantic_catalog.model(root_model)
-        root_alias = _modeled_sql_alias(model.name)
+        root_alias = self._authoring.model_alias(model.name)
         description, guidance = _RECIPE_GUIDANCE[recipe]
-        path_context = _selected_link_path_context(self.semantic_catalog, model.name, link_path)
+        path_context = _selected_link_path_context(
+            self.semantic_catalog,
+            self._authoring,
+            model.name,
+            link_path,
+        )
         result = {
             "recipe": recipe,
             "root_model": model.name,
