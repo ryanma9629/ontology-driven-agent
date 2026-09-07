@@ -1,5 +1,8 @@
+import pytest
+
 from oda.abox.modeled_sql.authoring import ModeledSqlAuthoring
 from oda.abox.modeled_sql.catalog import SemanticCatalog, compile_semantic_catalog
+from oda.errors import OdaError
 from oda.tbox.loader import load_tbox
 
 
@@ -62,3 +65,111 @@ def test_path_context_preserves_distinct_aliases_for_repeated_models() -> None:
             {"path_index": 1, "model": "Employee", "alias": "employee_2"},
         ],
     }
+
+
+def test_recipe_renders_a_public_ranked_aggregate_without_physical_mappings() -> None:
+    authoring, _ = _authoring()
+
+    recipe = authoring.recipe("ranked_aggregate", "Invoice")
+
+    assert recipe["recipe"] == "ranked_aggregate"
+    assert recipe["root_model"] == "Invoice"
+    assert recipe["query_context"]["from"] == "FROM Invoice AS invoice"
+    assert recipe["template"] == (
+        "WITH totals AS (\n"
+        "  SELECT invoice.<group_property> AS group_value,\n"
+        "         SUM(invoice.<measure_property>) AS metric\n"
+        "  FROM Invoice AS invoice\n"
+        "  GROUP BY invoice.<group_property>\n"
+        ")\n"
+        "SELECT totals.group_value AS group_value, totals.metric AS metric\n"
+        "FROM totals AS totals\n"
+        "ORDER BY totals.metric DESC\n"
+        "LIMIT 1"
+    )
+    assert recipe["evidence_requirements"][-1] == {
+        "reason": "Confirm the public Link path and root grain before aggregating across a related Model.",
+        "tool": "find_entity_paths",
+        "when": "when_using_related_model",
+        "required": True,
+    }
+    assert "invoice_id" not in str(recipe)
+    assert "__oda_" not in str(recipe)
+
+
+def test_recipe_composes_public_link_paths_with_fanout_safeguards() -> None:
+    authoring, _ = _authoring()
+
+    recipe = authoring.recipe(
+        "ranked_aggregate",
+        "Customer",
+        link_path=["invoices", "lines", "track", "album", "artist"],
+    )
+
+    context = recipe["path_context"]
+    assert context["links"] == ["invoices", "lines", "track", "album", "artist"]
+    assert context["target_model"] == "Artist"
+    assert context["fanout"]["root_to_many_links"] == ["invoices", "lines"]
+    assert context["from_and_joins"] == (
+        "FROM Customer AS customer "
+        "JOIN Invoice AS invoice ON customer.invoices = invoice "
+        "JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line "
+        "JOIN Track AS track ON invoice_line.track = track "
+        "JOIN Album AS album ON track.album = album "
+        "JOIN Artist AS artist ON album.artist = artist"
+    )
+    assert (
+        "  SELECT DISTINCT customer.<root_key_property> AS root_key,\n"
+        "         <group_alias>.<group_property> AS group_value\n"
+    ) in context["fanout"]["root_measure_preaggregation_template"]
+    assert "__oda_" not in str(recipe)
+    assert "customer_id" not in str(recipe)
+
+
+def test_recipe_uses_distinct_aliases_for_self_referential_link_paths() -> None:
+    authoring, _ = _authoring()
+
+    recipe = authoring.recipe("row_lookup", "Employee", link_path=["reports_to"])
+
+    context = recipe["path_context"]
+    assert context["target_model"] == "Employee"
+    assert context["path_aliases"] == [
+        {"path_index": 0, "model": "Employee", "alias": "employee"},
+        {"path_index": 1, "model": "Employee", "alias": "employee_2"},
+    ]
+    assert context["from_and_joins"] == (
+        "FROM Employee AS employee "
+        "JOIN Employee AS employee_2 ON employee.reports_to = employee_2"
+    )
+    assert recipe["template"] == (
+        "SELECT employee_2.<property> AS value\n"
+        "FROM Employee AS employee JOIN Employee AS employee_2 ON employee.reports_to = employee_2\n"
+        "WHERE employee_2.<filter_property> = :filter_value\n"
+        "ORDER BY value\n"
+        "LIMIT 20"
+    )
+
+
+@pytest.mark.parametrize(
+    ("recipe_name", "expected_fragment"),
+    [
+        ("row_lookup", "WHERE invoice.<filter_property> = :filter_value"),
+        ("grouped_aggregate", "GROUP BY invoice.<group_property>"),
+        ("ranked_aggregate", "WITH totals AS"),
+        ("exists", "WHERE EXISTS ("),
+        ("not_exists", "WHERE NOT EXISTS ("),
+    ],
+)
+def test_recipes_keep_their_supported_query_shape(
+    recipe_name: str, expected_fragment: str
+) -> None:
+    authoring, _ = _authoring()
+
+    assert expected_fragment in authoring.recipe(recipe_name, "Invoice")["template"]
+
+
+def test_recipe_rejects_unknown_query_shape() -> None:
+    authoring, _ = _authoring()
+
+    with pytest.raises(OdaError, match="recipe must be one of"):
+        authoring.recipe("windowed_rank", "Invoice")

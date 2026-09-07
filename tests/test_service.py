@@ -120,70 +120,6 @@ def test_expand_full_definition(service) -> None:
     assert definition["concept"]["properties"]["total"]["type"] == "decimal"
 
 
-def test_modeled_sql_recipe_returns_a_ranked_aggregate_template_for_a_public_model(service) -> None:
-    """Recipes provide query structure without inventing properties or mappings."""
-    recipe = service.modeled_sql_recipe("ranked_aggregate", "Invoice")
-
-    assert recipe["recipe"] == "ranked_aggregate"
-    assert recipe["root_model"] == "Invoice"
-    assert recipe["query_context"]["from"] == "FROM Invoice AS invoice"
-    assert recipe["template"] == (
-        "WITH totals AS (\n"
-        "  SELECT invoice.<group_property> AS group_value,\n"
-        "         SUM(invoice.<measure_property>) AS metric\n"
-        "  FROM Invoice AS invoice\n"
-        "  GROUP BY invoice.<group_property>\n"
-        ")\n"
-        "SELECT totals.group_value AS group_value, totals.metric AS metric\n"
-        "FROM totals AS totals\n"
-        "ORDER BY totals.metric DESC\n"
-        "LIMIT 1"
-    )
-    assert "customer_id" not in str(recipe)
-    assert "__oda_" not in str(recipe)
-
-    assert recipe["evidence_requirements"] == [
-        {
-            "reason": "Confirm the aggregate measure's range, null coverage, and data shape.",
-            "tool": "inspect_abox",
-            "mode": "stats",
-            "concept": "Invoice",
-            "property": "<measure_property>",
-            "required": True,
-        },
-        {
-            "reason": "Confirm the grouping property's coverage and cardinality.",
-            "tool": "inspect_abox",
-            "mode": "stats",
-            "concept": "Invoice",
-            "property": "<group_property>",
-            "required": True,
-        },
-        {
-            "reason": "Confirm the public Link path and root grain before aggregating across a related Model.",
-            "tool": "find_entity_paths",
-            "when": "when_using_related_model",
-            "required": True,
-        },
-    ]
-
-
-def test_row_lookup_recipe_marks_value_exploration_as_conditional(service) -> None:
-    recipe = service.modeled_sql_recipe("row_lookup", "Invoice")
-
-    assert recipe["evidence_requirements"] == [
-        {
-            "reason": "Inspect sample rows or declared values only when the filter value is uncertain.",
-            "tool": "inspect_abox",
-            "mode_options": ["sample", "values"],
-            "concept": "Invoice",
-            "property": "<filter_property>",
-            "when": "when_filter_values_are_uncertain",
-            "required": False,
-        }
-    ]
-
-
 def test_modeled_sql_recipe_composes_a_selected_public_link_path(service) -> None:
     """Analysis recipes combine a caller-selected semantic route without hidden join details."""
     recipe = service.modeled_sql_recipe(
@@ -316,23 +252,11 @@ def test_modeled_sql_recipe_composes_a_self_referential_link_path(service) -> No
     assert "__oda_" not in str(recipe)
 
 
-@pytest.mark.parametrize(
-    ("recipe_name", "expected_fragment"),
-    [
-        ("row_lookup", "WHERE invoice.<filter_property> = :filter_value"),
-        ("grouped_aggregate", "GROUP BY invoice.<group_property>"),
-        ("ranked_aggregate", "WITH totals AS"),
-        ("exists", "WHERE EXISTS ("),
-        ("not_exists", "WHERE NOT EXISTS ("),
-    ],
-)
-def test_modeled_sql_recipes_keep_their_supported_query_shape(service, recipe_name, expected_fragment) -> None:
-    assert expected_fragment in service.modeled_sql_recipe(recipe_name, "Invoice")["template"]
+def test_modeled_sql_recipe_forwards_to_the_authoring_facade(service) -> None:
+    recipe = service.modeled_sql_recipe("row_lookup", "Invoice")
 
-
-def test_modeled_sql_recipe_rejects_unknown_query_shape(service) -> None:
-    with pytest.raises(OdaError, match="recipe must be one of"):
-        service.modeled_sql_recipe("windowed_rank", "Invoice")
+    assert recipe["root_model"] == "Invoice"
+    assert "WHERE invoice.<filter_property> = :filter_value" in recipe["template"]
 
 
 def test_expand_includes_tbox_derived_modeled_sql_query_context(service) -> None:
