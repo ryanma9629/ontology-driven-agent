@@ -8,11 +8,10 @@ import sqlalchemy as sa
 
 from ...modeled_sql.catalog import SemanticCatalog
 from ...modeled_sql.execute import ExecutedModeledQuery, ModeledSqlExecutor
-from ...modeled_sql.rewrite import PhysicalQuery
+from ...modeled_sql.rewrite import PhysicalQuery, rewrite_modeled_sql
 from ...modeled_sql.validate import ValidatedModeledQuery
 from ....runtime.config import QueryConfig
 from ..base import CompiledABoxQuery
-from .postgres_compiler import PostgresModeledSqlCompiler
 
 
 class PostgresCompiledQuery(CompiledABoxQuery):
@@ -36,14 +35,13 @@ class PostgresABoxBackend:
 
     def __init__(self, engine: sa.Engine) -> None:
         self._executor = ModeledSqlExecutor(engine)
-        self._compiler = PostgresModeledSqlCompiler()
 
     def compile(
         self,
         validated: ValidatedModeledQuery,
         catalog: SemanticCatalog,
     ) -> CompiledABoxQuery:
-        return PostgresCompiledQuery(self._compiler.compile(validated, catalog))
+        return PostgresCompiledQuery(rewrite_modeled_sql(validated, catalog, dialect=self.dialect))
 
     def execute(
         self,
