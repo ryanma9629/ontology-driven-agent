@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from ...tbox.loader import TBoxError, load_tbox
+from .runtime import CliRuntime
 
 
 def _run_validate(path: str, as_json: bool, strict: bool = False) -> int:
@@ -161,93 +162,42 @@ def _add_abox_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _load_config(args: argparse.Namespace):
-    """Load the central config once per command and cache it on args."""
-    from ...runtime.config import load_config
+    return _runtime(args).config
 
-    if getattr(args, "_config_obj", None) is None:
-        args._config_obj = load_config(getattr(args, "config", None))
-    return args._config_obj
+
+def _runtime(args: argparse.Namespace) -> CliRuntime:
+    if getattr(args, "_cli_runtime", None) is None:
+        args._cli_runtime = CliRuntime(args)
+    return args._cli_runtime
 
 
 def _require_dsn(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    config = _load_config(args)
-    if not (
-        getattr(args, "abox", None)
-        or getattr(args, "dsn", None)
-        or config.effective_abox
-        or os.environ.get("ODA_ABOX")
-        or os.environ.get("ODA_DSN")
-    ):
-        parser.error("--abox is required (or set ODA_ABOX / config abox)")
+    _runtime(args).require_abox(parser)
 
 
 def _resolve_abox(args: argparse.Namespace) -> str:
-    config = _load_config(args)
-    dsn = (
-        getattr(args, "abox", None)
-        or getattr(args, "dsn", None)
-        or config.effective_abox
-        or os.environ.get("ODA_ABOX")
-        or os.environ.get("ODA_DSN")
-    )
-    if not dsn:
-        raise SystemExit("error: --abox is required (or set ODA_ABOX / config abox)")
-    return dsn
+    return _runtime(args).abox()
 
 
 def _resolve_tbox(args: argparse.Namespace) -> str:
-    config = _load_config(args)
-    return (
-        getattr(args, "tbox", None)
-        or config.tbox
-        or os.environ.get("ODA_TBOX")
-        or "oda.yaml"
-    )
+    return _runtime(args).tbox()
 
 
 def _make_service(args: argparse.Namespace):
-    from ...application.service import OdaService
-    from ...context.recall.factory import embedder_from_env
-
-    config = _load_config(args)
-    tbox = _resolve_tbox(args)
-    dsn = _resolve_abox(args)
-    embedder = embedder_from_env(
-        model=args.embedding_model,
-        base_url=args.embedding_base_url,
-        api_key=args.embedding_api_key,
-        config=config,
-    )
-    return OdaService.from_config(
-        tbox,
-        dsn,
-        allow_write_actions=args.allow_write_actions,
-        embedder=embedder,
-        statement_timeout_ms=config.engine.statement_timeout_ms,
-        config=config,
-    )
+    return _runtime(args).service()
 
 
 def _run_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     _require_dsn(args, _SERVE_PARSER)
-    from ...runtime.tenants import TenantRegistry
     from ..rest.app import create_app
 
-    tenants_path = os.environ.get("ODA_TENANTS")
+    api_key = args.api_key or os.environ.get("ODA_API_KEY", "dev")
+    registry, tenants_path = _runtime(args).registry(api_key)
     if tenants_path:
-        registry = TenantRegistry.from_tenants_file(tenants_path, config=_load_config(args))
         print(f"\u2713 tenant credentials loaded from {tenants_path}")
     else:
-        api_key = args.api_key or os.environ.get("ODA_API_KEY", "dev")
-        registry = TenantRegistry.single(
-            _resolve_tbox(args),
-            _resolve_abox(args),
-            api_key=api_key,
-            allow_write_actions=args.allow_write_actions,
-            config=_load_config(args),
-        )
         print("\u2713 single tenant; API key authentication enabled")
 
     from ...runtime.tracing import init_tracing
@@ -262,18 +212,7 @@ def _run_serve(args: argparse.Namespace) -> int:
 
 
 def _mcp_client_config(args: argparse.Namespace) -> dict:
-    """Return a portable stdio MCP client config for the current service inputs."""
-    command_args = ["--directory", str(Path.cwd().resolve()), "run", "oda", "mcp"]
-    if getattr(args, "config", None):
-        command_args.extend(["--config", args.config])
-    command_args.extend(["--tbox", _resolve_tbox(args), "--abox", _resolve_abox(args)])
-    if getattr(args, "allow_write_actions", False):
-        command_args.append("--allow-write-actions")
-    if getattr(args, "embedding_model", None):
-        command_args.extend(["--embedding-model", args.embedding_model])
-    if getattr(args, "embedding_base_url", None):
-        command_args.extend(["--embedding-base-url", args.embedding_base_url])
-    return {"mcpServers": {"oda": {"command": "uv", "args": command_args}}}
+    return _runtime(args).mcp_client_config()
 
 
 def _format_readiness_checks(readiness: dict) -> str:
@@ -349,12 +288,12 @@ def _run_drift_check(args: argparse.Namespace) -> int:
 
     from ...abox.backends.relational import PostgresABoxIntrospection
     from ...abox.modeled_sql.catalog import compile_semantic_catalog
-    from ...runtime.config import load_config
     from ...tbox.loader import load_tbox
 
-    config = load_config(args.config)
-    tbox_path = args.tbox or config.tbox or os.environ.get("ODA_TBOX") or "oda.yaml"
-    dsn = _resolve_abox(args)
+    runtime = _runtime(args)
+    config = runtime.config
+    tbox_path = runtime.tbox()
+    dsn = runtime.abox()
     tbox = load_tbox(tbox_path)
     catalog = compile_semantic_catalog(tbox, "drift-check")
     engine = sa.create_engine(dsn)
