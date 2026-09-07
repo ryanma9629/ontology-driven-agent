@@ -252,7 +252,8 @@ uv run oda approvals deny <invocation-uuid> --tenant <tenant> --tbox <current-tb
 
 CLI review trusts the local operator's database access and records the OS user.
 There is no `--actor` option. Numeric legacy approval IDs cannot authorize new
-invocations. Review checks the current T-Box against the frozen invocation.
+invocations. Legacy Action tables are retained as unmanaged historical data;
+`oda actions migrate` neither converts nor drops them. Review checks the current T-Box against the frozen invocation.
 Approval changes `pending_approval` to `ready`, without executing business SQL;
 the owner must explicitly call `invoke_action(mode="execute", invocation_id=...)`.
 

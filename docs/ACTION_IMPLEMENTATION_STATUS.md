@@ -121,8 +121,8 @@ that business state has remained unchanged while awaiting review.
   principal policy. HTTP preparation reports unavailable preview when its
   deployment adapter has no read-only inspection implementation.
 - Legacy tests that mutated shared Chinook data were replaced by isolated
-  provider/lifecycle tests. The old store helpers remain only for historical
-  metadata compatibility; no public path uses them to authorize or execute.
+  provider/lifecycle tests. Legacy Action tables remain unmanaged historical
+  metadata; no helper or public path uses them to authorize or execute.
 
 ## HTTP provider and reconciliation batch
 

@@ -61,7 +61,7 @@ def test_canonical_transport_runtime_modules_are_importable() -> None:
 
 def test_canonical_abox_context_modules_are_importable() -> None:
     from oda.abox.backends import document, graph
-    from oda.abox.actions import ensure_tables
+    import oda.abox.actions as actions
     from oda.abox.actions.operations import ActionOperations
     from oda.abox.backends.document import BACKEND_FAMILY as document_family
     from oda.abox.backends.graph import BACKEND_FAMILY as graph_family
@@ -72,7 +72,7 @@ def test_canonical_abox_context_modules_are_importable() -> None:
     from oda.context.recall import RecallIndex
     from oda.context.relate import relate_paths
 
-    assert callable(ensure_tables)
+    assert not hasattr(actions, "ensure_tables")
     assert ActionOperations.__module__ == "oda.abox.actions.operations"
     assert ExplorationOperations.__module__ == "oda.abox.exploration"
     assert SemanticCatalog.__module__ == "oda.abox.modeled_sql.catalog"

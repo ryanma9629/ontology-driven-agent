@@ -62,6 +62,47 @@ def test_migrations_do_not_use_business_alembic_history(tmp_path):
         engine.dispose()
 
 
+def test_migrations_leave_legacy_action_tables_unmanaged(action_engine):
+    schema = "oda" if action_engine.dialect.name == "postgresql" else None
+    metadata = sa.MetaData()
+    legacy_tables = [
+        sa.Table(
+            "action_audit",
+            metadata,
+            sa.Column("id", sa.Integer, primary_key=True),
+            sa.Column("marker", sa.String, nullable=False),
+            schema=schema,
+        ),
+        sa.Table(
+            "action_approvals",
+            metadata,
+            sa.Column("id", sa.Integer, primary_key=True),
+            sa.Column("marker", sa.String, nullable=False),
+            schema=schema,
+        ),
+        sa.Table(
+            "action_idempotency",
+            metadata,
+            sa.Column("id", sa.Integer, primary_key=True),
+            sa.Column("marker", sa.String, nullable=False),
+            schema=schema,
+        ),
+    ]
+    metadata.create_all(action_engine)
+    with action_engine.begin() as conn:
+        for table in legacy_tables:
+            conn.execute(sa.insert(table).values(id=1, marker=table.name))
+
+    migrate_action_metadata(action_engine)
+    migrate_action_metadata(action_engine)
+
+    with action_engine.connect() as conn:
+        inspector = sa.inspect(conn)
+        for table in legacy_tables:
+            assert inspector.has_table(table.name, schema=schema)
+            assert conn.execute(sa.select(table.c.marker)).scalar_one() == table.name
+
+
 def test_early_default_table_history_is_adopted_without_losing_records(action_engine, action_intent, action_now):
     record = InvocationStore(action_engine).reserve(action_intent, now=action_now)
     with action_engine.begin() as conn:
