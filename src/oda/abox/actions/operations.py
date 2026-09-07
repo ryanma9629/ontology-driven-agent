@@ -9,7 +9,7 @@ from ...errors import OdaError
 from .contracts import ActionActor, ActionInspection, ActionPreview, ActionResult, InvocationRecord, InvokeActionRequest
 from .http import HttpActionAdapter, HttpActionExecutor, HttpReconciler
 from .policy import ActionPolicy, ApprovalService
-from .sql_provider import SqlActionProvider
+from .sql_provider import SqlActionProvider, SqlActionProviderFactory
 from .store import InvocationStore
 from .validation import resolve_action, validate_intent, validate_replay
 
@@ -17,15 +17,32 @@ from .validation import resolve_action, validate_intent, validate_replay
 class ActionOperations:
     def __init__(self, *, tbox, schema_ver: str, engine: sa.Engine, tenant: str,
                  policy: ActionPolicy, emit: Callable, limits=None,
-                 sql_provider: SqlActionProvider | None = None) -> None:
+                 sql_provider: SqlActionProvider | None = None,
+                 sql_provider_factory: SqlActionProviderFactory | None = None) -> None:
         self.tbox, self.schema_ver, self.tenant = tbox, schema_ver, tenant
         self.store, self.policy, self.emit = InvocationStore(engine), policy, emit
         self.limits = limits
-        self._sql_provider = sql_provider
         self.http_client = None
         self.http_secrets: dict[str, str] = {}
         self.http_adapters: dict[str, HttpActionAdapter] = {}
         self.approvals = ApprovalService(policy, self.store, resolve_current=self.resolve)
+        options = {} if limits is None else {
+            "statement_timeout_ms": limits.statement_timeout_ms,
+            "lock_timeout_ms": limits.lock_timeout_ms,
+            "max_affected_rows": limits.max_affected_rows,
+            "max_output_bytes": limits.max_output_bytes,
+        }
+        self._sql_provider = sql_provider or (
+            sql_provider_factory(
+                engine,
+                store=self.store,
+                policy=self.policy,
+                resolve_current=self.resolve,
+                **options,
+            )
+            if sql_provider_factory is not None
+            else None
+        )
 
     def configure_http(self, *, client, secrets=None, adapters=None) -> None:
         """Install deployment-owned HTTP provider dependencies once at startup."""
@@ -139,12 +156,6 @@ class ActionOperations:
         if record.status == "ready":
             claimed = self.store.claim(actor, record.invocation_id)
             if claimed is not None:
-                options = {} if self.limits is None else {
-                    "statement_timeout_ms": self.limits.statement_timeout_ms,
-                    "lock_timeout_ms": self.limits.lock_timeout_ms,
-                    "max_affected_rows": self.limits.max_affected_rows,
-                    "max_output_bytes": self.limits.max_output_bytes,
-                }
                 if resolved.action.effect == "sql":
                     if self._sql_provider is None:
                         record = self.store.reject_before_dispatch(
@@ -152,14 +163,7 @@ class ActionOperations:
                             code="unsupported_capability",
                         )
                     else:
-                        record = self._sql_provider.execute(
-                            actor,
-                            claimed,
-                            store=self.store,
-                            policy=self.policy,
-                            resolve_current=self.resolve,
-                            **options,
-                        )
+                        record = self._sql_provider.execute(actor, claimed)
                 else:
                     options = {} if self.limits is None else {
                         "max_timeout_seconds": self.limits.max_http_timeout_seconds,

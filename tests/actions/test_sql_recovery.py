@@ -25,7 +25,7 @@ def test_crash_before_business_transaction_is_failed_and_stale_worker_fenced(sql
     assert stats == {"recovered": 1}
     saved = case.store.get(case.actor, claimed.invocation_id)
     assert (saved.status, saved.effect_state) == ("failed", "not_applied")
-    late = case.executor().run(case.actor, claimed)
+    late = case.provider().execute(case.actor, claimed)
     assert late == saved
     assert case.price() == Decimal("0.99")
 
@@ -43,7 +43,7 @@ def test_recovery_skips_active_business_transaction_even_after_lease(sql_case):
     sa.event.listen(case.engine, "before_cursor_execute", pause_mutation)
     try:
         with ThreadPoolExecutor(max_workers=1) as workers:
-            future = workers.submit(case.executor().run, case.actor, claimed)
+            future = workers.submit(case.provider().execute, case.actor, claimed)
             try:
                 assert in_transaction.wait(timeout=10)
                 stats = reconciler(case).run_once(ActionActor("tenant-a", "operator"),
@@ -87,12 +87,12 @@ def test_connection_failure_at_commit_is_resolved_from_atomic_ledger(sql_case, m
         return actual_commit(connection)
 
     monkeypatch.setattr(case.engine.dialect, "do_commit", lose_commit_ack)
-    final = case.executor().run(case.actor, claimed)
+    final = case.provider().execute(case.actor, claimed)
     assert final.status == ("succeeded" if commit_applied else "failed")
     assert final.effect_state == ("applied" if commit_applied else "not_applied")
     assert case.price() == Decimal("1.29" if commit_applied else "0.99")
     assert case.store.get(case.actor, claimed.invocation_id).status == final.status
-    assert case.executor().run(case.actor, claimed).status == final.status
+    assert case.provider().execute(case.actor, claimed).status == final.status
     assert case.price() == Decimal("1.29" if commit_applied else "0.99")
 
 
@@ -117,14 +117,14 @@ def test_unavailable_settlement_does_not_report_non_application(sql_case, monkey
         sa.event.listen(case.engine, "before_cursor_execute", unavailable)
         try:
             with pytest.raises(OdaError) as error:
-                case.executor().run(case.actor, claimed)
+                case.provider().execute(case.actor, claimed)
             assert error.value.code == "action_outcome_unknown"
             assert error.value.details["invocation_id"] == str(claimed.invocation_id)
         finally:
             sa.event.remove(case.engine, "before_cursor_execute", unavailable)
     # Once connectivity returns, the committed receipt remains authoritative.
     assert case.store.get(case.actor, claimed.invocation_id).status == "succeeded"
-    assert case.executor().run(case.actor, claimed).status == "succeeded"
+    assert case.provider().execute(case.actor, claimed).status == "succeeded"
     assert case.price() == Decimal("1.29")
 
 

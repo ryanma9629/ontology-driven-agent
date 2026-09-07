@@ -46,7 +46,7 @@ that business state has remained unchanged while awaiting review.
 
 ## PostgreSQL execution and recovery batch
 
-- `SqlActionExecutor` requires the exact PostgreSQL engine used by the ledger.
+- `PostgresSqlActionProvider` requires the exact PostgreSQL engine used by the ledger.
   It executes only a persisted SQL invocation with a matching attempt token.
   A serializable transaction locks the invocation, rechecks current grants,
   approval/preauthorization, schema/binding, immutable intent, and relevant

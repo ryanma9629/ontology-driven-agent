@@ -155,14 +155,19 @@ def sql_case(action_engine, action_store):
             action_store.mark_ready(actor, prepared.invocation_id)
         return action_store.claim(actor, prepared.invocation_id)
 
-    def executor(**options):
-        from oda.abox.actions.sql import SqlActionExecutor
-        return SqlActionExecutor(action_engine, action_store, case.policy,
-                                 resolve_current=lambda *args: case.current, **options)
+    def provider(**options):
+        from oda.abox.actions.sql_provider import PostgresSqlActionProvider
+        return PostgresSqlActionProvider(
+            action_engine,
+            store=action_store,
+            policy=case.policy,
+            resolve_current=lambda *args: case.current,
+            **options,
+        )
 
     def price():
         with action_engine.connect() as conn:
             return conn.exec_driver_sql("SELECT unit_price FROM tracks WHERE track_id = 1").scalar_one()
 
-    case.prepare, case.executor, case.price = prepare, executor, price
+    case.prepare, case.provider, case.price = prepare, provider, price
     return case

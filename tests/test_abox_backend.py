@@ -9,6 +9,7 @@ from oda.abox.backends import ABoxQueryDiagnostics, ABoxSchemaIntrospection
 from oda.abox.backends.relational import PostgresABoxBackend, PostgresABoxIntrospection
 from oda.abox.actions.contracts import ActionActor
 from oda.abox.actions.policy import ActionPolicy
+from oda.abox.actions.store import migrate_action_metadata
 from oda.application.service import OdaService
 from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.abox.modeled_sql.validate import parse_and_validate_modeled_sql
@@ -201,5 +202,86 @@ def test_custom_query_backend_rejects_sql_actions_without_an_action_provider() -
         with pytest.raises(OdaError, match="does not support SQL Actions") as exc_info:
             service.invoke_action(mode="preview", concept="Customer", action="lookup", key=1)
         assert exc_info.value.code == "unsupported_capability"
+    finally:
+        engine.dispose()
+
+
+def test_action_operations_crosses_the_sql_provider_seam_with_only_intent_and_claim() -> None:
+    class ReadOnlyBackend:
+        def compile(self, validated, catalog):
+            raise AssertionError("the Action must be dispatched through the provider")
+
+        def execute(self, compiled, parameters, query_config):
+            raise AssertionError("the Action must be dispatched through the provider")
+
+    class RecordingProvider:
+        def __init__(self) -> None:
+            self.inspections = []
+            self.executions = []
+
+        def inspect(self, resolved, intent):
+            self.inspections.append((resolved, intent))
+            from oda.abox.actions.contracts import ActionInspection
+            return ActionInspection(allowed=True)
+
+        def execute(self, actor, claimed):
+            self.executions.append((actor, claimed))
+            return claimed
+
+    tbox = parse_tbox(
+        {
+            "version": 2,
+            "object_types": {
+                "Customer": {
+                    "description": "A customer.",
+                    "source": "customer",
+                    "key": {"parts": ["customer_id"]},
+                    "title": "customer_id",
+                    "properties": {
+                        "customer_id": {"type": "int", "description": "Identity."},
+                    },
+                    "actions": {
+                        "lookup": {
+                            "description": "Read one customer.",
+                            "effect": "sql",
+                            "sql": {
+                                "write": False,
+                                "statement": "SELECT customer_id FROM customer WHERE customer_id = :id",
+                            },
+                        }
+                    },
+                }
+            },
+        }
+    )
+    engine = sa.create_engine("sqlite+pysqlite:///:memory:")
+    try:
+        migrate_action_metadata(engine)
+        actor = ActionActor("tenant", "service:tenant")
+        provider = RecordingProvider()
+        service = OdaService(
+            tbox,
+            engine,
+            tenant=actor.tenant_id,
+            action_actor=actor,
+            action_policy=ActionPolicy(
+                {actor.principal_id: {"Customer.lookup": {"preview", "execute", "status"}}}
+            ),
+            query_backend=ReadOnlyBackend(),
+            sql_action_provider=provider,
+        )
+
+        prepared = service.invoke_action(
+            mode="preview", concept="Customer", action="lookup", key=1, idempotency_key="provider-seam"
+        )
+        result = service.invoke_action(mode="execute", invocation_id=prepared["invocation_id"])
+
+        assert result["status"] == "running"
+        assert [(resolved.action_id, intent.target_key) for resolved, intent in provider.inspections] == [
+            ("Customer.lookup", {"customer_id": 1})
+        ]
+        assert [(called_actor, str(claimed.invocation_id)) for called_actor, claimed in provider.executions] == [
+            (actor, prepared["invocation_id"])
+        ]
     finally:
         engine.dispose()

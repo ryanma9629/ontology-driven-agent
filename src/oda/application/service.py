@@ -452,11 +452,8 @@ class OdaService:
             policy=self.action_policy,
             limits=self._config.actions,
             emit=self._emit,
-            sql_provider=(
-                sql_action_provider
-                if sql_action_provider is not None
-                else PostgresSqlActionProvider(engine) if query_backend is None else None
-            ),
+            sql_provider=sql_action_provider,
+            sql_provider_factory=PostgresSqlActionProvider if query_backend is None else None,
         )
         if http_adapters is None:
             from ..abox.actions.http import installed_http_adapters

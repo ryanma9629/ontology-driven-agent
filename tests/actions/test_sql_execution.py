@@ -19,7 +19,7 @@ from oda.tbox.model import ParamDef
 def test_sql_commit_records_effect_and_receipt_together(sql_case):
     case = sql_case
     claimed = case.prepare()
-    completed = case.executor().run(case.actor, claimed)
+    completed = case.provider().execute(case.actor, claimed)
     assert completed.status == "succeeded"
     assert case.price() == Decimal("1.29")
     saved = case.store.get(case.actor, claimed.invocation_id)
@@ -37,7 +37,7 @@ def test_two_workers_never_increment_one_invocation_twice(sql_case):
 
     def run(_):
         barrier.wait(timeout=10)
-        return case.executor().run(case.actor, claimed)
+        return case.provider().execute(case.actor, claimed)
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         records = list(workers.map(run, range(2)))
@@ -61,7 +61,7 @@ def test_changed_preconditions_prevent_dispatch(sql_case, change):
         case.policy = ActionPolicy()
     else:
         case.current = replace(case.current, **{"schema_ver" if change == "schema" else "execution_ver": "changed"})
-    failed = case.executor().run(case.actor, claimed)
+    failed = case.provider().execute(case.actor, claimed)
     assert (failed.status, failed.effect_state) == ("failed", "not_applied")
     assert failed.error["code"] in {"action_state_changed", "permission_denied", "schema_drift", "action_precondition_failed"}
     assert case.price() == expected_price
@@ -76,7 +76,7 @@ def test_invalid_result_or_budget_rolls_back_business_write(sql_case, statement)
     case = sql_case
     case.tbox.object_types["Track"].actions["increment_price"].sql.statement = statement
     case.current = resolve_action(case.tbox, "schema-v1", "Track", "increment_price")
-    failed = case.executor().run(case.actor, case.prepare())
+    failed = case.provider().execute(case.actor, case.prepare())
     assert (failed.status, failed.effect_state) == ("failed", "not_applied")
     assert failed.receipt is None
     assert case.price() == Decimal("0.99")
@@ -93,7 +93,7 @@ def test_failure_writing_success_event_rolls_back_business_effect(sql_case):
 
     sa.event.listen(case.engine, "before_cursor_execute", fail_success_event)
     try:
-        failed = case.executor().run(case.actor, claimed)
+        failed = case.provider().execute(case.actor, claimed)
     finally:
         sa.event.remove(case.engine, "before_cursor_execute", fail_success_event)
     assert (failed.status, failed.effect_state) == ("failed", "not_applied")
@@ -103,9 +103,9 @@ def test_failure_writing_success_event_rolls_back_business_effect(sql_case):
 def test_old_completed_receipt_replays_without_current_definition(sql_case):
     case = sql_case
     claimed = case.prepare()
-    first = case.executor().run(case.actor, claimed)
+    first = case.provider().execute(case.actor, claimed)
     case.current = None
-    replay = case.executor().run(case.actor, claimed)
+    replay = case.provider().execute(case.actor, claimed)
     assert replay.receipt == first.receipt
     assert replay.status == "succeeded"
     assert case.price() == Decimal("1.29")
@@ -115,9 +115,9 @@ def test_another_actor_or_attempt_cannot_dispatch(sql_case):
     case = sql_case
     claimed = case.prepare()
     with pytest.raises(OdaError):
-        case.executor().run(ActionActor("tenant-b", case.actor.principal_id), claimed)
+        case.provider().execute(ActionActor("tenant-b", case.actor.principal_id), claimed)
     with pytest.raises(OdaError):
-        case.executor().run(case.actor, replace(claimed, attempt_token=uuid4()))
+        case.provider().execute(case.actor, replace(claimed, attempt_token=uuid4()))
     assert case.price() == Decimal("0.99")
     assert case.store.get(case.actor, claimed.invocation_id).status == "running"
 
@@ -137,7 +137,7 @@ def test_read_action_uses_database_read_only_enforcement(sql_case, mutating_func
     else:
         action.sql.statement = "SELECT unit_price FROM tracks WHERE track_id = :id"
     case.current = resolve_action(case.tbox, "schema-v1", "Track", "increment_price")
-    finished = case.executor().run(case.actor, case.prepare())
+    finished = case.provider().execute(case.actor, case.prepare())
     assert finished.status == ("failed" if mutating_function else "succeeded")
     assert finished.effect_state == "not_applied"
     assert case.price() == Decimal("0.99")
@@ -158,7 +158,7 @@ def test_procedure_reports_reviewed_effect_budget(sql_case):
     action = case.tbox.object_types["Track"].actions["increment_price"]
     action.sql = action.sql.model_copy(update={"statement": None, "procedure": "CALL public.increment_price(:id, :amount, NULL, NULL)"})
     case.current = resolve_action(case.tbox, "schema-v1", "Track", "increment_price")
-    result = case.executor().run(case.actor, case.prepare())
+    result = case.provider().execute(case.actor, case.prepare())
     assert result.status == "succeeded", result.error
     assert result.receipt["result"] == {"unit_price": "1.29"}
     assert result.receipt["affected_rows"] == 1
@@ -167,7 +167,7 @@ def test_procedure_reports_reviewed_effect_budget(sql_case):
 
 def test_output_size_limit_rolls_back_before_commit(sql_case):
     case = sql_case
-    failed = case.executor(max_output_bytes=32).run(case.actor, case.prepare())
+    failed = case.provider(max_output_bytes=32).execute(case.actor, case.prepare())
     assert failed.error["code"] == "action_output_budget_exceeded"
     assert failed.status == "failed"
     assert case.price() == Decimal("0.99")
@@ -182,7 +182,7 @@ def test_unsupported_sql_is_rejected_without_business_effect(sql_case, statement
     case = sql_case
     case.tbox.object_types["Track"].actions["increment_price"].sql.statement = statement
     case.current = resolve_action(case.tbox, "schema-v1", "Track", "increment_price")
-    failed = case.executor().run(case.actor, case.prepare())
+    failed = case.provider().execute(case.actor, case.prepare())
     assert failed.status == "failed"
     assert failed.error["code"] == "action_configuration_error"
     assert case.price() == Decimal("0.99")
@@ -199,7 +199,7 @@ def test_related_membership_change_invalidates_inspection(sql_case):
     claimed = case.prepare()
     with case.engine.begin() as conn:
         conn.exec_driver_sql("INSERT INTO memberships VALUES (1, 7)")
-    failed = case.executor().run(case.actor, claimed)
+    failed = case.provider().execute(case.actor, claimed)
     assert failed.error["code"] == "action_state_changed"
     assert case.price() == Decimal("0.99")
 
@@ -215,7 +215,7 @@ def test_native_postgresql_scalar_outputs_are_serialized_without_weakening_input
         "TIME '12:34:56' AS clock, UUID 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' AS ref"
     )
     case.current = resolve_action(case.tbox, "schema-v1", "Track", "increment_price")
-    completed = case.executor().run(case.actor, case.prepare())
+    completed = case.provider().execute(case.actor, case.prepare())
     assert completed.status == "succeeded", completed.error
     assert completed.receipt["result"] == {
         "day": "2026-09-03", "at": "2026-09-03T12:34:56", "clock": "12:34:56",
@@ -231,7 +231,7 @@ def test_misrouted_non_sql_attempt_cannot_be_marked_not_applied(sql_case):
         conn.execute(sa.text("UPDATE oda.action_invocations SET provider_kind = 'http' WHERE invocation_id = :id"),
                      {"id": str(claimed.invocation_id)})
     with pytest.raises(OdaError, match="SQL"):
-        case.executor().run(case.actor, claimed)
+        case.provider().execute(case.actor, claimed)
     saved = case.store.get(case.actor, claimed.invocation_id)
     assert (saved.status, saved.effect_state) == ("running", "not_started")
 
@@ -259,7 +259,7 @@ def test_inspection_cannot_outlive_dispatch_authorization(sql_case, monkeypatch,
     monkeypatch.setattr(sql_module, "datetime", Clock)
     sa.event.listen(case.engine, "before_cursor_execute", advance_clock)
     try:
-        failed = case.executor().run(case.actor, claimed)
+        failed = case.provider().execute(case.actor, claimed)
     finally:
         sa.event.remove(case.engine, "before_cursor_execute", advance_clock)
     assert (failed.status, failed.effect_state) == ("failed", "not_applied")
@@ -277,7 +277,7 @@ def test_nested_dml_cannot_bypass_the_direct_effect_budget(sql_case):
         "UPDATE tracks SET unit_price = unit_price + :amount WHERE track_id = :id RETURNING unit_price"
     )
     case.current = resolve_action(case.tbox, "schema-v1", "Track", "increment_price")
-    failed = case.executor().run(case.actor, case.prepare())
+    failed = case.provider().execute(case.actor, case.prepare())
     assert failed.status == "failed"
     assert failed.error["code"] == "action_configuration_error"
     assert case.price() == Decimal("0.99")
@@ -293,10 +293,10 @@ def test_statement_timeout_rolls_back_without_retry(sql_case):
     )
     case.current = resolve_action(case.tbox, "schema-v1", "Track", "increment_price")
     claimed = case.prepare()
-    failed = case.executor(statement_timeout_ms=50).run(case.actor, claimed)
+    failed = case.provider(statement_timeout_ms=50).execute(case.actor, claimed)
     assert (failed.status, failed.effect_state) == ("failed", "not_applied")
     assert case.price() == Decimal("0.99")
-    assert case.executor().run(case.actor, claimed).status == "failed"
+    assert case.provider().execute(case.actor, claimed).status == "failed"
     assert case.price() == Decimal("0.99")
 
 
@@ -317,7 +317,7 @@ def test_revoked_preauthorization_cannot_use_unreviewed_ready_record(sql_case):
     case = sql_case
     claimed = case.prepare()
     case.policy = ActionPolicy({case.actor.principal_id: {"Track.increment_price": {"execute"}}})
-    failed = case.executor().run(case.actor, claimed)
+    failed = case.provider().execute(case.actor, claimed)
     assert failed.status == "failed"
     assert failed.error["code"] == "permission_denied"
     assert case.price() == Decimal("0.99")
@@ -328,7 +328,7 @@ def test_trusted_approval_allows_execution_without_preauthorization(sql_case):
     case.policy = ActionPolicy({case.actor.principal_id: {"Track.increment_price": {"execute"}}})
     claimed = case.prepare(approved=True)
     assert case.price() == Decimal("0.99")
-    succeeded = case.executor().run(case.actor, claimed)
+    succeeded = case.provider().execute(case.actor, claimed)
     assert succeeded.status == "succeeded"
     assert succeeded.reviewed_by == "reviewer"
     assert case.price() == Decimal("1.29")

@@ -17,8 +17,8 @@ from .store import InvocationStore
 from .validation import inspection_fingerprint, request_fingerprint, validate_intent, validate_outputs
 
 
-class SqlActionExecutor:
-    """Runs a previously claimed invocation; never claims or retries a mutation."""
+class _PostgresSqlExecution:
+    """Provider-private PostgreSQL execution for one previously claimed invocation."""
 
     def __init__(
         self, engine: sa.Engine, store: InvocationStore, policy: ActionPolicy, *,
