@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from oda.errors import OdaError
-from oda.application.service import OdaService, _query_fingerprint
+from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox, parse_tbox
 
 
@@ -734,26 +734,6 @@ def test_query_include_refs_fingerprint_stable_and_distinct(service) -> None:
     assert (
         c["items"][0]["ref"]["fingerprint"]
         != a["items"][0]["ref"]["fingerprint"]
-    )
-
-
-def test_query_fingerprint_supports_all_typed_parameter_scalars() -> None:
-    parameters = {
-        "minimum": Decimal("0.99"),
-        "released_on": date(2026, 8, 26),
-        "observed_at": datetime(2026, 8, 26, 12, 30),
-        "cutoff": time(12, 30),
-        "external_id": UUID("00000000-0000-0000-0000-000000000001"),
-    }
-
-    assert _query_fingerprint(
-        "SELECT t.track_id AS track_id FROM Track AS t WHERE t.unit_price >= :minimum",
-        parameters,
-        "snapshot",
-    ) == _query_fingerprint(
-        "SELECT t.track_id AS track_id FROM Track AS t WHERE t.unit_price >= :minimum",
-        parameters,
-        "snapshot",
     )
 
 

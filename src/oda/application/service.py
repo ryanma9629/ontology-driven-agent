@@ -6,35 +6,27 @@ is applied at the transport layer (``oda.transport.rest.envelope``).
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Literal, Mapping, Optional
+from typing import Any, Callable, Literal, Optional
 
 import httpx
 import sqlalchemy as sa
-from pydantic_core import to_jsonable_python
-
 from ..abox.actions.operations import ActionOperations, to_public_result
 from ..abox.actions.contracts import ActionActor, InvokeActionRequest
 from ..abox.actions.policy import ActionPolicy
 from ..abox.actions.sql_provider import PostgresSqlActionProvider, SqlActionProvider
 from ..abox.backends.base import (
     ABoxBackend,
-    ABoxQueryDiagnostics,
     ABoxSchemaIntrospection,
-    CompiledABoxQuery,
 )
 from ..abox.backends.relational import PostgresABoxBackend, PostgresABoxIntrospection
 from ..abox.exploration import ExplorationOperations
 from ..abox.modeled_sql.authoring import ModeledSqlAuthoring
 from ..abox.modeled_sql.catalog import compile_semantic_catalog
-from ..abox.modeled_sql.execute import ExecutedModeledQuery
-from ..abox.modeled_sql.validate import ValidatedModeledQuery, parse_and_validate_modeled_sql
-from ..context.digest import build_digest
+from ..abox.modeled_sql.operations import ModeledQueryOperations
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash
 from ..context.recall.embed import Embedder
 from ..context.relate import relate_paths, summarize
@@ -151,15 +143,18 @@ class OdaService:
             ContextVar("oda_scoped_listener", default=None)
         )
         self._init_lock = threading.Lock()  # parallel tool calls share init paths
-        # This identity token is never accepted by the public ``query`` API.
-        # Only the fixed exploration callback below can opt into the narrowly
-        # scoped root-key aggregate capability.
-        self._exploration_query_token = object()
+        self._queries = ModeledQueryOperations(
+            catalog=self.semantic_catalog,
+            backend=self._abox_backend,
+            config=self._config,
+            snapshot_hash=self.snapshot_hash,
+            emit=self._emit,
+        )
         self._exploration = ExplorationOperations(
             tbox=self.tbox,
             catalog=self.semantic_catalog,
             authoring=self._authoring,
-            query_modeled_sql=self._execute_exploration_modeled_sql,
+            query_modeled_sql=self._queries._execute_exploration,
             config=self._config,
             emit=self._emit,
         )
@@ -455,80 +450,6 @@ class OdaService:
 
     # -- query ----------------------------------------------------------
 
-    def _compile_modeled_sql(
-        self,
-        sql: str,
-        parameters: Mapping[str, object] | None = None,
-        *,
-        _exploration_token: object | None = None,
-    ) -> tuple[ValidatedModeledQuery, CompiledABoxQuery]:
-        """Compile caller text without database I/O; capability objects stay private."""
-        values: Mapping[str, object] = {} if parameters is None else parameters
-        try:
-            validated = parse_and_validate_modeled_sql(
-                sql,
-                values,
-                self.semantic_catalog,
-                self._config.query,
-                _allows_internal_exploration_keys=(
-                    _exploration_token is self._exploration_query_token
-                ),
-                _reject_caller_internal_vocabulary=(
-                    _exploration_token is not self._exploration_query_token
-                ),
-            )
-        except OdaError as exc:
-            exc.details = {"failure_stage": "semantic_validation", **(exc.details or {})}
-            raise
-        try:
-            compiled = self._abox_backend.compile(validated, self.semantic_catalog)
-        except OdaError as exc:
-            exc.details = {"failure_stage": "physical_compilation", **(exc.details or {})}
-            raise
-        return validated, compiled
-
-    def _physical_diagnostics(self, compiled: CompiledABoxQuery) -> str:
-        """Return backend diagnostics only when that optional capability exists."""
-        if isinstance(self._abox_backend, ABoxQueryDiagnostics):
-            return self._abox_backend.diagnostic_sql(compiled) or ""
-        return ""
-
-    def _execute_modeled_sql(
-        self,
-        sql: str,
-        parameters: Mapping[str, object] | None = None,
-        *,
-        _exploration_token: object | None = None,
-    ) -> tuple[str, str, ExecutedModeledQuery, Mapping[str, object]]:
-        """Execute compiler-owned exploration through the same safety pipeline."""
-        validated, compiled = self._compile_modeled_sql(
-            sql, parameters, _exploration_token=_exploration_token,
-        )
-        result = self._abox_backend.execute(
-            compiled,
-            validated.bound_parameters,
-            self._config.query,
-        )
-        return (
-            validated.ast.sql(dialect="", pretty=False),
-            self._physical_diagnostics(compiled),
-            result,
-            validated.bound_parameters,
-        )
-
-    def _execute_exploration_modeled_sql(
-        self,
-        sql: str,
-        parameters: Mapping[str, object] | None = None,
-    ) -> tuple[str, str, ExecutedModeledQuery]:
-        """Run catalog-generated exploration SQL with its private capability."""
-        canonical_sql, physical_sql, result, _ = self._execute_modeled_sql(
-            sql,
-            parameters,
-            _exploration_token=self._exploration_query_token,
-        )
-        return canonical_sql, physical_sql, result
-
     def query(
         self,
         sql: str,
@@ -539,95 +460,15 @@ class OdaService:
         mode: Literal["execute", "validate"] = "execute",
         expected_schema_ver: str | None = None,
     ) -> dict:
-        """Execute or statically validate one catalog-pinned Modeled SQL statement.
-
-        The façade deliberately accepts only SQL text and separately bound values.
-        Parsed, validated, and rewritten capability objects stay internal to this
-        service so callers cannot bypass the semantic read profile.
-        """
-        if mode not in ("execute", "validate"):
-            raise OdaError("validation_error", "query mode must be execute or validate")
-        if expected_schema_ver is not None and expected_schema_ver != self.snapshot_hash:
-            raise OdaError(
-                "schema_version_mismatch",
-                "The expected ontology version does not match the active catalog.",
-                "Re-read the ontology and author the query against its current schema_ver.",
-                {"failure_stage": "schema_precondition", "repair_class": "schema_mapping_required",
-                 "schema_ver": self.snapshot_hash},
-            )
-        validated, compiled = self._compile_modeled_sql(sql, parameters)
-        columns = [
-            {"name": label, "type": validated.output_types[label]}
-            for label in validated.output_labels
-        ]
-        if mode == "validate":
-            return {
-                "mode": "validate", "valid": True, "validation_scope": "static",
-                "schema_ver": self.snapshot_hash, "columns": columns,
-                "effective_limit": compiled.effective_limit,
-            }
-        bound_parameters = validated.bound_parameters
-        canonical_sql = validated.ast.sql(dialect="", pretty=False)
-        physical_sql = self._physical_diagnostics(compiled)
-        result = self._abox_backend.execute(compiled, bound_parameters, self._config.query)
-        from ..runtime.metrics import get_metrics
-        from ..runtime.tracing import get_tracer
-
-        get_metrics().inc(
-            "oda_query_rows_total", value=len(result.items), tool="query_abox"
+        """Execute or statically validate one catalog-pinned Modeled SQL statement."""
+        return self._queries.query(
+            sql,
+            parameters,
+            digest=digest,
+            include_refs=include_refs,
+            mode=mode,
+            expected_schema_ver=expected_schema_ver,
         )
-        for reason in result.truncation_reasons:
-            get_metrics().inc(
-                "oda_query_truncations_total", reason=reason.partition(":")[0]
-            )
-        self._emit(
-            "query_abox",
-            modeled_sql=canonical_sql,
-            physical_sql=physical_sql,
-            rows=len(result.items),
-            truncated=result.truncated,
-            items=result.items,
-        )
-        with get_tracer().start_as_current_span("service:query") as span:
-            span.set_attribute("rows", len(result.items))
-            span.set_attribute("truncated", result.truncated)
-            span.set_attribute("oda.rows", len(result.items))
-            span.set_attribute("oda.truncated", result.truncated)
-            span.set_attribute("oda.truncation_reasons", result.truncation_reasons)
-            response = {
-                "items": result.items,
-                "truncated": result.truncated,
-                "metadata": {
-                    "schema_ver": self.snapshot_hash,
-                    "columns": columns,
-                    "effective_limit": compiled.effective_limit,
-                    "truncation_reasons": list(result.truncation_reasons),
-                    "reference_level": (
-                        "none" if not include_refs else "row" if result.keys is not None else "query"
-                    ),
-                },
-            }
-            if include_refs:
-                # answer-level attribution: query fingerprint + schema version,
-                # with per-row instance keys for row-level results
-                ref = {
-                    "fingerprint": _query_fingerprint(canonical_sql, bound_parameters, self.snapshot_hash),
-                    "schema_ver": self.snapshot_hash,
-                }
-                if result.keys is not None:
-                    response["items"] = [
-                        {**item, "ref": {**ref, "row_key": key}}
-                        for item, key in zip(result.items, result.keys)
-                    ]
-                else:
-                    response["ref"] = ref
-            if digest:
-                dc = self._config.digest
-                response["digest"] = build_digest(
-                    result.items, result.truncated,
-                    max_distinct=dc.max_distinct, max_values=dc.max_values,
-                )
-            return response
 
     # -- actions --------------------------------------------------------
 
@@ -701,22 +542,3 @@ class OdaService:
                 for name, description in self.tbox.domains.items()
             ]
         }
-
-
-def _query_fingerprint(
-    sql: str,
-    parameters: Mapping[str, object],
-    snapshot_hash: str,
-) -> str:
-    """Fingerprint canonical Modeled SQL, values, and its T-Box snapshot."""
-    canonical = json.dumps(
-        {
-            "sql": sql,
-            "parameters": to_jsonable_python(parameters),
-            "snapshot_hash": snapshot_hash,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]

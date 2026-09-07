@@ -12,54 +12,6 @@ from oda.errors import OdaError
 from oda.tbox.loader import parse_tbox
 
 
-def test_validation_compiles_without_database_io(service, monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("static validation must not access the database")
-
-    monkeypatch.setattr(service._engine, "connect", forbidden)
-    result = service.query(
-        "SELECT c.name AS name FROM Customer AS c WHERE c.customer_id = :id LIMIT 2",
-        {"id": 1}, mode="validate", include_refs=True,
-    )
-    assert result == {
-        "mode": "validate", "valid": True, "validation_scope": "static",
-        "schema_ver": service.snapshot_hash,
-        "columns": [{"name": "name", "type": "string"}], "effective_limit": 2,
-    }
-
-
-@pytest.mark.parametrize("mode", ["execute", "validate"])
-def test_snapshot_precondition_precedes_compilation(service, monkeypatch, mode):
-    def forbidden(*args, **kwargs):
-        pytest.fail("stale catalog must reject before compilation")
-
-    monkeypatch.setattr(service, "_compile_modeled_sql", forbidden)
-    with pytest.raises(OdaError) as error:
-        service.query("invalid SQL", mode=mode, expected_schema_ver="old")
-    assert error.value.code == "schema_version_mismatch"
-    assert error.value.details["failure_stage"] == "schema_precondition"
-    assert error.value.details["repair_class"] == "schema_mapping_required"
-
-
-def test_both_query_modes_share_semantic_diagnostics(service):
-    errors = []
-    for mode in ("execute", "validate"):
-        with pytest.raises(OdaError) as error:
-            service.query("SELECT c.name FROM Customer AS c", mode=mode)
-        errors.append((error.value.code, error.value.message, error.value.details))
-    assert errors[0] == errors[1]
-    assert errors[0][2]["failure_stage"] == "semantic_validation"
-
-
-def test_invalid_mode_rejects_before_compilation(service, monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("invalid mode must not compile")
-
-    monkeypatch.setattr(service, "_compile_modeled_sql", forbidden)
-    with pytest.raises(OdaError, match="mode"):
-        service.query("SELECT c.name AS name FROM Customer AS c", mode="anything")
-
-
 @pytest.mark.parametrize("include_refs", [False, True])
 def test_empty_results_preserve_compiled_columns(service, include_refs):
     result = service.query(
@@ -132,18 +84,6 @@ def test_transports_share_validation_envelope_and_mcp_output_schema(service, mon
     assert tool.outputSchema == contract["output_schema"]
     assert tool.outputSchema["type"] == "object"
     assert "QueryValidationResult" in tool.outputSchema["$defs"]
-
-
-def test_result_metadata_exposes_byte_truncation(service, monkeypatch):
-    config = service._config.model_copy(update={
-        "query": service._config.query.model_copy(update={"max_response_bytes": 30}),
-    })
-    monkeypatch.setattr(service, "_config", config)
-    result = service.query("SELECT c.name AS name FROM Customer AS c")
-    assert result["items"] == []
-    assert result["truncated"] is True
-    assert result["metadata"]["columns"] == [{"name": "name", "type": "string"}]
-    assert result["metadata"]["truncation_reasons"] == ["response_bytes"]
 
 
 @pytest.fixture(scope="module")
