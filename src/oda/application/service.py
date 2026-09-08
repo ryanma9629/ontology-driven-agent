@@ -6,8 +6,6 @@ is applied at the transport layer (``oda.transport.rest.envelope``).
 
 from __future__ import annotations
 
-import math
-import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Literal, Optional
@@ -29,6 +27,7 @@ from ..abox.modeled_sql.catalog import compile_semantic_catalog
 from ..abox.modeled_sql.operations import ModeledQueryOperations
 from ..context.recall import HashEmbedder, RecallIndex, tbox_hash
 from ..context.recall.embed import Embedder
+from ..context.recall.operations import RecallOperations
 from ..context.relate import relate_paths, summarize
 from ..context.recall.index import OntologyKind
 from ..errors import OdaError
@@ -39,45 +38,6 @@ from ..tbox.model import TBox
 from .admission import AdmissionController
 from .control_plane import ControlPlane, PostgresControlPlane
 from .feedback import FeedbackOperations
-
-
-def _recall_int(value: Any, field: str) -> Optional[int]:
-    """Normalize raw LLM integer arguments before they reach RecallIndex."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise OdaError("validation_error", f"{field} must be an integer")
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError as exc:
-            raise OdaError("validation_error", f"{field} must be an integer") from exc
-    raise OdaError("validation_error", f"{field} must be an integer")
-
-
-def _recall_float(value: Any, field: str) -> Optional[float]:
-    """Normalize raw LLM numeric arguments before they reach RecallIndex."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise OdaError("validation_error", f"{field} must be a number")
-    if isinstance(value, (int, float)):
-        normalized = float(value)
-    elif isinstance(value, str):
-        try:
-            normalized = float(value.strip())
-        except ValueError as exc:
-            raise OdaError("validation_error", f"{field} must be a number") from exc
-    else:
-        raise OdaError("validation_error", f"{field} must be a number")
-    if not math.isfinite(normalized):
-        raise OdaError("validation_error", f"{field} must be a finite number")
-    return normalized
-
 
 class OdaService:
     """Owns one T-Box, its A-Box query backend, and the control-plane services."""
@@ -137,12 +97,17 @@ class OdaService:
             hard_cap=rc.hard_cap,
             top_k=rc.top_k,
         )
-        self._indexed = False
+        self._recall_operations = RecallOperations(
+            tbox=self.tbox,
+            snapshot_hash=self.snapshot_hash,
+            index=self._recall,
+            config=rc,
+            emit=self._emit,
+        )
         self._listener: Optional[Callable[[str, dict], None]] = None
         self._scoped_listener: ContextVar[Optional[Callable[[str, dict], None]]] = (
             ContextVar("oda_scoped_listener", default=None)
         )
-        self._init_lock = threading.Lock()  # parallel tool calls share init paths
         self._queries = ModeledQueryOperations(
             catalog=self.semantic_catalog,
             backend=self._abox_backend,
@@ -274,12 +239,9 @@ class OdaService:
 
     # -- recall ---------------------------------------------------------
 
-    def _ensure_indexed(self) -> None:
-        if not self._indexed:
-            with self._init_lock:
-                if not self._indexed:
-                    self._recall.index_tbox(self.tbox, self.snapshot_hash)
-                    self._indexed = True
+    def ensure_recall_indexed(self) -> None:
+        """Build this service's T-Box recall index when it is first needed."""
+        self._recall_operations.ensure_indexed()
 
     def recall(
         self,
@@ -290,60 +252,19 @@ class OdaService:
         token_budget: Optional[int] = None,
         kinds: Optional[list[str]] = None,
     ) -> dict:
-        if not isinstance(query, str):
-            raise OdaError("validation_error", "query must be a string")
-        if domain is not None and not isinstance(domain, str):
-            raise OdaError("validation_error", "domain must be a string")
-        if kinds is not None and (not isinstance(kinds, list) or any(not isinstance(kind, str) for kind in kinds)):
-            raise OdaError("validation_error", "kinds must be a list of strings")
-        top_k = _recall_int(top_k, "top_k")
-        threshold = _recall_float(threshold, "threshold")
-        token_budget = _recall_int(token_budget, "token_budget")
-        rc = self._config.recall
-        if top_k is None:
-            top_k = rc.top_k
-        if threshold is None:
-            threshold = rc.threshold
-        if token_budget is None:
-            token_budget = rc.token_budget
-        self._ensure_indexed()
-        result = self._recall.recall(
-            self.tbox,
-            self.snapshot_hash,
-            query,
-            top_k=top_k,
-            domain=domain,
-            threshold=threshold,
-            token_budget=token_budget,
-            kinds=kinds,
+        return self._recall_operations.recall(
+            query, top_k, domain, threshold, token_budget, kinds
         )
-        from ..runtime.metrics import get_metrics
-        from ..runtime.tracing import get_tracer
 
-        metrics = get_metrics()
-        metrics.inc("oda_recall_cards_total", value=len(result.cards), tool="find_ontology_entities")
-        metrics.inc("oda_recall_exact_total", value=result.exact_matches, tool="find_ontology_entities")
-        with get_tracer().start_as_current_span("service:recall") as span:
-            span.set_attribute("cards", len(result.cards))
-            span.set_attribute("exact_matches", result.exact_matches)
-            cards = [
-                {
-                    "kind": card.kind,
-                    "name": card.name,
-                    "domains": list(card.domains),
-                    "description": card.description,
-                    "payload": card.payload,
-                    "score": card.score,
-                }
-                for card in result.cards
-            ]
-            self._emit(
-                "find_ontology_entities", query=query, cards=cards, exact=result.exact_matches
-            )
-            return {
-                "cards": cards, "exact_matches": result.exact_matches,
-                "schema_ver": self.snapshot_hash,
-            }
+    def evaluate_recall(
+        self,
+        golden: list[dict],
+        *,
+        k: int = 3,
+        threshold: float | None = None,
+    ):
+        """Evaluate golden recall queries against this service's T-Box snapshot."""
+        return self._recall_operations.evaluate(golden, k=k, threshold=threshold)
 
     # -- sample --------------------------------------------------------
 

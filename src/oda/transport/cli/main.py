@@ -363,7 +363,7 @@ def _run_index(args: argparse.Namespace) -> int:
     from ...context.recall.snapshots import register
 
     service = _make_service(args)
-    service._ensure_indexed()
+    service.ensure_recall_indexed()
     register(service._engine, service.snapshot_hash)
     print(
         f"\u2713 indexed snapshot {service.snapshot_hash[:12]}\u2026 "
@@ -404,17 +404,10 @@ def _run_eval_recall(args: argparse.Namespace) -> int:
     _require_dsn(args, _EVAL_PARSER)
     import yaml
 
-    from ...context.recall.eval import evaluate
-
     with open(args.golden, encoding="utf-8") as handle:
         golden = yaml.safe_load(handle) or []
     service = _make_service(args)
-    service._ensure_indexed()
-
-    def recall_fn(query: str, top_k: int) -> list[dict]:
-        return service.recall(query, top_k=top_k, threshold=args.threshold)["cards"]
-
-    result = evaluate(golden, recall_fn, k=args.k)
+    result = service.evaluate_recall(golden, k=args.k, threshold=args.threshold)
     for item in result.queries:
         print(
             f"{item.query!r:28} p@{args.k}={item.precision_at_k:.2f} "

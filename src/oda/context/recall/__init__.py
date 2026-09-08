@@ -10,6 +10,7 @@ from .index import (
     RecallResult,
     tbox_hash,
 )
+from .operations import RecallOperations
 
 __all__ = [
     "ConceptCard",
@@ -18,6 +19,7 @@ __all__ = [
     "OpenAIEmbedder",
     "RecallError",
     "RecallIndex",
+    "RecallOperations",
     "RecallResult",
     "embedder_from_env",
     "tbox_hash",
