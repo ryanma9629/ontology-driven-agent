@@ -12,10 +12,11 @@ from typing import Any, Callable, Literal, Optional
 
 import httpx
 import sqlalchemy as sa
-from ..abox.actions.operations import ActionOperations, to_public_result
+from ..abox.actions.operations import ActionInvocationOperations
 from ..abox.actions.contracts import ActionActor, InvokeActionRequest
 from ..abox.actions.policy import ActionPolicy
 from ..abox.actions.sql_provider import PostgresSqlActionProvider, SqlActionProvider
+from ..abox.actions.store import InvocationStore
 from ..abox.backends.base import (
     ABoxBackend,
     ABoxSchemaIntrospection,
@@ -124,25 +125,38 @@ class OdaService:
             emit=self._emit,
         )
         self._introspection = RuleIntrospection(self.tbox)
-        self._actions = ActionOperations(
+        if http_adapters is None:
+            from ..abox.actions.http import installed_http_adapters
+
+            http_adapters = installed_http_adapters()
+        action_store = InvocationStore(self._engine)
+        self._actions = ActionInvocationOperations(
             tbox=self.tbox,
             schema_ver=self.snapshot_hash,
-            engine=self._engine,
             tenant=self._tenant,
+            store=action_store,
             policy=self.action_policy,
             limits=self._config.actions,
             emit=self._emit,
             sql_provider=sql_action_provider,
-            sql_provider_factory=PostgresSqlActionProvider if query_backend is None else None,
+            http_client=http_client or httpx.Client(follow_redirects=False),
+            http_secrets=http_secrets,
+            http_adapters=http_adapters,
         )
-        if http_adapters is None:
-            from ..abox.actions.http import installed_http_adapters
-            http_adapters = installed_http_adapters()
-        self._actions.configure_http(
-            client=http_client or httpx.Client(follow_redirects=False),
-            secrets=http_secrets,
-            adapters=http_adapters,
-        )
+        if sql_action_provider is None and query_backend is None:
+            action_limits = self._config.actions
+            self._actions.configure_sql_provider(
+                PostgresSqlActionProvider(
+                    self._engine,
+                    store=action_store,
+                    policy=self.action_policy,
+                    resolve_current=self._actions.resolve,
+                    statement_timeout_ms=action_limits.statement_timeout_ms,
+                    lock_timeout_ms=action_limits.lock_timeout_ms,
+                    max_affected_rows=action_limits.max_affected_rows,
+                    max_output_bytes=action_limits.max_output_bytes,
+                )
+            )
         self._feedback = FeedbackOperations(
             engine=self._engine,
             tenant=self._tenant,
@@ -401,32 +415,17 @@ class OdaService:
             raise OdaError("validation_error", "Action request exceeds its input budget")
         return self._actions.invoke(request, _actor or self.action_identity).model_dump(mode="json")
 
-    def _require_action_reviewer(self, actor: ActionActor) -> None:
-        if actor.tenant_id != self._tenant:
-            raise OdaError("permission_denied", "Action tenant does not match this service")
-        self.action_policy.require_review(actor, "Action invocations")
-
     def review_action_invocation(self, invocation_id, *, actor: ActionActor) -> dict:
-        self._require_action_reviewer(actor)
-        record = self._actions.store.get_for_review(actor.tenant_id, invocation_id)
-        return {**to_public_result(record, mode="status").model_dump(mode="json"),
-                "requester": record.actor.principal_id, "args": record.args}
+        return self._actions.review(actor, invocation_id)
 
     def list_action_invocations(self, *, actor: ActionActor, status=None, limit=100) -> list[dict]:
-        self._require_action_reviewer(actor)
-        records = self._actions.store.list_for_review(actor.tenant_id, status=status, limit=limit)
-        return [{**to_public_result(record, mode="status").model_dump(mode="json"),
-                 "requester": record.actor.principal_id, "args": record.args} for record in records]
+        return self._actions.list_for_review(actor, status=status, limit=limit)
 
     def decide_action_invocation(self, invocation_id, decision: str, *, actor: ActionActor) -> dict:
-        self._require_action_reviewer(actor)
-        record = self._actions.approvals.decide(actor, invocation_id, decision)
-        return to_public_result(record, mode="status").model_dump(mode="json")
+        return self._actions.decide(actor, invocation_id, decision)
 
     def reconcile_http_actions(self, *, actor: ActionActor, now=None, limit: int = 100) -> dict[str, int]:
         """Trusted host/operations hook; never exposed through invoke_action."""
-        if actor.tenant_id != self._tenant:
-            raise OdaError("permission_denied", "Action tenant does not match this service")
         return self._actions.reconcile_http(actor, now=now, limit=limit)
 
     # -- feedback (SPEC §13: recall quality loop) -----------------------

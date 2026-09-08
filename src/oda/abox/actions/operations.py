@@ -9,53 +9,83 @@ from ...errors import OdaError
 from .contracts import ActionActor, ActionInspection, ActionPreview, ActionResult, InvocationRecord, InvokeActionRequest
 from .http import HttpActionAdapter, HttpActionExecutor, HttpReconciler
 from .policy import ActionPolicy, ApprovalService
-from .sql_provider import SqlActionProvider, SqlActionProviderFactory
+from .sql_provider import SqlActionProvider
 from .store import InvocationStore
 from .validation import resolve_action, validate_intent, validate_replay
 
 
-class ActionOperations:
-    def __init__(self, *, tbox, schema_ver: str, engine: sa.Engine, tenant: str,
-                 policy: ActionPolicy, emit: Callable, limits=None,
-                 sql_provider: SqlActionProvider | None = None,
-                 sql_provider_factory: SqlActionProviderFactory | None = None) -> None:
-        self.tbox, self.schema_ver, self.tenant = tbox, schema_ver, tenant
-        self.store, self.policy, self.emit = InvocationStore(engine), policy, emit
-        self.limits = limits
-        self.http_client = None
-        self.http_secrets: dict[str, str] = {}
-        self.http_adapters: dict[str, HttpActionAdapter] = {}
-        self.approvals = ApprovalService(policy, self.store, resolve_current=self.resolve)
-        options = {} if limits is None else {
-            "statement_timeout_ms": limits.statement_timeout_ms,
-            "lock_timeout_ms": limits.lock_timeout_ms,
-            "max_affected_rows": limits.max_affected_rows,
-            "max_output_bytes": limits.max_output_bytes,
-        }
-        self._sql_provider = sql_provider or (
-            sql_provider_factory(
-                engine,
-                store=self.store,
-                policy=self.policy,
-                resolve_current=self.resolve,
-                **options,
-            )
-            if sql_provider_factory is not None
-            else None
-        )
+class ActionInvocationOperations:
+    """Coordinate one tenant's durable Action Invocation lifecycle."""
 
-    def configure_http(self, *, client, secrets=None, adapters=None) -> None:
-        """Install deployment-owned HTTP provider dependencies once at startup."""
-        self.http_client = client
-        self.http_secrets = dict(secrets or {})
-        self.http_adapters = dict(adapters or {})
+    def __init__(
+        self,
+        *,
+        tbox,
+        schema_ver: str,
+        tenant: str,
+        store: InvocationStore,
+        policy: ActionPolicy,
+        emit: Callable,
+        limits=None,
+        sql_provider: SqlActionProvider | None = None,
+        http_client=None,
+        http_secrets=None,
+        http_adapters=None,
+    ) -> None:
+        self.tbox, self.schema_ver, self.tenant = tbox, schema_ver, tenant
+        self.store, self.policy, self.emit = store, policy, emit
+        self.limits = limits
+        self.http_client = http_client
+        self.http_secrets: dict[str, str] = dict(http_secrets or {})
+        self.http_adapters: dict[str, HttpActionAdapter] = dict(http_adapters or {})
+        self._approvals = ApprovalService(policy, store, resolve_current=self.resolve)
+        self._sql_provider = sql_provider
+
+    def configure_sql_provider(self, provider: SqlActionProvider) -> None:
+        """Install the deployment-owned SQL provider during service composition."""
+        self._sql_provider = provider
 
     def reconcile_http(self, actor: ActionActor, *, now=None, limit: int = 100) -> dict[str, int]:
         """Trusted operational API; it is deliberately not an Agent tool."""
+        self._require_tenant(actor)
         return HttpReconciler(
             self.store.engine, self.store, self.policy, resolve_current=self.resolve,
             adapters=self.http_adapters,
         ).run_once(actor, now=now, limit=limit)
+
+    def review(self, actor: ActionActor, invocation_id) -> dict:
+        self._require_reviewer(actor)
+        record = self.store.get_for_review(actor.tenant_id, invocation_id)
+        return {
+            **to_public_result(record, mode="status").model_dump(mode="json"),
+            "requester": record.actor.principal_id,
+            "args": record.args,
+        }
+
+    def list_for_review(self, actor: ActionActor, *, status=None, limit: int = 100) -> list[dict]:
+        self._require_reviewer(actor)
+        records = self.store.list_for_review(actor.tenant_id, status=status, limit=limit)
+        return [
+            {
+                **to_public_result(record, mode="status").model_dump(mode="json"),
+                "requester": record.actor.principal_id,
+                "args": record.args,
+            }
+            for record in records
+        ]
+
+    def decide(self, actor: ActionActor, invocation_id, decision: str) -> dict:
+        self._require_reviewer(actor)
+        record = self._approvals.decide(actor, invocation_id, decision)
+        return to_public_result(record, mode="status").model_dump(mode="json")
+
+    def _require_reviewer(self, actor: ActionActor) -> None:
+        self._require_tenant(actor)
+        self.policy.require_review(actor, "Action invocations")
+
+    def _require_tenant(self, actor: ActionActor) -> None:
+        if actor.tenant_id != self.tenant:
+            raise OdaError("permission_denied", "Action tenant does not match this service")
 
     def resolve(self, tenant, concept, action):
         if tenant != self.tenant:
@@ -69,8 +99,7 @@ class ActionOperations:
         return resolve_action(self.tbox, self.schema_ver, concept, action, adapter_version=adapter_version)
 
     def invoke(self, request: InvokeActionRequest, actor: ActionActor) -> ActionResult:
-        if actor.tenant_id != self.tenant:
-            raise OdaError("permission_denied", "Action tenant does not match this service")
+        self._require_tenant(actor)
         try:
             result = self._invoke(request, actor)
             self.emit("invoke_action", mode=request.mode, action=result.action,
@@ -209,3 +238,7 @@ def to_public_result(record: InvocationRecord, *, mode, now=None) -> ActionResul
                                   ("pending" if status == "pending_approval" else "not_requested")},
                         preview=preview, result=receipt.get("result"),
                         result_available=bool(receipt.get("result_available")), error=record.error, next_step=next_step)
+
+
+# Kept as an alias for callers of the canonical pre-lifecycle import path.
+ActionOperations = ActionInvocationOperations
