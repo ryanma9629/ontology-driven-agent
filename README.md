@@ -71,6 +71,20 @@ bash examples/chinook/eval-demo.sh \
 
 Detailed Chinook setup: [examples/chinook/README.md](examples/chinook/README.md).
 
+## Deploy the full service with Chinook
+
+For a new Docker host, use the interactive deployment wizard. It deploys the
+REST service, Streamable HTTP MCP service, durable Action metadata, and Recall;
+Chinook is the default example T-Box/A-Box.
+
+```bash
+bash scripts/deploy-chinook-wizard.sh
+```
+
+The wizard writes deployment values and secrets to `.env.chinook-deploy`, which
+is ignored by git. Both network services bind to `127.0.0.1`; put them behind
+an authenticated reverse proxy before exposing them outside the host.
+
 ## Mount Oda as an MCP server
 
 Generate a client config from the current repository:
