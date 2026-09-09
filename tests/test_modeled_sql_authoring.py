@@ -126,6 +126,57 @@ def test_recipe_composes_public_link_paths_with_fanout_safeguards() -> None:
     assert "customer_id" not in str(recipe)
 
 
+def test_multi_model_aggregate_requires_a_public_link_path() -> None:
+    authoring, _ = _authoring()
+
+    with pytest.raises(OdaError, match="multi_model_aggregate requires"):
+        authoring.recipe("multi_model_aggregate", "Customer")
+
+    recipe = authoring.recipe(
+        "multi_model_aggregate",
+        "Customer",
+        link_path=["invoices", "lines", "track", "genre"],
+    )
+
+    assert recipe["template"] == (
+        "SELECT <group_alias>.<group_property> AS group_value,\n"
+        "       SUM(<measure_alias>.<measure_property>) AS metric\n"
+        "FROM Customer AS customer JOIN Invoice AS invoice ON customer.invoices = invoice "
+        "JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line "
+        "JOIN Track AS track ON invoice_line.track = track JOIN Genre AS genre ON track.genre = genre\n"
+        "GROUP BY <group_alias>.<group_property>\n"
+        "ORDER BY metric DESC\n"
+        "LIMIT 20"
+    )
+    assert recipe["path_context"]["fanout"]["root_to_many_links"] == ["invoices", "lines"]
+    assert recipe["evidence_requirements"][0]["concept"] == "<measure_model>"
+    assert recipe["evidence_requirements"][1]["concept"] == "<group_model>"
+
+
+def test_segmented_aggregate_returns_a_bounded_two_stage_plan() -> None:
+    authoring, _ = _authoring()
+
+    recipe = authoring.recipe(
+        "segmented_aggregate",
+        "Customer",
+        link_path=["invoices", "lines", "track", "genre"],
+    )
+
+    identify_segments, drill_down_segments = recipe["stages"]
+    assert recipe["template"] == identify_segments["template"]
+    assert identify_segments["name"] == "identify_segments"
+    assert identify_segments["max_result_rows"] == 10
+    assert "WITH segment_totals AS" in identify_segments["template"]
+    assert drill_down_segments["name"] == "drill_down_segments"
+    assert drill_down_segments["max_segments"] == 3
+    assert drill_down_segments["max_result_rows"] == 20
+    assert ":segment_value" in drill_down_segments["template"]
+    assert recipe["evidence_requirements"][0]["concept"] == "<measure_model>"
+    assert recipe["evidence_requirements"][1]["concept"] == "<group_model>"
+    assert "customer_id" not in str(recipe)
+    assert "__oda_" not in str(recipe)
+
+
 def test_recipe_uses_distinct_aliases_for_self_referential_link_paths() -> None:
     authoring, _ = _authoring()
 

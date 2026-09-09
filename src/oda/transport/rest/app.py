@@ -45,7 +45,10 @@ class ExpandRequest(ToolRequest):
 
 
 class ModeledSqlRecipeRequest(ToolRequest):
-    recipe: Literal["row_lookup", "grouped_aggregate", "ranked_aggregate", "exists", "not_exists"]
+    recipe: Literal[
+        "row_lookup", "grouped_aggregate", "ranked_aggregate", "multi_model_aggregate",
+        "segmented_aggregate", "exists", "not_exists",
+    ]
     root_model: str
     link_path: list[str] | None = None
 

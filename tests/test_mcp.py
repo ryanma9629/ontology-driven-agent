@@ -94,6 +94,20 @@ def test_modeled_sql_recipe_tool_accepts_a_public_link_path(mcp) -> None:
     assert "customer.invoices = invoice" in result["data"]["template"]
 
 
+def test_modeled_sql_recipe_tool_returns_a_bounded_segment_plan(mcp) -> None:
+    result = _call(
+        mcp,
+        "get_modeled_sql_recipe",
+        recipe="segmented_aggregate",
+        root_model="Customer",
+        link_path=["invoices", "lines", "track", "genre"],
+    )
+
+    assert result["ok"] is True
+    assert result["data"]["stages"][0]["max_result_rows"] == 10
+    assert result["data"]["stages"][1]["max_segments"] == 3
+
+
 def test_expand_tool_exposes_and_forwards_kind() -> None:
     class Service:
         @contextmanager

@@ -70,7 +70,10 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
     @mcp.tool(description=tool_description("get_modeled_sql_recipe"))
     @guard
     def get_modeled_sql_recipe(
-        recipe: Literal["row_lookup", "grouped_aggregate", "ranked_aggregate", "exists", "not_exists"],
+        recipe: Literal[
+            "row_lookup", "grouped_aggregate", "ranked_aggregate", "multi_model_aggregate",
+            "segmented_aggregate", "exists", "not_exists",
+        ],
         root_model: str,
         link_path: Optional[list[str]] = None,
     ) -> dict:

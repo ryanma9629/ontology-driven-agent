@@ -125,6 +125,22 @@ def test_modeled_sql_recipe_endpoint_accepts_a_public_link_path(client) -> None:
     assert "__oda_" not in str(body)
 
 
+def test_modeled_sql_recipe_endpoint_returns_a_bounded_segment_plan(client) -> None:
+    body = _post(
+        client,
+        "/tools/get_modeled_sql_recipe",
+        {
+            "recipe": "segmented_aggregate",
+            "root_model": "Customer",
+            "link_path": ["invoices", "lines", "track", "genre"],
+        },
+    ).json()
+
+    assert body["ok"] is True
+    assert body["data"]["stages"][0]["max_result_rows"] == 10
+    assert body["data"]["stages"][1]["max_segments"] == 3
+
+
 def test_domains_ok_envelope(client) -> None:
     body = _post(client, "/tools/list_ontology_entities", {"include_domains": True}).json()
     assert body["ok"] is True

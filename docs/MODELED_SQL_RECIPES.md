@@ -101,3 +101,23 @@ measure, group, and alias placeholders only with discovered public names. A
 to-many route can make the requested aggregation semantically ambiguous; the
 scaffold prevents accidental repeated root rows but does not guess the intended
 business grain.
+
+### Cost-controlled aggregate and segment plans
+
+For a multi-Model aggregate, use `multi_model_aggregate` with the ordered
+public `link_path`. It produces one public-Link-path aggregate bounded to 20
+rows. Use it when a ranked summary is sufficient and no per-segment detail is
+needed.
+
+For a question that may need a follow-up only for the most important groups,
+use `segmented_aggregate`. Its `identify_segments` stage uses a labelled CTE,
+returns at most 10 `segment_value` / `metric` rows, and must run first. Its
+optional `drill_down_segments` stage accepts one `:segment_value` returned by
+that result, returns at most 20 rows, and may run for at most three segments.
+Do not invent segment values or issue a drill-down for every group.
+
+Each stage is ordinary Modeled SQL: replace placeholders only with discovered
+public Properties and their owning Models, retain all explicit aliases, and
+static-preflight the exact statement before A-Box execution. When the identify
+stage already answers the question, stop and answer from that aggregate
+evidence.

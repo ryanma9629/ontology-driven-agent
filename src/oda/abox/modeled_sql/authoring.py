@@ -29,6 +29,23 @@ _RECIPE_GUIDANCE: dict[str, tuple[str, tuple[str, ...]]] = {
             "Use a CTE before ranking when the metric crosses a to-many Link.",
         ),
     ),
+    "multi_model_aggregate": (
+        "Aggregate a public measure across one ordered public Link path.",
+        (
+            "Pass a non-empty ordered public link_path returned by find_entity_paths.",
+            "Replace <group_property> and <measure_property> only with public Properties on Models in that path.",
+            "Use the fanout scaffold when the measure belongs to the root Model and the path contains a to-many Link.",
+        ),
+    ),
+    "segmented_aggregate": (
+        "Identify bounded aggregate segments, then optionally drill into at most three returned segments.",
+        (
+            "Pass a non-empty ordered public link_path returned by find_entity_paths.",
+            "Run identify_segments first and use only its returned segment values for drill_down_segments.",
+            "Run drill_down_segments for at most three segment values; it is optional when the aggregate already answers the question.",
+            "Use the fanout scaffold when the measure belongs to the root Model and the path contains a to-many Link.",
+        ),
+    ),
     "exists": (
         "Keep root rows that have at least one related row meeting a condition.",
         ("Replace <link> with one public Link and <RelatedModel> with its declared target Model.",),
@@ -136,10 +153,15 @@ class ModeledSqlAuthoring:
         if recipe not in _RECIPE_GUIDANCE:
             raise OdaError(
                 "validation_error",
-                "recipe must be one of row_lookup, grouped_aggregate, ranked_aggregate, exists, not_exists",
+                "recipe must be one of row_lookup, grouped_aggregate, ranked_aggregate, multi_model_aggregate, segmented_aggregate, exists, not_exists",
             )
         model = self._catalog.model(root_model)
         path_context = self._selected_link_path_context(model.name, link_path)
+        if recipe in {"multi_model_aggregate", "segmented_aggregate"} and path_context is None:
+            raise OdaError(
+                "validation_error",
+                f"{recipe} requires a non-empty ordered public link_path",
+            )
         description, guidance = _RECIPE_GUIDANCE[recipe]
         result = {
             "recipe": recipe,
@@ -154,6 +176,8 @@ class ModeledSqlAuthoring:
         }
         if path_context is not None:
             result["path_context"] = path_context
+        if recipe == "segmented_aggregate":
+            result["stages"] = self._segmented_aggregate_stages(path_context)
         return result
 
     def _selected_link_path_context(
@@ -203,6 +227,51 @@ class ModeledSqlAuthoring:
                 ),
             }
         return context
+
+    @staticmethod
+    def _segmented_aggregate_stages(path_context: Mapping[str, Any]) -> list[dict[str, Any]]:
+        from_and_joins = path_context["from_and_joins"]
+        return [
+            {
+                "name": "identify_segments",
+                "description": "Rank aggregate segments before deciding whether any segment needs more detail.",
+                "template": ModeledSqlAuthoring._segmented_aggregate_template(from_and_joins),
+                "max_result_rows": 10,
+                "output_columns": ["segment_value", "metric"],
+            },
+            {
+                "name": "drill_down_segments",
+                "description": "Optionally inspect detail for only segment values returned by identify_segments.",
+                "template": (
+                    "SELECT <detail_alias>.<detail_property> AS detail_value,\n"
+                    "       SUM(<measure_alias>.<measure_property>) AS metric\n"
+                    f"{from_and_joins}\n"
+                    "WHERE <group_alias>.<group_property> = :segment_value\n"
+                    "GROUP BY <detail_alias>.<detail_property>\n"
+                    "ORDER BY metric DESC\n"
+                    "LIMIT 20"
+                ),
+                "max_segments": 3,
+                "max_result_rows": 20,
+                "requires": "Use one segment_value returned by identify_segments.",
+            },
+        ]
+
+    @staticmethod
+    def _segmented_aggregate_template(from_and_joins: str) -> str:
+        return (
+            "WITH segment_totals AS (\n"
+            "  SELECT <group_alias>.<group_property> AS segment_value,\n"
+            "         SUM(<measure_alias>.<measure_property>) AS metric\n"
+            f"  {from_and_joins}\n"
+            "  GROUP BY <group_alias>.<group_property>\n"
+            ")\n"
+            "SELECT segment_totals.segment_value AS segment_value,\n"
+            "       segment_totals.metric AS metric\n"
+            "FROM segment_totals AS segment_totals\n"
+            "ORDER BY segment_totals.metric DESC\n"
+            "LIMIT 10"
+        )
 
     @staticmethod
     def _root_measure_preaggregation_template(
@@ -271,6 +340,17 @@ class ModeledSqlAuthoring:
                     + "\n)\nSELECT totals.group_value AS group_value, totals.metric AS metric\n"
                     "FROM totals AS totals\nORDER BY totals.metric DESC\nLIMIT 1"
                 )
+            if recipe == "multi_model_aggregate":
+                return (
+                    "SELECT <group_alias>.<group_property> AS group_value,\n"
+                    "       SUM(<measure_alias>.<measure_property>) AS metric\n"
+                    f"{from_and_joins}\n"
+                    "GROUP BY <group_alias>.<group_property>\n"
+                    "ORDER BY metric DESC\n"
+                    "LIMIT 20"
+                )
+            if recipe == "segmented_aggregate":
+                return ModeledSqlAuthoring._segmented_aggregate_template(from_and_joins)
             exists = "NOT EXISTS" if recipe == "not_exists" else "EXISTS"
             hops = path_context["hops"]
             first_hop = hops[0]
@@ -333,6 +413,30 @@ class ModeledSqlAuthoring:
                     "when": "when_filter_values_are_uncertain",
                     "required": False,
                 }
+            ]
+        if recipe in {"multi_model_aggregate", "segmented_aggregate"}:
+            return [
+                {
+                    "reason": "Confirm the aggregate measure's range, null coverage, and data shape on its selected path Model.",
+                    "tool": "inspect_abox",
+                    "mode": "stats",
+                    "concept": "<measure_model>",
+                    "property": "<measure_property>",
+                    "required": True,
+                },
+                {
+                    "reason": "Confirm the grouping Property's coverage and cardinality on its selected path Model.",
+                    "tool": "inspect_abox",
+                    "mode": "stats",
+                    "concept": "<group_model>",
+                    "property": "<group_property>",
+                    "required": True,
+                },
+                {
+                    "reason": "Confirm the public Link path and root grain before aggregating across related Models.",
+                    "tool": "find_entity_paths",
+                    "required": True,
+                },
             ]
         if recipe in {"grouped_aggregate", "ranked_aggregate"}:
             return [

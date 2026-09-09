@@ -56,7 +56,8 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
     recipe_schema = contract_input_schema(recipe)
     assert recipe_schema["required"] == ["recipe", "root_model"]
     assert recipe_schema["properties"]["recipe"]["enum"] == [
-        "row_lookup", "grouped_aggregate", "ranked_aggregate", "exists", "not_exists"
+        "row_lookup", "grouped_aggregate", "ranked_aggregate", "multi_model_aggregate",
+        "segmented_aggregate", "exists", "not_exists",
     ]
     assert recipe_schema["properties"]["link_path"]["anyOf"][0]["items"]["type"] == "string"
 

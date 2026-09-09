@@ -338,7 +338,7 @@ dimensions; generated inverse navigations are ordinary reverse edges.
 | Tool | Purpose | Returns |
 |---|---|---|
 | `find_ontology_entities` | Hybrid discovery of relevant concepts | `{cards: ConceptCard[], exact_matches, schema_ver}` |
-| `get_modeled_sql_recipe` | Supported query-shape template grounded in a root Model | `{recipe, query_context, path_context?, template, guidance, evidence_requirements}` |
+| `get_modeled_sql_recipe` | Supported query-shape template grounded in a root Model | `{recipe, query_context, path_context?, template, guidance, evidence_requirements, stages?}`; `segmented_aggregate` returns bounded ordered stages |
 | `get_ontology_entity` | Full definition of a concept | Object Type or Rule definition plus `schema_ver` |
 | `query_abox` | Validated read-only Modeled SQL execution or static preflight | execute: `{items, truncated, metadata, digest?, ref?}`; validate: `{mode, valid, validation_scope, schema_ver, columns, effective_limit}` |
 | `invoke_action` | Permissioned execution | result or approval request |

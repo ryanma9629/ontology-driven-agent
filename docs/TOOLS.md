@@ -50,7 +50,7 @@ Return the complete definition of one object type or Rule [experimental].
 
 Return one supported Modeled SQL authoring shape for a public root Model.
 
-**When to use:** Use after T-Box discovery when you know whether the question is a lookup, grouped aggregate, ranking, EXISTS, or NOT EXISTS query and need a safe structural template. For a multi-Model route, first call find_entity_paths, then pass its ordered public Link names as link_path to compose the route.
+**When to use:** Use after T-Box discovery when you know whether the question is a lookup, aggregate, ranking, EXISTS, or NOT EXISTS query and need a safe structural template. For a multi-Model aggregate or segmented analysis, first call find_entity_paths, then pass its ordered public Link names as link_path. segmented_aggregate returns a bounded aggregate stage plus an optional drill-down stage for at most three returned segments.
 
 **Available through:** REST `/tools/get_modeled_sql_recipe`, MCP, Demo Agent.
 
@@ -62,7 +62,7 @@ Return one supported Modeled SQL authoring shape for a public root Model.
 | `root_model` | `string` | yes |  |
 | `link_path` | `array | null` | no |  |
 
-**Successful result:** A public-property placeholder template, structural guidance, T-Box-derived query context, optional composed path context and fan-out CTE scaffold, plus required or conditional evidence requirements; it never executes SQL or returns physical mappings.
+**Successful result:** A public-property placeholder template, structural guidance, T-Box-derived query context, optional composed path context and fan-out CTE scaffold, plus required or conditional evidence requirements. segmented_aggregate also returns bounded ordered stages; it never executes SQL or returns physical mappings.
 
 **Handle errors:** `validation_error`, `unknown_concept`, `db_error`.
 

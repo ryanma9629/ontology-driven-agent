@@ -160,6 +160,152 @@ def test_demo_runner_forwards_modeled_sql_recipe_link_path() -> None:
     assert result["data"]["link_path"] == ["invoices", "lines"]
 
 
+def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_plan(service) -> None:
+    """An Agent gets a bounded segment plan, then preflights and executes its aggregate stage."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    selected_segments: list[str] = []
+    sql = """
+        WITH segment_totals AS (
+          SELECT genre.name AS segment_value,
+                 SUM(invoice_line.unit_price) AS metric
+          FROM Customer AS customer
+          JOIN Invoice AS invoice ON customer.invoices = invoice
+          JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line
+          JOIN Track AS track ON invoice_line.track = track
+          JOIN Genre AS genre ON track.genre = genre
+          GROUP BY genre.name
+        )
+        SELECT segment_totals.segment_value AS segment_value,
+               segment_totals.metric AS metric
+        FROM segment_totals AS segment_totals
+        ORDER BY segment_totals.metric DESC
+        LIMIT 10
+    """
+    drill_down_sql = """
+        SELECT track.name AS detail_value,
+               SUM(invoice_line.unit_price) AS metric
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line
+        JOIN Track AS track ON invoice_line.track = track
+        JOIN Genre AS genre ON track.genre = genre
+        WHERE genre.name = :segment_value
+        GROUP BY track.name
+        ORDER BY metric DESC
+        LIMIT 20
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "get_modeled_sql_recipe",
+                            "arguments": {
+                                "recipe": "segmented_aggregate",
+                                "root_model": "Customer",
+                                "link_path": ["invoices", "lines", "track", "genre"],
+                            },
+                        }
+                    ]
+                ),
+            )
+        if len(requests) == 2:
+            recipe = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert recipe["data"]["stages"][0]["name"] == "identify_segments"
+            assert recipe["data"]["stages"][0]["max_result_rows"] == 10
+            assert recipe["data"]["stages"][1]["max_segments"] == 3
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 3:
+            preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert preflight["data"]["mode"] == "validate"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 4:
+            aggregate = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert len(aggregate["data"]["items"]) <= 10
+            selected_segments.append(aggregate["data"]["items"][0]["segment_value"])
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_abox",
+                            "arguments": {
+                                "sql": drill_down_sql,
+                                "parameters": {"segment_value": selected_segments[0]},
+                            },
+                        }
+                    ]
+                ),
+            )
+        if len(requests) == 5:
+            preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert preflight["data"]["mode"] == "validate"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_abox",
+                            "arguments": {
+                                "sql": drill_down_sql,
+                                "parameters": {"segment_value": selected_segments[0]},
+                            },
+                        }
+                    ]
+                ),
+            )
+        drill_down = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert len(drill_down["data"]["items"]) <= 20
+        return httpx.Response(200, json=_content_response("Rock is the leading segment."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("Which music segments lead customer spending?")
+
+    assert answer == "Rock is the leading segment."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [(payload["name"], payload["arguments"].get("mode")) for payload in started] == [
+        ("get_modeled_sql_recipe", None),
+        ("query_abox", "validate"),
+        ("query_abox", "execute"),
+        ("query_abox", "validate"),
+        ("query_abox", "execute"),
+    ]
+    finished = [payload for kind, payload in events if kind == "tool_finished"]
+    assert finished[1]["service_events"] == []
+    assert len(finished[2]["service_events"]) == 1
+    assert finished[3]["service_events"] == []
+    assert len(finished[4]["service_events"]) == 1
+
+
 
 def test_prompt_does_not_expose_verify_tool() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT
@@ -178,6 +324,7 @@ def test_prompt_guides_modeled_sql_after_semantic_discovery() -> None:
     assert "query_context" in SYSTEM_PROMPT
     assert "evidence_requirements" in SYSTEM_PROMPT
     assert "non-recursive CTE" in SYSTEM_PROMPT
+    assert "segmented_aggregate" in SYSTEM_PROMPT
     assert "Before A-Box execution, preflight" in SYSTEM_PROMPT
 
 
