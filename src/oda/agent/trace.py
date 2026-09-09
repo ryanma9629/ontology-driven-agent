@@ -58,9 +58,12 @@ class TracePrinter:
                 if name == "find_ontology_entities":
                     summary = f"{len(data.get('cards') or [])} cards"
                 elif name == "query_abox":
-                    summary = f"{len(data.get('items') or [])} rows" + (
-                        " (truncated)" if data.get("truncated") else ""
-                    )
+                    if data.get("mode") == "validate":
+                        summary = "static preflight"
+                    else:
+                        summary = f"{len(data.get('items') or [])} rows" + (
+                            " (truncated)" if data.get("truncated") else ""
+                        )
                 elif name == "find_entity_paths":
                     summary = f"{len(data.get('paths') or [])} paths"
                 elif name == "inspect_abox":

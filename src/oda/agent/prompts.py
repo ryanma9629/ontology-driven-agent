@@ -24,6 +24,8 @@ SYSTEM_PROMPT = (
     "before writing the query. Use exact T-Box Model and public Property names, explicit aliases for "
     "every projection and relation, named :parameters, and Link joins in the form "
     "source.link = target_alias, regardless of which Model appears first in SQL. "
+    "Before A-Box execution, preflight the exact Modeled SQL, parameters, and expected_schema_ver with "
+    "query_abox mode=validate. Execute only after a matching valid preflight; any change requires a new preflight. "
     "A Link is not a projected Property: never SELECT, GROUP BY, or filter a Link directly. "
     "Never infer a join from similar Property names, physical foreign-key or storage names, shared "
     "values, or general domain knowledge. Never use physical table or column names, SELECT *, writes, "

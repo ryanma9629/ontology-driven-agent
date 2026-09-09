@@ -178,6 +178,7 @@ def test_prompt_guides_modeled_sql_after_semantic_discovery() -> None:
     assert "query_context" in SYSTEM_PROMPT
     assert "evidence_requirements" in SYSTEM_PROMPT
     assert "non-recursive CTE" in SYSTEM_PROMPT
+    assert "Before A-Box execution, preflight" in SYSTEM_PROMPT
 
 
 def test_prompt_constrains_query_and_reasoning_to_ontology_paths() -> None:
@@ -416,6 +417,300 @@ def test_tool_error_is_fed_back_as_data(service) -> None:
         return httpx.Response(200, json=_content_response("concept not found"))
 
     assert DemoAgent(service, _chat_client(handler)).run("find Nope") == "concept not found"
+
+
+@pytest.mark.parametrize(
+    ("sql", "repair_class"),
+    [
+        (
+            "SELECT i.nope AS nope FROM Invoice AS i LIMIT 1",
+            "public_property_required",
+        ),
+        (
+            "SELECT i.invoice_id FROM Invoice AS i LIMIT 1",
+            "projection_alias_required",
+        ),
+    ],
+)
+def test_unvalidated_query_execution_is_static_preflight_only(service, sql, repair_class) -> None:
+    """The Reference Agent must not read the A-Box for static authoring failures."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        tool_result = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert tool_result["error"]["details"]["repair_class"] == repair_class
+        return httpx.Response(200, json=_content_response("The query needs correction."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("analyse invoices")
+
+    assert answer == "The query needs correction."
+    started = next(payload for kind, payload in events if kind == "tool_started")
+    assert started["arguments"]["mode"] == "validate"
+    finished = next(payload for kind, payload in events if kind == "tool_finished")
+    assert finished["result"]["error"]["details"]["repair_class"] == repair_class
+    assert finished["service_events"] == []
+
+
+def test_matching_static_preflight_permits_one_abox_execution(service) -> None:
+    """A valid preflight authorizes only the matching later execution request."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 2:
+            preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert preflight["data"]["mode"] == "validate"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        execution = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert execution["data"]["items"] == [{"invoice_id": 1}]
+        return httpx.Response(200, json=_content_response("Invoice 1 is available."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("show one invoice")
+
+    assert answer == "Invoice 1 is available."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "execute"]
+    finished = [payload for kind, payload in events if kind == "tool_finished"]
+    assert finished[0]["service_events"] == []
+    assert len(finished[1]["service_events"]) == 1
+
+
+def test_changed_query_parameters_require_a_new_static_preflight(service) -> None:
+    """A preflight is not permission to execute a different parameterized query."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i WHERE i.total >= :minimum LIMIT 1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum": 5}}}]
+                ),
+            )
+        if len(requests) == 2:
+            first_preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert first_preflight["data"]["mode"] == "validate"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum": 10}}}]
+                ),
+            )
+        second_preflight = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert second_preflight["data"]["mode"] == "validate"
+        return httpx.Response(200, json=_content_response("The changed query was validated."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("compare invoices")
+
+    assert answer == "The changed query was validated."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "validate"]
+    assert all(not payload["service_events"] for kind, payload in events if kind == "tool_finished")
+
+
+def test_changed_raw_sql_requires_a_new_static_preflight(service) -> None:
+    """Formatting changes still require preflight of the exact authored SQL."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    first_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+    second_sql = "SELECT  i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": first_sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": second_sql, "parameters": {}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("The revised SQL was validated."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("show one invoice")
+
+    assert answer == "The revised SQL was validated."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "validate"]
+    assert all(not payload["service_events"] for kind, payload in events if kind == "tool_finished")
+
+
+def test_changed_expected_schema_version_requires_a_new_static_preflight(service) -> None:
+    """A preflight is pinned to one T-Box snapshot expectation."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+    schema_ver = service.recall("Invoice")["schema_ver"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_abox",
+                            "arguments": {
+                                "sql": sql,
+                                "parameters": {},
+                                "expected_schema_ver": schema_ver,
+                            },
+                        }
+                    ]
+                ),
+            )
+        if len(requests) == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("The new snapshot expectation was validated."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("show one invoice")
+
+    assert answer == "The new snapshot expectation was validated."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "validate"]
+    assert all(not payload["service_events"] for kind, payload in events if kind == "tool_finished")
+
+
+def test_preflight_preserves_advanced_multi_model_analysis(service) -> None:
+    """Preflight preserves CTEs, derived joins, aggregates, windows, and Links."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = """
+        WITH album_counts AS (
+          SELECT artist.artist_id AS artist_id,
+                 COUNT(*) AS album_count
+          FROM Artist AS artist
+          JOIN Album AS album ON artist.albums = album
+          GROUP BY artist.artist_id
+        ), ranked_album_counts AS (
+          SELECT album_counts.artist_id AS artist_id,
+                 album_counts.album_count AS album_count,
+                 RANK() OVER (ORDER BY album_counts.album_count DESC) AS album_rank
+          FROM album_counts AS album_counts
+        ), artist_names AS (
+          SELECT artist.artist_id AS artist_id,
+                 artist.name AS artist_name
+          FROM Artist AS artist
+        )
+        SELECT ranked.artist_id AS artist_id,
+               named.artist_name AS artist_name,
+               ranked.album_count AS album_count,
+               ranked.album_rank AS album_rank
+        FROM ranked_album_counts AS ranked
+        JOIN artist_names AS named ON ranked.artist_id = named.artist_id
+        ORDER BY ranked.album_rank
+        LIMIT 1
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 2:
+            preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert preflight["data"]["mode"] == "validate"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        execution = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert execution["data"]["items"]
+        return httpx.Response(200, json=_content_response("Top artists are available."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("which artists release the most albums?")
+
+    assert answer == "Top artists are available."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "execute"]
 
 
 def test_max_turns_stops_runaway_loop(service) -> None:
@@ -687,6 +982,16 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
                     }}]
                 ),
             )
+        if len(calls) == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1",
+                        "parameters": {},
+                    }}]
+                ),
+            )
         return httpx.Response(200, json=_content_response("one invoice"))
 
     conversation = Conversation(
@@ -698,9 +1003,12 @@ def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
     assert "llm_tool_calls" in kinds
     llm = dict(events)["llm_tool_calls"]
     assert llm["calls"][0]["name"] == "query_abox"
-    finished = next(payload for kind, payload in events if kind == "tool_finished")
-    assert finished["call_id"] == "call_1"
-    query_event = next(event["payload"] for event in finished["service_events"] if event["kind"] == "query_abox")
+    finished = [payload for kind, payload in events if kind == "tool_finished"]
+    assert finished[0]["call_id"] == "call_1"
+    assert finished[0]["service_events"] == []
+    query_event = next(
+        event["payload"] for event in finished[1]["service_events"] if event["kind"] == "query_abox"
+    )
     assert "SELECT" in query_event["sql"]
 
 
@@ -1046,7 +1354,7 @@ def test_turn_budget_with_query_evidence_is_reported_separately(service) -> None
             "arguments": {"sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1", "parameters": {}},
         }]))
 
-    agent = DemoAgent(service, _chat_client(handler), max_turns=1)
+    agent = DemoAgent(service, _chat_client(handler), max_turns=2)
     assert agent.run("question") == "answer from rows"
     assert agent.last_outcome == "answer_after_turn_budget"
 
@@ -1212,6 +1520,22 @@ def test_conversation_builds_grounding(service) -> None:
                     ]
                 ),
             )
+        if calls == 3:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [
+                        {
+                            "name": "query_abox",
+                            "arguments": {
+                                "sql": "SELECT a.title AS title FROM Album AS a LIMIT 2",
+                                "parameters": {},
+                                "include_refs": True,
+                            },
+                        }
+                    ]
+                ),
+            )
         return httpx.Response(200, json=_content_response("There are 2 albums."))
 
     conversation = Conversation(service, _chat_client(handler))
@@ -1336,14 +1660,25 @@ def test_parallel_tool_results_in_call_order(service) -> None:
                     ]
                 },
             )
+        if calls == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {
+                        "sql": "SELECT a.title AS title FROM Album AS a LIMIT 1",
+                        "parameters": {},
+                    }}]
+                ),
+            )
         return httpx.Response(200, json=_content_response("ok"))
 
     conversation = Conversation(service, _chat_client(handler))
     conversation.ask("albums?")
     tool_msgs = [m for m in conversation._messages if m.get("role") == "tool"]
-    assert [m["tool_call_id"] for m in tool_msgs] == ["call_a", "call_b"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ["call_a", "call_b", "call_1"]
     assert "exact_matches" in tool_msgs[0]["content"]  # recall result first
-    assert '"items"' in tool_msgs[1]["content"]  # query result second
+    assert '"mode": "validate"' in tool_msgs[1]["content"]  # preflight result second
+    assert '"items"' in tool_msgs[2]["content"]  # query result after preflight
 
 
 def test_prompt_has_retry_rule() -> None:

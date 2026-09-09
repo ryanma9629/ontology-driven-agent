@@ -28,11 +28,20 @@ def test_trace_printer_shows_compact_lifecycle_summaries() -> None:
             "result": {"ok": True, "data": {"items": [{"id": 1}, {"id": 2}], "truncated": True}},
         },
     )
+    trace(
+        "tool_finished",
+        {
+            "call_id": "call-8",
+            "name": "query_abox",
+            "result": {"ok": True, "data": {"mode": "validate", "valid": True}},
+        },
+    )
 
     text = out.getvalue()
     assert "→ LLM: 2 messages (1 system hidden, ~120 tokens)" in text
     assert "▶ tool query_abox [call-7]" in text
     assert "◀ result query_abox [call-7] → 2 rows (truncated)" in text
+    assert "◀ result query_abox [call-8] → static preflight" in text
 
 
 def test_trace_printer_omits_redundant_llm_tool_call_event() -> None:

@@ -346,6 +346,7 @@ def test_demo_trace_report_records_tool_failures_and_actual_repair(service) -> N
             "arguments": {
                 "sql": "SELECT nope.id AS id FROM Nope AS nope LIMIT 1",
                 "parameters": {},
+                "mode": "validate",
             },
             "error_code": "validation_error",
             "message": "Modeled SQL references unknown semantic Model 'Nope'.",

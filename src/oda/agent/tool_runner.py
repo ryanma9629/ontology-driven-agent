@@ -52,6 +52,49 @@ def _query_route_fingerprint(arguments: dict) -> str | None:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+def _query_preflight_fingerprint(arguments: dict) -> str | None:
+    """Identify one preflightable Modeled SQL statement for this Agent run."""
+    sql = arguments.get("sql")
+    if not isinstance(sql, str) or not sql.strip():
+        return None
+    try:
+        payload = json.dumps(
+            {
+                "sql": sql,
+                "parameters": arguments.get("parameters", {}),
+                "expected_schema_ver": arguments.get("expected_schema_ver"),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class _QueryPreflightController:
+    """Require static validation before the Reference Agent reads the A-Box."""
+
+    def __init__(self) -> None:
+        self._validated_queries: set[str] = set()
+
+    def route(self, name: str, arguments: dict) -> dict:
+        if name != "query_abox" or arguments.get("mode", "execute") != "execute":
+            return arguments
+        fingerprint = _query_preflight_fingerprint(arguments)
+        if fingerprint is not None and fingerprint in self._validated_queries:
+            return {**arguments, "mode": "execute"}
+        return {**arguments, "mode": "validate"}
+
+    def observe(self, name: str, arguments: dict, outcome: dict) -> None:
+        if name != "query_abox" or arguments.get("mode") != "validate" or not outcome.get("ok"):
+            return
+        fingerprint = _query_preflight_fingerprint(arguments)
+        if fingerprint is not None:
+            self._validated_queries.add(fingerprint)
+
+
 class _RepairController:
     """Keep repair guidance and retry limits local to one agent turn."""
 
@@ -442,6 +485,7 @@ def _complete_turn(
     failed_tools: list[dict[str, Any]] = []
     successful_query = False
     repair_controller = _RepairController()
+    preflight_controller = _QueryPreflightController()
 
     def finish_with_outcome(kind: str) -> None:
         if trace is None or not failed_tools:
@@ -537,11 +581,12 @@ def _complete_turn(
         guarded: list[tuple[str, str, dict, dict]] = []
         runnable: list[tuple[str, str, dict]] = []
         for call_id, name, arguments in parsed:
-            guarded_outcome = repair_controller.guard(name, arguments)
+            routed_arguments = preflight_controller.route(name, arguments)
+            guarded_outcome = repair_controller.guard(name, routed_arguments)
             if guarded_outcome is None:
-                runnable.append((call_id, name, arguments))
+                runnable.append((call_id, name, routed_arguments))
             else:
-                guarded.append((call_id, name, arguments, guarded_outcome))
+                guarded.append((call_id, name, routed_arguments, guarded_outcome))
 
         if len(runnable) == 1:
             outcomes = [
@@ -578,8 +623,13 @@ def _complete_turn(
         outcomes.sort(key=lambda item: order[item[0]])
 
         for call_id, name, arguments, tool_outcome in outcomes:
+            preflight_controller.observe(name, arguments, tool_outcome)
             repair_controller.observe(name, arguments, tool_outcome)
-            if name == "query_abox" and tool_outcome.get("ok") is True:
+            if (
+                name == "query_abox"
+                and arguments.get("mode", "execute") == "execute"
+                and tool_outcome.get("ok") is True
+            ):
                 successful_query = True
             if not tool_outcome.get("ok"):
                 error = tool_outcome.get("error") or {}

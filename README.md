@@ -11,10 +11,13 @@ The main product form is an MCP / REST backend. The Web and CLI demo agent are
 reference front-ends for testing the service locally.
 
 An external Agent owns conversation state and may optionally preflight a query
-with `query_abox(mode="validate")`. This compiles the query without accessing
-business data; use the discovered `schema_ver` as `expected_schema_ver` to
-reject a query authored against a different active T-Box. Validation is not
-data evidence and does not replace execution.
+with `query_abox(mode="validate")`. The Web and CLI Reference Agent always
+preflight a newly authored statement before A-Box execution, and require a new
+preflight when its Modeled SQL, parameters, or expected T-Box snapshot changes.
+Preflight compiles the query without accessing business data; use the discovered
+`schema_ver` as `expected_schema_ver` to reject a query authored against a
+different active T-Box. Validation is not data evidence and does not replace
+execution.
 
 Oda is currently a working framework and demo for an ontology service layer,
 not a complete industrial-grade ontology platform. It intentionally focuses on

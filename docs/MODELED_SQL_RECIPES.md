@@ -65,9 +65,11 @@ CTE and join it back to a Model merely to recover that same row.
 
 ## Static preflight and evidence boundaries
 
-Before execution, an Agent may call `query_abox` with the exact same `sql` and
-`parameters`, plus `mode="validate"`. Oda then parses, validates, and rewrites
-the Modeled SQL without opening a database connection. The result contains
+Before execution, the Reference Agent preflights a newly authored statement with
+`query_abox` using the exact same `sql` and `parameters`, plus `mode="validate"`.
+It executes only after that matching preflight succeeds; a changed statement,
+parameters, or expected schema version requires a new preflight. Oda then parses,
+validates, and rewrites the Modeled SQL without opening a database connection. The result contains
 `valid`, `schema_ver`, typed output `columns`, and `effective_limit`; it never
 contains rows or physical SQL. Validation proves only the static semantic and
 compiler path, not data availability, mapping freshness, or answer quality.
