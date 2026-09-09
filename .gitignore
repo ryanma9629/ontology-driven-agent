@@ -25,8 +25,13 @@ runs/
 examples/*
 !examples/chinook/
 !examples/chinook/**
+!examples/berka/
+!examples/berka/**
 examples/chinook/**/__pycache__/
 examples/chinook/**/*.py[oc]
+examples/berka/eval-report*.json
+examples/berka/**/__pycache__/
+examples/berka/**/*.py[oc]
 
 # editor swap files
 *.swp

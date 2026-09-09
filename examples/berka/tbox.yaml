@@ -1,0 +1,288 @@
+# A T-Box for the PKDD'99/Berka anonymized Czech financial dataset.
+# Historical loan outcomes are evidence only; this example deliberately has no
+# Actions because the source provides no authorization or servicing workflow.
+version: 4
+
+domains:
+  customer_accounts: "Customers, accounts, cards, and account authorization roles."
+  lending: "Historical loan contracts and their recorded outcomes."
+  payments: "Scheduled payments and posted account transactions."
+  regional_context: "District demographics used as context for financial analysis."
+
+object_types:
+  District:
+    description: "A geographic district with demographic and economic indicators."
+    domain: regional_context
+    aliases: [region, locality]
+    source: berka.district
+    key: {parts: [district_id]}
+    title: name
+    properties:
+      district_id: {type: int, description: "Stable district identity."}
+      name: {type: string, description: "District name."}
+      region: {type: string, description: "Broader geographic region containing the district."}
+      population: {type: int, description: "Recorded district population."}
+      average_salary: {type: int, description: "Recorded average salary in the district."}
+
+  DistrictEconomicSnapshot:
+    description: "One annual observation of a district's economic and crime indicators."
+    domain: regional_context
+    aliases: [district economic snapshot, annual regional indicator]
+    source: berka.district_economic_snapshot
+    key: {parts: [district_id, observed_year]}
+    title: observed_year
+    properties:
+      district_id: {type: int, description: "Stable identity of the observed district."}
+      observed_year: {type: int, description: "Calendar year of this recorded economic observation."}
+      unemployment_rate: {type: decimal, description: "Recorded district unemployment rate for the observed year."}
+      crime_count: {type: int, description: "Recorded number of crimes for the observed year."}
+      crime_rate_per_1000_residents:
+        type: decimal
+        description: "Recorded crime count normalized per 1,000 district residents."
+    links:
+      district:
+        target: District
+        description: "District observed by this annual economic snapshot."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: one_or_many}
+        inverse: {name: economic_snapshots, description: "Annual economic observations recorded for this district."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: district_id, target_property: district_id}
+
+  Client:
+    description: "An anonymized financial-services customer associated with a home district."
+    domain: customer_accounts
+    aliases: [customer, account holder]
+    source: berka.client
+    key: {parts: [client_id]}
+    title: client_id
+    properties:
+      client_id: {type: int, description: "Stable anonymized client identity."}
+      district_key: {type: int, source: district_id, visibility: internal, description: "Internal binding key for the client's home district."}
+    links:
+      home_district:
+        target: District
+        description: "District recorded as the client's home location."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: residents, description: "Clients recorded as residents of this district."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: district_key, target_property: district_id}
+
+  Account:
+    description: "A financial account that receives posted cash movements and standing payment instructions, and may hold one historical loan contract."
+    domain: customer_accounts
+    aliases: [bank account]
+    source: berka.account
+    key: {parts: [account_id]}
+    title: account_id
+    properties:
+      account_id: {type: int, description: "Stable account identity."}
+      statement_frequency:
+        type: enum
+        source: "CASE statement_frequency WHEN 'POPLATEK MESICNE' THEN 'monthly' WHEN 'POPLATEK TYDNE' THEN 'weekly' WHEN 'POPLATEK PO OBRATU' THEN 'after_transaction' END"
+        description: "Business-normalized statement issuance frequency."
+        values:
+          monthly: {description: "Monthly statement issuance."}
+          weekly: {description: "Weekly statement issuance."}
+          after_transaction: {description: "Statement issuance after a transaction."}
+      opened_on: {type: date, description: "Date the account was opened."}
+      district_key: {type: int, source: district_id, visibility: internal, description: "Internal binding key for the account's district."}
+    links:
+      servicing_district:
+        target: District
+        description: "District associated with the account's servicing branch or account record; distinct from a client's home district."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: serviced_accounts, description: "Accounts associated with this district's servicing branch or account record."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: district_key, target_property: district_id}
+
+  AccountAuthorization:
+    description: "A customer's recorded authorization role on an account."
+    domain: customer_accounts
+    aliases: [account holder role, account authorization]
+    source: berka.account_authorization
+    key: {parts: [authorization_id]}
+    title: authorization_id
+    properties:
+      authorization_id: {type: int, description: "Stable authorization identity."}
+      authorization_role: {type: enum, description: "Recorded role of the client on the account.", values: {OWNER: {description: "Client owns the account."}, DISPONENT: {description: "Client is authorized to use the account."}}}
+      client_key: {type: int, source: client_id, visibility: internal, description: "Internal binding key for the authorized client."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the authorized account."}
+    links:
+      client:
+        target: Client
+        description: "Client granted this authorization role."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: account_authorizations, description: "Account authorization roles held by this client."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: client_key, target_property: client_id}
+      account:
+        target: Account
+        description: "Account to which this role applies."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: account_authorizations, description: "Customer authorization roles on this account."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+  PaymentCard:
+    description: "A payment card issued under an account authorization."
+    domain: customer_accounts
+    aliases: [card]
+    source: berka.payment_card
+    key: {parts: [card_id]}
+    title: card_id
+    properties:
+      card_id: {type: int, description: "Stable payment-card identity."}
+      card_type: {type: enum, description: "Recorded card product type.", values: {classic: {description: "Classic card."}, junior: {description: "Junior card."}, gold: {description: "Gold card."}}}
+      issued_on: {type: date, description: "Date the card was issued."}
+      authorization_key: {type: int, source: authorization_id, visibility: internal, description: "Internal binding key for the related account authorization."}
+    links:
+      account_authorization:
+        target: AccountAuthorization
+        description: "Authorization under which the card was issued."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: payment_cards, description: "Payment cards issued under this authorization."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: authorization_key, target_property: authorization_id}
+
+  Loan:
+    description: "A historical loan contract recorded against an account."
+    domain: lending
+    aliases: [loan contract, credit]
+    source: berka.loan
+    key: {parts: [loan_id]}
+    title: loan_id
+    properties:
+      loan_id: {type: int, description: "Stable loan identity."}
+      originated_on: {type: date, description: "Recorded loan origination date."}
+      amount: {type: int, description: "Original recorded loan amount."}
+      duration_months: {type: int, description: "Recorded contractual loan duration in months."}
+      monthly_payment: {type: decimal, description: "Recorded monthly payment amount."}
+      recorded_performance_status:
+        type: enum
+        source: "CASE status WHEN 'A' THEN 'completed_without_recorded_problem' WHEN 'B' THEN 'completed_with_recorded_nonpayment' WHEN 'C' THEN 'active_without_recorded_problem' WHEN 'D' THEN 'active_with_recorded_debt' END"
+        description: "Historical loan performance state recorded in the PKDD snapshot; it is not a current credit status."
+        values:
+          completed_without_recorded_problem: {description: "Contract completed with no recorded payment problem."}
+          completed_with_recorded_nonpayment: {description: "Contract completed with recorded nonpayment."}
+          active_without_recorded_problem: {description: "Contract was active with no recorded payment problem at the snapshot."}
+          active_with_recorded_debt: {description: "Contract was active with recorded debt at the snapshot."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the account holding the loan."}
+    links:
+      account:
+        target: Account
+        description: "Account against which this loan contract is recorded."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_one}
+        inverse: {name: loan_contract, description: "The historical loan contract recorded against this account, if any."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+  PaymentOrder:
+    description: "A standing payment instruction from an account, classified by its recorded business purpose."
+    domain: payments
+    aliases: [standing order, payment instruction]
+    source: berka.payment_order
+    key: {parts: [payment_order_id]}
+    title: payment_order_id
+    properties:
+      payment_order_id: {type: int, description: "Stable payment-order identity."}
+      amount: {type: decimal, description: "Scheduled payment amount."}
+      payment_purpose:
+        type: enum
+        source: "CASE trim(COALESCE(purpose_code, '')) WHEN 'POJISTNE' THEN 'insurance_payment' WHEN 'SIPO' THEN 'household_payment' WHEN 'LEASING' THEN 'leasing_payment' WHEN 'UVER' THEN 'loan_payment' ELSE 'unspecified' END"
+        description: "Business-normalized purpose of the standing payment instruction."
+        values:
+          insurance_payment: {description: "Insurance payment."}
+          household_payment: {description: "Household payment."}
+          leasing_payment: {description: "Leasing payment."}
+          loan_payment: {description: "Loan payment."}
+          unspecified: {description: "No business purpose was recorded."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the paying account."}
+    links:
+      account:
+        target: Account
+        description: "Account from which this payment is scheduled."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: payment_orders, description: "Scheduled payment instructions from this account."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+  AccountTransaction:
+    description: "A posted cash movement on a financial account, classified by direction, channel, and purpose."
+    domain: payments
+    aliases: [transaction, account activity]
+    source: berka.account_transaction
+    key: {parts: [transaction_id]}
+    title: transaction_id
+    properties:
+      transaction_id: {type: int, description: "Stable transaction identity."}
+      posted_on: {type: date, description: "Date the transaction was posted."}
+      cash_flow_direction:
+        type: enum
+        source: "CASE direction WHEN 'PRIJEM' THEN 'credit' WHEN 'VYDAJ' THEN 'debit' ELSE 'unspecified' END"
+        description: "Whether the account balance was credited or debited by the posting."
+        values:
+          credit: {description: "Credit posting into the account."}
+          debit: {description: "Debit posting out of the account."}
+          unspecified: {description: "No cash-flow direction was recorded."}
+      transaction_channel:
+        type: enum
+        source: "CASE operation WHEN 'VYBER KARTOU' THEN 'card_cash_withdrawal' WHEN 'VKLAD' THEN 'cash_deposit' WHEN 'PREVOD Z UCTU' THEN 'bank_transfer_in' WHEN 'VYBER' THEN 'cash_withdrawal' WHEN 'PREVOD NA UCET' THEN 'bank_transfer_out' ELSE 'unspecified' END"
+        description: "Business-normalized channel used for the posted cash movement."
+        values:
+          card_cash_withdrawal: {description: "Cash withdrawal made with a payment card."}
+          cash_deposit: {description: "Cash deposited into the account."}
+          bank_transfer_in: {description: "Transfer received from another bank account."}
+          cash_withdrawal: {description: "Cash withdrawn from the account."}
+          bank_transfer_out: {description: "Transfer sent to another bank account."}
+          unspecified: {description: "No transaction channel was recorded."}
+      amount: {type: decimal, description: "Recorded transaction amount."}
+      balance: {type: decimal, description: "Account balance recorded after the transaction."}
+      payment_purpose:
+        type: enum
+        source: "CASE trim(COALESCE(purpose_code, '')) WHEN 'POJISTNE' THEN 'insurance_payment' WHEN 'SLUZBY' THEN 'bank_service_payment' WHEN 'UROK' THEN 'interest_credit' WHEN 'SANKC. UROK' THEN 'penalty_interest' WHEN 'SIPO' THEN 'household_payment' WHEN 'DUCHOD' THEN 'pension' WHEN 'UVER' THEN 'loan_payment' ELSE 'unspecified' END"
+        description: "Business-normalized purpose recorded for the posted cash movement."
+        values:
+          insurance_payment: {description: "Insurance payment."}
+          bank_service_payment: {description: "Payment for bank services."}
+          interest_credit: {description: "Interest credited to the account."}
+          penalty_interest: {description: "Penalty interest posting."}
+          household_payment: {description: "Household payment."}
+          pension: {description: "Pension payment."}
+          loan_payment: {description: "Loan payment."}
+          unspecified: {description: "No business purpose was recorded."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the account posting the transaction."}
+    links:
+      account:
+        target: Account
+        description: "Account on which this transaction was posted."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: transactions, description: "Transactions posted on this account."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+rules:
+  historically_recorded_problem_loan:
+    code: BERKA-R001
+    name: "Historically recorded problem loan"
+    purpose: "Give historical loan-performance questions one precise meaning for recorded nonpayment or debt."
+    definition: "A loan is a historically recorded problem loan when its recorded performance status is completed_with_recorded_nonpayment or active_with_recorded_debt. The state was observed in the PKDD snapshot and does not establish a current credit status or authorize a servicing action."
+    aliases: [historical problem loan, historical nonpayment, historical debt]
+    domains: [lending]

@@ -1,0 +1,128 @@
+# Preset, read-only questions for the Berka credit and lending Web demo.
+# They deliberately use only public ontology concepts and properties.
+regions:
+  objective:
+    questions:
+      - id: loan_performance_distribution
+        question: "各历史还款表现状态分别有多少笔贷款？"
+      - id: loan_amount_by_performance
+        question: "按历史还款表现状态汇总贷款笔数、贷款总金额和平均贷款金额。"
+      - id: historically_recorded_problem_loans
+        question: "哪些贷款具有历史记录的未还款或欠款？请列出贷款编号、历史表现、金额和发放日期。"
+      - id: historical_nonpayment_rate_for_completed_loans
+        question: "在已完成的贷款中，具有历史记录未还款的贷款占比是多少？"
+      - id: largest_loans
+        question: "金额最高的十笔贷款是什么？请同时给出合同期限、月供和历史还款表现。"
+      - id: loan_duration_distribution
+        question: "按合同期限统计贷款笔数、总金额和平均月供。"
+      - id: loan_origination_by_year
+        question: "每年发放了多少笔贷款，发放总金额是多少？"
+      - id: highest_monthly_payment_loans
+        question: "月供最高的十笔贷款是什么？"
+      - id: accounts_with_multiple_loans
+        question: "哪些账户关联了多笔贷款？请按贷款笔数从高到低列出。"
+      - id: district_loan_amounts
+        question: "按账户服务地区汇总贷款笔数和贷款总金额，金额最高的十个地区是哪些？"
+      - id: authorization_role_distribution
+        question: "账户授权角色中 OWNER 和 DISPONENT 分别有多少条记录？"
+      - id: clients_with_multiple_authorizations
+        question: "哪些客户拥有多个账户授权角色？请按授权数量从高到低列出。"
+      - id: accounts_with_multiple_authorized_clients
+        question: "哪些账户有多名获授权客户？请列出账户编号和客户数。"
+      - id: payment_card_type_distribution
+        question: "classic、junior 和 gold 三种支付卡分别发行了多少张？"
+      - id: accounts_without_payment_cards
+        question: "哪些账户尚未关联任何支付卡？"
+      - id: payment_cards_issued_by_year
+        question: "每年发行了多少张支付卡？请按卡类型分别统计。"
+      - id: statement_frequency_distribution
+        question: "账户对账单发送频率为 monthly、weekly 和 after_transaction 的账户各有多少？"
+      - id: accounts_by_servicing_district
+        question: "按账户服务地区统计开户数量，开户数量最多的十个地区是哪些？"
+      - id: cash_flow_direction_distribution
+        question: "贷记和借记流水分别有多少笔、涉及总金额是多少？"
+      - id: transaction_amount_by_month
+        question: "按月份和交易方向汇总交易笔数及交易金额。"
+      - id: highest_balance_transactions
+        question: "交易后账户余额最高的十笔交易是什么？请给出账户、日期、金额和余额。"
+      - id: accounts_with_most_transactions
+        question: "交易笔数最多的十个账户是什么？"
+      - id: transaction_amount_by_channel
+        question: "按交易渠道汇总贷记和借记流水的笔数及金额。"
+      - id: largest_expense_transactions
+        question: "金额最大的十笔支出交易是什么？"
+      - id: payment_order_purpose_distribution
+        question: "按付款用途代码统计定期付款指令的数量和总金额。"
+      - id: accounts_with_largest_payment_orders
+        question: "定期付款指令总金额最高的十个账户是什么？"
+      - id: accounts_without_payment_orders
+        question: "哪些账户没有任何定期付款指令？"
+      - id: districts_with_highest_average_salary
+        question: "平均工资最高的十个地区是什么？请给出人口和平均工资。"
+      - id: regional_unemployment_comparison
+        question: "各地区 1995 年和 1996 年的失业率分别是多少，变化幅度最大的是哪些地区？"
+      - id: regional_crime_comparison
+        question: "各地区 1995 年和 1996 年的犯罪数量分别是多少，增幅最大的十个地区是哪些？"
+
+  analysis:
+    questions:
+      - id: loan_portfolio_concentration
+        question: "贷款总金额是否集中在少数账户或少数地区？请用排名和占比说明集中程度。"
+      - id: loan_performance_trend_by_year
+        question: "按贷款发放年份看，四种历史还款表现状态的构成如何变化？"
+      - id: historical_problem_rate_by_duration
+        question: "不同合同期限的贷款，其历史记录未还款或欠款占比是否存在明显差异？"
+      - id: historical_problem_rate_by_amount_band
+        question: "将贷款金额分档后，各金额档的历史记录未还款或欠款占比如何比较？"
+      - id: payment_burden_by_performance
+        question: "不同历史还款表现的贷款，其月供、金额和合同期限有什么典型差异？"
+      - id: district_historical_problem_pattern
+        question: "哪些账户服务地区的贷款历史记录未还款或欠款占比较高或较低？请同时给出样本量，避免只依据小样本判断。"
+      - id: regional_economic_context_and_historical_problems
+        question: "地区平均工资与贷款的历史记录未还款或欠款占比之间是否呈现可观察的关联？"
+      - id: unemployment_change_and_historical_problems
+        question: "地区失业率变化与贷款的历史记录未还款或欠款占比之间是否存在可观察的关联？"
+      - id: crime_change_and_loan_performance
+        question: "地区犯罪数量变化较大的地区，其贷款历史还款表现分布有什么特点？"
+      - id: statement_frequency_and_historical_problems
+        question: "不同对账单发送频率的账户，其关联贷款的历史还款表现分布是否不同？"
+      - id: card_type_and_loan_performance
+        question: "不同支付卡类型关联账户的贷款历史还款表现分布是否存在差异？"
+      - id: authorized_client_count_and_loan_performance
+        question: "拥有不同数量获授权客户的账户，其贷款历史还款表现分布有什么差异？"
+      - id: loan_lifecycle_stage_comparison
+        question: "在已完成和数据抽取时仍活跃的贷款中，金额、期限和月供的分布有何差异？"
+      - id: loan_holders_transaction_activity
+        question: "有贷款账户与无贷款账户相比，交易笔数、交易金额和期末余额水平有什么差异？"
+      - id: cash_flow_direction_balance_profile
+        question: "贷记和借记流水的金额结构与交易后余额分布有何关系？请比较两类流水。"
+      - id: monthly_cash_flow_seasonality
+        question: "按月份观察，收入与支出金额是否存在季节性或明显的周期性变化？"
+      - id: account_transaction_concentration
+        question: "交易金额是否集中在少数账户？这些高交易金额账户的贷款和支付卡覆盖情况如何？"
+      - id: channel_mix_by_account_segment
+        question: "高交易活跃度账户与低交易活跃度账户的交易渠道构成有何不同？"
+      - id: payment_order_intensity_and_transactions
+        question: "定期付款指令金额较高的账户，其实际支出交易金额和频率是否也更高？"
+      - id: payment_order_purpose_concentration
+        question: "定期付款用途代码是否呈现长尾分布？主要用途占全部指令金额的比例是多少？"
+      - id: payment_order_and_historical_problem_pattern
+        question: "有定期付款指令的账户与没有定期付款指令的账户，其关联贷款历史还款表现分布有何差异？"
+      - id: card_adoption_by_region
+        question: "支付卡持有率在不同地区之间差异有多大？平均工资或人口规模能否解释部分差异？"
+      - id: statement_frequency_transaction_behavior
+        question: "不同对账单发送频率的账户，在交易频率、平均交易金额和余额水平上有什么差异？"
+      - id: account_authorization_structure
+        question: "OWNER 与 DISPONENT 的授权结构在账户层面如何分布？多授权账户是否集中在特定地区？"
+      - id: customer_account_relationship_structure
+        question: "客户授权多个账户的情况有多普遍？这些客户所属账户的贷款和支付卡覆盖情况如何？"
+      - id: regional_portfolio_segments
+        question: "根据开户数量、贷款金额、交易金额和支付卡持有率，地区可以分成哪些不同的业务画像？"
+      - id: high_balance_account_profile
+        question: "交易后余额长期处于较高水平的账户，通常具有怎样的交易频率、定期付款和贷款特征？"
+      - id: low_balance_account_profile
+        question: "交易后余额较低的账户，通常具有怎样的收入、支出和定期付款结构？"
+      - id: loan_product_segment_comparison
+        question: "按贷款金额和期限划分贷款产品分组后，各分组的账户交易活跃度和历史还款表现有何区别？"
+      - id: evidence_limit_for_credit_risk
+        question: "基于现有的历史账户、地区和贷款数据，哪些关于历史记录未还款或欠款关联的结论证据较充分，哪些结论因样本量、时间范围或缺少变量而应谨慎解释？"

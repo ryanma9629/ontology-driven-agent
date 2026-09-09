@@ -35,6 +35,9 @@ from oda.transport.rest.contracts import TOOL_CONTRACTS  # noqa: E402
 from oda.transport.tool_arguments import normalize_tool_arguments  # noqa: E402
 
 
+EVALUATION_EXAMPLE = "Chinook"
+EVALUATION_SLUG = "chinook"
+DEFAULT_TBOX_PATH = "examples/chinook/tbox.yaml"
 DEFAULT_QUESTIONS_PATH = "examples/chinook/demo_questions.yaml"
 DEFAULT_REPORT_PATH = Path(__file__).resolve().with_name("eval-report.json")
 QUESTION_REGIONS = ("objective", "analysis", "boundary")
@@ -591,7 +594,7 @@ def run_demo_trace_sessions(
 
 
 def write_json_report(path: str | Path, report: dict) -> None:
-    """Write the complete Chinook evaluation report as readable JSON."""
+    """Write the complete example evaluation report as readable JSON."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
@@ -807,7 +810,7 @@ def _resolve_abox(args: argparse.Namespace, config) -> str:
 
 
 def _resolve_tbox(args: argparse.Namespace, config) -> str:
-    return args.tbox or config.tbox or os.environ.get("ODA_TBOX") or "examples/chinook/tbox.yaml"
+    return args.tbox or config.tbox or os.environ.get("ODA_TBOX") or DEFAULT_TBOX_PATH
 
 
 def _chat_settings(args: argparse.Namespace, config):
@@ -827,7 +830,7 @@ def _chat_settings(args: argparse.Namespace, config):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="examples/chinook/eval-demo.sh",
+        prog=f"examples/{EVALUATION_SLUG}/eval-demo.sh",
         description=(
             "Run demo questions and write a JSON tool-failure report. "
             "This example helper records tool failures only; it does not judge answer correctness."
@@ -837,7 +840,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--suite",
         choices=QUESTION_REGIONS,
         default="objective",
-        help="named region in the bundled Chinook questions file (default: objective)",
+        help=f"named region in the bundled {EVALUATION_EXAMPLE} questions file (default: objective)",
     )
     parser.add_argument(
         "--questions",
@@ -864,7 +867,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tbox",
         default=None,
-        help="path to T-Box YAML (default: examples/chinook/tbox.yaml)",
+        help=f"path to T-Box YAML (default: {DEFAULT_TBOX_PATH})",
     )
     parser.add_argument("--abox", default=None, help="A-Box PostgreSQL DSN (env ODA_ABOX)")
     parser.add_argument("--dsn", default=None, help="deprecated alias for --abox (env ODA_DSN)")
