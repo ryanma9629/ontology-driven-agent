@@ -16,6 +16,7 @@ from sqlglot import exp
 from ...errors import OdaError
 from ...runtime.config import QueryConfig
 from .catalog import JoinTemplate, Navigation, SemanticCatalog, SemanticModel
+from .grain import is_duplicate_insensitive_extrema, key_is_bound_to_single_values
 from .profile import validate_read_profile
 
 
@@ -34,6 +35,14 @@ class ValidatedJoin:
     navigation: Navigation
     semantic_link: bool = False
     sql_target_alias: str | None = None
+
+
+@dataclass(frozen=True)
+class _DerivedJoin:
+    """A typed analytical join whose multiplicity cannot be inferred from the T-Box."""
+
+    source_relation_id: str
+    target_relation_id: str
 
 
 @dataclass(frozen=True)
@@ -61,6 +70,7 @@ class _Relation:
     output_label_keys: frozenset[str] = frozenset()
     hidden: dict[str, str] = field(default_factory=dict)
     bridge_template: JoinTemplate | None = None
+    fanout_columns: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -264,7 +274,7 @@ _FUNCTION_SIGNATURES: dict[type[exp.Expression], _FunctionSignature] = {
 def _repair_class(message: str) -> str | None:
     """Map stable semantic violations to a bounded, non-sensitive repair code."""
     lowered = message.lower()
-    if "root measure after a to-many link fan-out" in lowered:
+    if "measure after a to-many link fan-out" in lowered:
         return "fanout_aggregate_requires_preaggregation"
     if "requires a from semantic model or cte" in lowered:
         return "semantic_from_required"
@@ -2257,9 +2267,21 @@ def _canonical_exists_correlation(
 
 
 def _navigation_is_to_many(navigation: Navigation) -> bool:
-    if navigation.targets_per_source in {"one_or_many", "zero_or_many"}:
-        return True
-    return navigation.cardinality in {"1:N", "M:N"}
+    """Treat only an explicit at-most-one declaration as multiplicity-safe."""
+    if navigation.targets_per_source is not None:
+        return navigation.targets_per_source not in {"exactly_one", "zero_or_one"}
+    if navigation.cardinality is not None:
+        return navigation.cardinality not in {"1:1", "N:1"}
+    return True
+
+
+def _navigation_has_many_sources(navigation: Navigation) -> bool:
+    """Whether walking a Link backward can repeat one target instance."""
+    if navigation.sources_per_target is not None:
+        return navigation.sources_per_target not in {"exactly_one", "zero_or_one"}
+    if navigation.cardinality is not None:
+        return navigation.cardinality not in {"1:1", "1:N"}
+    return True
 
 
 def _root_key_property_names(root: _ScopedRelation) -> frozenset[str]:
@@ -2306,38 +2328,186 @@ def _validate_aggregate_grain(
     scope: _Scope,
     root: _ScopedRelation,
     local_joins: tuple[ValidatedJoin, ...],
+    local_derived_joins: tuple[_DerivedJoin, ...],
+    allows_internal_exploration_keys: bool,
 ) -> None:
-    """Reject root-measure aggregates after a reachable to-many Navigation."""
-    reachable = {root.relation_id}
+    """Reject multiplicity-sensitive aggregates whose source grain can expand."""
+    excluded = _excluded_scope_children(statement)
+    for aggregate in _nodes_in_scope(statement, exp.AggFunc, excluded):
+        columns = tuple(_nodes_in_scope(aggregate, exp.Column, set()))
+        sources = _aggregate_sources(columns, scope)
+        if _count_distinct_root_key(aggregate, root) or _count_distinct_complete_source_key(aggregate, sources):
+            continue
+        if _aggregate_has_fanout_lineage(columns, scope):
+            raise _fanout_error(local_joins, sources[0] if sources else root, columns)
+        if is_duplicate_insensitive_extrema(
+            aggregate,
+            measure_alias=next(iter(sources)).alias if len(sources) == 1 else "",
+            column_aliases=tuple(source.alias for source in sources),
+        ):
+            continue
+        if not sources:
+            continue
+        if allows_internal_exploration_keys and all(source != root for source in sources):
+            # Compiler-owned exploration aggregates root identities separately.
+            # Its related-value counts are not user-authored semantic measures.
+            continue
+        if any(
+            _source_has_fanout(source, columns, statement, scope, local_joins, local_derived_joins)
+            for source in sources
+        ):
+            raise _fanout_error(local_joins, sources[0], columns)
+
+
+def _aggregate_sources(columns: tuple[exp.Column, ...], scope: _Scope) -> tuple[_ScopedRelation, ...]:
+    """Return each resolved aggregate source once, in query-expression order."""
+    sources: dict[str, _ScopedRelation] = {}
+    for column in columns:
+        alias = _column_table_key(column)
+        relation = scope.relation(alias) if alias else None
+        if relation is not None:
+            sources.setdefault(relation.relation_id, relation)
+    return tuple(sources.values())
+
+
+def _count_distinct_complete_source_key(
+    aggregate: exp.Expression,
+    sources: tuple[_ScopedRelation, ...],
+) -> bool:
+    """Allow identity counting only for the complete Key of one semantic source."""
+    if len(sources) != 1:
+        return False
+    source = next(iter(sources))
+    if source.relation.model is None:
+        return False
+    if not isinstance(aggregate, exp.Count) or not isinstance(aggregate.this, exp.Distinct):
+        return False
+    expressions = tuple(aggregate.this.expressions)
+    if len(expressions) == 1 and isinstance(expressions[0], exp.Tuple):
+        expressions = tuple(expressions[0].expressions)
+    if not expressions or not all(isinstance(expression, exp.Column) for expression in expressions):
+        return False
+    names = tuple(_column_name_key(expression) for expression in expressions)
+    complete_key = _root_key_property_names(source)
+    return len(names) == len(complete_key) and frozenset(names) == complete_key
+
+
+def _source_has_fanout(
+    source: _ScopedRelation,
+    columns: tuple[exp.Column, ...],
+    statement: exp.Select,
+    scope: _Scope,
+    local_joins: tuple[ValidatedJoin, ...],
+    local_derived_joins: tuple[_DerivedJoin, ...],
+) -> bool:
+    return (
+        any(
+            _column_table_key(column) == source.alias
+            and _column_name_key(column) in source.relation.fanout_columns
+            for column in columns
+        )
+        or _relation_has_reachable_fanout(statement, scope, source, local_joins, local_derived_joins)
+    )
+
+
+def _relation_has_reachable_fanout(
+    statement: exp.Select,
+    scope: _Scope,
+    source: _ScopedRelation,
+    local_joins: tuple[ValidatedJoin, ...],
+    local_derived_joins: tuple[_DerivedJoin, ...],
+) -> bool:
+    reachable = {source.relation_id}
     fanout = False
     while True:
         additions: set[str] = set()
+        if any(
+            join.source_relation_id in reachable or join.target_relation_id in reachable
+            for join in local_derived_joins
+        ):
+            return True
         for join in local_joins:
             if join.join_kind not in {"INNER", "LEFT"}:
                 continue
-            if join.source_relation_id in reachable:
+            if join.source_relation_id in reachable and join.target_relation_id not in reachable:
                 additions.add(join.target_relation_id)
-                fanout = fanout or _navigation_is_to_many(join.navigation)
+                fanout = fanout or (
+                    _navigation_is_to_many(join.navigation)
+                    and not _to_many_target_is_key_bound(join, statement, scope)
+                )
+            if join.target_relation_id in reachable and join.source_relation_id not in reachable:
+                additions.add(join.source_relation_id)
+                fanout = fanout or _navigation_has_many_sources(join.navigation)
         if additions <= reachable:
-            break
+            return fanout
         reachable.update(additions)
-    if not fanout:
-        return
 
-    excluded = _excluded_scope_children(statement)
-    for aggregate in _nodes_in_scope(statement, exp.AggFunc, excluded):
-        if _count_distinct_root_key(aggregate, root):
-            continue
-        columns = _nodes_in_scope(aggregate, exp.Column, set())
-        if any(
-            _column_table_key(column) == root.alias
-            and scope.relation(_column_table_key(column)) == root
-            for column in columns
-        ):
-            raise _error(
-                "rejects a root measure after a to-many Link fan-out.",
-                "Pre-aggregate by the root key in a CTE, aggregate a child measure, or use COUNT(DISTINCT root_key).",
-            )
+
+def _aggregate_has_fanout_lineage(columns: tuple[exp.Column, ...], scope: _Scope) -> bool:
+    for column in columns:
+        alias = _column_table_key(column)
+        relation = scope.relation(alias) if alias else None
+        if relation is not None and _column_name_key(column) in relation.relation.fanout_columns:
+            return True
+    return False
+
+
+def _fanout_error(
+    local_joins: tuple[ValidatedJoin, ...],
+    measure_source: _ScopedRelation,
+    columns: tuple[exp.Column, ...],
+) -> OdaError:
+    """Return a stable repair with only public Model, Key, and Link vocabulary."""
+    context = ""
+    if measure_source.relation.model is not None:
+        model_name = measure_source.relation.model.name
+        property_name = next(
+            (
+                _column_name_key(column)
+                for column in columns
+                if _column_table_key(column) == measure_source.alias
+            ),
+            None,
+        )
+        if property_name is not None and property_name.startswith("__oda_"):
+            property_name = None
+        link = next(
+            (
+                join.navigation.name
+                for join in local_joins
+                if join.source_relation_id == measure_source.relation_id and _navigation_is_to_many(join.navigation)
+            ),
+            None,
+        )
+        context = f"; measure {model_name}{f'.{property_name}' if property_name else ''} uses its {model_name} Key"
+        context += ", whose uniqueness cannot be proven"
+        if link is not None:
+            context += f" through the {model_name}.{link} Link"
+    else:
+        context = "; a Derived Relation retains an unproven expanded measure"
+    return _error(
+        f"rejects a measure after a to-many Link fan-out{context}.",
+        "Pre-aggregate by the root key in a CTE, aggregate a child measure, or use COUNT(DISTINCT root_key).",
+    )
+
+
+def _to_many_target_is_key_bound(
+    join: ValidatedJoin,
+    statement: exp.Select,
+    scope: _Scope,
+) -> bool:
+    """Recognize the narrow query-local proof that a to-many target is one row."""
+    target = scope.relation(join.target_alias)
+    if target is None or target.relation.model is None:
+        return False
+    where = statement.args.get("where")
+    return key_is_bound_to_single_values(
+        where if isinstance(where, exp.Where) else None,
+        relation_alias=target.alias,
+        key_properties=_root_key_property_names(target),
+        column_table_key=_column_table_key,
+        column_name_key=_column_name_key,
+    )
 
 
 def _validate_with(
@@ -2406,6 +2576,7 @@ def _validate_select(
             "Use a generated bridge only between its declared source and target Model joins.",
         )
     join_start = len(state.joins)
+    derived_joins: list[_DerivedJoin] = []
     allowed_internal_columns: set[int] = set()
     pending_through: _PendingThroughJoin | None = None
 
@@ -2413,6 +2584,9 @@ def _validate_select(
         if not isinstance(join, exp.Join) or join.this is None:
             raise _error("contains an invalid JOIN.", "Use JOIN Model AS alias ON a catalog-provided Link template.")
         target = _add_source(join.this, ctes, catalog, scope, state, query_config)
+        derived_source: _ScopedRelation | None = None
+        if target.relation.model is None:
+            derived_source, _ = _join_source(join, target, scope)
         on = join.args.get("on")
         if isinstance(on, exp.Expression):
             for nested in _nested_expression_queries(on, set()):
@@ -2434,6 +2608,8 @@ def _validate_select(
             catalog,
             pending_through,
         )
+        if derived_source is not None and derived_source.relation.model is None:
+            derived_joins.append(_DerivedJoin(derived_source.relation_id, target.relation_id))
         allowed_internal_columns.update(allowed)
     if pending_through is not None:
         raise _error(
@@ -2470,7 +2646,16 @@ def _validate_select(
         frozenset(allowed_internal_columns),
     )
     _validate_grouping(statement, output_labels, excluded)
-    _validate_aggregate_grain(statement, scope, root, tuple(state.joins[join_start:]))
+    local_joins = tuple(state.joins[join_start:])
+    local_derived_joins = tuple(derived_joins)
+    _validate_aggregate_grain(
+        statement,
+        scope,
+        root,
+        local_joins,
+        local_derived_joins,
+        state.allows_internal_exploration_keys,
+    )
 
     columns = {
         label: semantic_type
@@ -2482,7 +2667,99 @@ def _validate_select(
         if isinstance(projection.this, exp.Column)
         and (values := _column_enum_values(projection.this, scope, output_labels)) is not None
     }
-    return _Relation(columns, enum_values=enum_values, output_label_keys=frozenset(output_label_keys))
+    return _Relation(
+        columns,
+        enum_values=enum_values,
+        output_label_keys=frozenset(output_label_keys),
+        fanout_columns=_projection_fanout_columns(
+            statement,
+            scope,
+            root,
+            local_joins,
+            local_derived_joins,
+            labels,
+        ),
+    )
+
+
+def _projection_fanout_columns(
+    statement: exp.Select,
+    scope: _Scope,
+    root: _ScopedRelation,
+    local_joins: tuple[ValidatedJoin, ...],
+    local_derived_joins: tuple[_DerivedJoin, ...],
+    labels: tuple[str, ...],
+) -> frozenset[str]:
+    """Keep unsafe direct projections visible across a Derived Relation seam."""
+    if (
+        not _relation_has_reachable_fanout(statement, scope, root, local_joins, local_derived_joins)
+        or _projection_restores_root_key_grain(statement, root)
+    ):
+        return frozenset(
+            label
+            for label, projection in zip(labels, statement.expressions, strict=True)
+            if isinstance(projection, exp.Alias)
+            if _expression_has_fanout_lineage(projection.this, scope)
+        )
+    return frozenset(
+        label
+        for label, projection in zip(labels, statement.expressions, strict=True)
+        if isinstance(projection, exp.Alias)
+        if not _has_nonwindowed_aggregate(projection.this, set())
+        if _projection_reads_root_or_fanout_lineage(projection.this, root, scope)
+    )
+
+
+def _projection_restores_root_key_grain(statement: exp.Select, root: _ScopedRelation) -> bool:
+    """Prove a SELECT DISTINCT/GROUP BY result has at most one row per root Key.
+
+    This deliberately recognizes only a narrow structural proof: the result
+    must retain every root-Key Property and must otherwise expose direct root
+    Properties.  A child projection could make ``DISTINCT`` retain several
+    rows for one root, so it is not a proof even when a root Key is present.
+    """
+    is_distinct = statement.args.get("distinct") is not None
+    group = statement.args.get("group")
+    is_grouped = isinstance(group, exp.Group)
+    if not (is_distinct or is_grouped):
+        return False
+    root_keys = _root_key_property_names(root)
+    if not root_keys:
+        return False
+    projected_keys: set[str] = set()
+    for projection in statement.expressions:
+        expression = projection.this if isinstance(projection, exp.Alias) else projection
+        if not isinstance(expression, exp.Column) or _column_table_key(expression) != root.alias:
+            return False
+        projected_keys.add(_column_name_key(expression))
+    if not root_keys <= projected_keys:
+        return False
+    if not is_grouped:
+        return True
+    grouped_columns = tuple(group.expressions)
+    return all(
+        isinstance(expression, exp.Column) and _column_table_key(expression) == root.alias
+        for expression in grouped_columns
+    ) and root_keys <= {_column_name_key(expression) for expression in grouped_columns}
+
+
+def _projection_reads_root_or_fanout_lineage(
+    expression: exp.Expression,
+    root: _ScopedRelation,
+    scope: _Scope,
+) -> bool:
+    for column in _nodes_in_scope(expression, exp.Column, set()):
+        alias = _column_table_key(column)
+        relation = scope.relation(alias) if alias else None
+        if relation == root:
+            return True
+        if relation is not None and _column_name_key(column) in relation.relation.fanout_columns:
+            return True
+    return False
+
+
+def _expression_has_fanout_lineage(expression: exp.Expression, scope: _Scope) -> bool:
+    return _aggregate_has_fanout_lineage(_nodes_in_scope(expression, exp.Column, set()), scope)
 
 
 def _combine_union_columns(left: _Relation, right: _Relation) -> _Relation:
@@ -2509,6 +2786,7 @@ def _combine_union_columns(left: _Relation, right: _Relation) -> _Relation:
             if right.enum_values.get(label) == values
         },
         output_label_keys=left.output_label_keys,
+        fanout_columns=left.fanout_columns | right.fanout_columns,
     )
 
 

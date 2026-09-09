@@ -128,6 +128,42 @@ def relationship_catalog():
                                 "description": "Owning invoice key.",
                             },
                         },
+                        "links": {
+                            "allocations": {
+                                "target": "LineAllocation",
+                                "description": "Line allocations.",
+                                "multiplicity": {
+                                    "targets_per_source": "zero_or_many",
+                                    "sources_per_target": "exactly_one",
+                                },
+                                "inverse": {"name": "line", "description": "Allocated line."},
+                                "binding": {
+                                    "direct": {
+                                        "pairs": [
+                                            {
+                                                "source_property": "line_id",
+                                                "target_property": "line_key",
+                                            }
+                                        ]
+                                    }
+                                },
+                            }
+                        },
+                    },
+                    "LineAllocation": {
+                        "description": "An allocation of one invoice line.",
+                        "source": "line_allocation",
+                        "key": {"parts": ["allocation_id"]},
+                        "title": "allocation_id",
+                        "properties": {
+                            "allocation_id": {"type": "int", "description": "Identity."},
+                            "line_key": {
+                                "type": "int",
+                                "source": "line_id",
+                                "visibility": "internal",
+                                "description": "Allocated invoice line key.",
+                            },
+                        },
                     },
                 },
             }
@@ -359,6 +395,220 @@ def test_root_measure_after_to_many_join_is_rejected_but_child_measure_is_safe(r
         query_config,
     )
     assert query.output_labels == ("line_revenue",)
+
+
+def test_measure_source_is_checked_after_its_own_to_many_link(relationship_catalog, query_config) -> None:
+    """A safe child measure becomes unsafe when that child is expanded again."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(line.amount) AS line_revenue "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key "
+            "JOIN LineAllocation AS allocation "
+            "ON line.__oda_line_id = allocation.__oda_line_key",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_measure_source_is_checked_when_a_many_side_reaches_it(relationship_catalog, query_config) -> None:
+    """A to-one target repeats when its source model has many matching rows."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(c.customer_id) AS customer_total "
+            "FROM Invoice AS i JOIN Customer AS c "
+            "ON i.__oda_customer_key = c.__oda_customer_id",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_fanout_diagnostic_uses_only_public_model_key_and_link_terms(relationship_catalog, query_config) -> None:
+    """The repair explains the failed proof without exposing compiler-owned keys."""
+    with pytest.raises(OdaError, match="fan-out") as error:
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(i.total) AS revenue "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+    assert "Invoice Key" in error.value.message
+    assert "Invoice.lines Link" in error.value.message
+    assert "__oda_" not in error.value.message
+    assert error.value.details == {"repair_class": "fanout_aggregate_requires_preaggregation"}
+
+
+@pytest.mark.parametrize("aggregate", ["MIN", "MAX"])
+def test_root_extrema_remain_safe_after_to_many_join(aggregate, relationship_catalog, query_config) -> None:
+    """Repeating one root value cannot change an extrema aggregate."""
+    query = parse_and_validate_modeled_sql(
+        f"SELECT {aggregate}(i.total) AS total "
+        "FROM Invoice AS i JOIN InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("total",)
+
+
+def test_extrema_mixing_a_to_many_property_remains_rejected(relationship_catalog, query_config) -> None:
+    """MIN/MAX are safe only when their expression stays within one source grain."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "SELECT MAX(i.total + line.amount) AS total "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_scalar_distinct_does_not_repair_a_root_measure_fanout(relationship_catalog, query_config) -> None:
+    """De-duplicating equal values is not the same as de-duplicating identities."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(DISTINCT i.total) AS revenue "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_root_measure_is_safe_when_to_many_target_is_bound_by_its_complete_key(
+    relationship_catalog, query_config
+) -> None:
+    """A complete target Key equality proves at most one joined row per root."""
+    query = parse_and_validate_modeled_sql(
+        "SELECT SUM(i.total) AS revenue "
+        "FROM Invoice AS i JOIN InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key "
+        "WHERE line.line_id = :line_id",
+        {"line_id": 1},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("revenue",)
+
+
+def test_nonkey_filter_does_not_prove_a_to_many_target_is_singleton(relationship_catalog, query_config) -> None:
+    """A matching value is not a durable uniqueness guarantee."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(i.total) AS revenue "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key "
+            "WHERE line.amount = :amount",
+            {"amount": "1.00"},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_cte_projection_cannot_hide_an_expanded_root_measure(relationship_catalog, query_config) -> None:
+    """An outer aggregate must retain an inner scope's fan-out provenance."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "WITH expanded AS ("
+            "SELECT i.total AS total FROM Invoice AS i "
+            "JOIN InvoiceLine AS line ON i.__oda_invoice_id = line.__oda_invoice_key"
+            ") SELECT SUM(expanded.total) AS revenue FROM expanded AS expanded",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_cte_fanout_lineage_cannot_bypass_extrema_exception(relationship_catalog, query_config) -> None:
+    """An outer MAX cannot prove an inner mixed-grain expression duplicate-safe."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "WITH expanded AS ("
+            "SELECT i.total + line.amount AS value FROM Invoice AS i "
+            "JOIN InvoiceLine AS line ON i.__oda_invoice_id = line.__oda_invoice_key"
+            ") SELECT MAX(expanded.value) AS maximum FROM expanded AS expanded",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_derived_relation_join_drops_unproven_measure_grain(relationship_catalog, query_config) -> None:
+    """An analytical equality join has no asserted multiplicity contract."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "WITH first_invoice AS ("
+            "SELECT i.invoice_id AS invoice_id, i.total AS total FROM Invoice AS i"
+            "), second_invoice AS ("
+            "SELECT i.invoice_id AS invoice_id, i.total AS total FROM Invoice AS i"
+            ") SELECT SUM(first_invoice.total) AS revenue "
+            "FROM first_invoice AS first_invoice "
+            "JOIN second_invoice AS second_invoice "
+            "ON first_invoice.invoice_id = second_invoice.invoice_id",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_distinct_complete_root_key_restores_cte_root_grain(relationship_catalog, query_config) -> None:
+    """A Derived Relation with exactly one root row per Key may be aggregated later."""
+    query = parse_and_validate_modeled_sql(
+        "WITH per_invoice AS ("
+        "SELECT DISTINCT i.invoice_id AS invoice_id, i.total AS total "
+        "FROM Invoice AS i JOIN InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key"
+        ") SELECT SUM(per_invoice.total) AS revenue FROM per_invoice AS per_invoice",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("revenue",)
+
+
+def test_distinct_does_not_restore_root_grain_when_a_child_value_survives(
+    relationship_catalog, query_config
+) -> None:
+    """DISTINCT(root Key, child value) can still retain several rows per root."""
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "WITH expanded AS ("
+            "SELECT DISTINCT i.invoice_id AS invoice_id, i.total AS total, line.amount AS amount "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key"
+            ") SELECT SUM(expanded.total) AS revenue FROM expanded AS expanded",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_grouping_complete_root_key_restores_cte_root_grain(relationship_catalog, query_config) -> None:
+    """A GROUP BY over a complete root Key produces at most one row per Key."""
+    query = parse_and_validate_modeled_sql(
+        "WITH per_invoice AS ("
+        "SELECT i.invoice_id AS invoice_id, i.total AS total "
+        "FROM Invoice AS i JOIN InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key "
+        "GROUP BY i.invoice_id, i.total"
+        ") SELECT SUM(per_invoice.total) AS revenue FROM per_invoice AS per_invoice",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("revenue",)
 
 
 def test_grouping_by_root_key_does_not_repair_a_root_measure_fanout(relationship_catalog, query_config) -> None:
