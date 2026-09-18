@@ -17,7 +17,7 @@ from oda.abox.actions.store import migrate_action_metadata
 from oda.application.service import OdaService
 from oda.runtime.action_auth import EnterpriseActionAuth
 from oda.runtime.tenants import TenantRegistry
-from oda.tbox.loader import parse_tbox
+from oda.tbox.loader import load_tbox, parse_tbox
 from oda.transport.rest.app import create_app
 
 
@@ -194,12 +194,17 @@ def test_protected_mcp_write_fails_closed(protected_rest) -> None:
     assert body["error"]["code"] == "permission_denied"
 
 
-def test_employee_previews_sql_price_write_without_changing_business_row(sql_case) -> None:
-    case = sql_case
+def test_employee_previews_sql_price_write_without_changing_business_row(action_engine) -> None:
+    if action_engine.dialect.name != "postgresql":
+        pytest.skip("Chinook SQL Action preview requires PostgreSQL")
+    with action_engine.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA chinook")
+        conn.exec_driver_sql("CREATE TABLE chinook.track (track_id INTEGER PRIMARY KEY, unit_price NUMERIC(10,2))")
+        conn.exec_driver_sql("INSERT INTO chinook.track VALUES (1, 0.99)")
     policy = ActionPolicy(
-        client_grants={"agent-a": {"Track.increment_price": {"preview"}}}, reviewers={"reviewer"},
+        client_grants={"agent-a": {"Track.set_unit_price": {"preview"}}}, reviewers={"reviewer"},
     )
-    service = OdaService(case.tbox, case.engine, tenant="tenant-a", action_policy=policy,
+    service = OdaService(load_tbox("examples/chinook/tbox.yaml"), action_engine, tenant="tenant-a", action_policy=policy,
                          require_employee_for_writes=True)
 
     def enterprise(request: httpx.Request) -> httpx.Response:
@@ -221,13 +226,14 @@ def test_employee_previews_sql_price_write_without_changing_business_row(sql_cas
     registry.register_service("reviewer-key", service, actor=ActionActor("tenant-a", "reviewer"))
     client = TestClient(create_app(registry))
     response = client.post("/tools/invoke_action", json={
-        "mode": "preview", "concept": "Track", "action": "increment_price", "key": 1,
-        "args": {"amount": "0.30"}, "idempotency_key": "employee-price-once",
+        "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+        "args": {"unit_price": "1.29"}, "idempotency_key": "employee-price-once",
     }, headers={"Authorization": "Bearer employee-token"}).json()
     assert response["ok"] is True
     assert response["data"]["status"] == "prepared"
     assert response["data"]["preview"]["available"] is True
-    assert case.price() == Decimal("0.99")
+    with action_engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT unit_price FROM chinook.track WHERE track_id = 1").scalar_one() == Decimal("0.99")
     review = client.get(f"/admin/actions/invocations/{response['data']['invocation_id']}",
                         headers={"Authorization": "Bearer reviewer-key"}).json()
     assert review["data"]["calling_principal"] == "agent-a"
