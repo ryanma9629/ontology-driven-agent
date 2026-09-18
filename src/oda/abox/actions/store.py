@@ -309,7 +309,11 @@ class InvocationStore:
             if result.rowcount != 1:
                 return None
             record = self._get_conn(conn, table, actor, invocation_id)
-            self._append_event(conn, events, record, occurred_at, {"event": "claimed"})
+            self._append_event(conn, events, record, occurred_at, {
+                "event": "claimed",
+                **({"executing_calling_principal": actor.calling_principal_id}
+                   if actor.calling_principal_id is not None else {}),
+            })
             return record
 
     @staticmethod

@@ -113,7 +113,9 @@ that business state has remained unchanged while awaiting review.
   Invocation belongs to the employee and records the application separately.
   Execution reauthorizes the employee, fixes the original intent, and checks
   current business state before an at-most-once effect. The owner may inspect
-  the durable result by ID through the same Calling principal. Stdio writes
+  the durable result by ID through any separately granted Calling principal
+  representing the same employee. The ledger retains the preparing application
+  and records the executing application on the execution claim. Stdio writes
   and service keys fail closed for protected tenants; permitted read Actions
   remain available to service principals. HTTP MCP advertises the enterprise
   issuer through OAuth Protected Resource Metadata and rejects missing or

@@ -138,11 +138,12 @@ approval leaves the Invocation ready for the original requesting employee to
 execute. The administrative list route remains available to the legacy
 reviewer key for operational inspection, not human approval.
 
-Employee-initiated writes start with REST or HTTP MCP `preview`. The same employee and
-Calling principal may later send `execute` with only the returned
-`invocation_id`; Oda introspects the new request's token and checks the
-current enterprise permission and application grant again before dispatch.
-`status` by ID is likewise owner- and application-scoped. A new direct
+Employee-initiated writes start with REST or HTTP MCP `preview`. The same employee
+may later send `execute` with only the returned `invocation_id` through another
+granted Calling principal. Oda introspects each request's token and checks the
+current enterprise permission and the current application's grant before dispatch.
+`status` by ID is likewise employee-owned and requires a grant for the current
+Calling principal. A new direct
 `execute` with business arguments is not an employee entry point. The
 deployment must explicitly list preauthorized Actions to execute without an
 independent review; all other protected writes remain pending approval.

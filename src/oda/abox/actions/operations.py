@@ -118,8 +118,8 @@ class ActionInvocationOperations:
         """Resolve an employee-owned Action without disclosing another owner's intent."""
         self._require_tenant(actor)
         record = self.store.get(actor, invocation_id)
-        if actor.calling_principal_id is None or record.actor.calling_principal_id != actor.calling_principal_id:
-            raise OdaError("permission_denied", "Action invocation is not available to this Calling principal")
+        if actor.calling_principal_id is None or record.actor.calling_principal_id is None:
+            raise OdaError("permission_denied", "Action invocation is not employee-owned")
         return f"{record.concept}.{record.action_name}"
 
     def invoke(self, request: InvokeActionRequest, actor: ActionActor) -> ActionResult:

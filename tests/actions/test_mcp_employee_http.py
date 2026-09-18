@@ -47,6 +47,14 @@ def protected_mcp(action_engine):
         if request.url.path == "/introspect":
             if request.content == b"token=reviewer-token":
                 return httpx.Response(200, json={**claims, "sub": "li", "client_id": "review-app"})
+            if request.content == b"token=second-agent-token":
+                return httpx.Response(200, json={**claims, "client_id": "agent-b"})
+            if request.content == b"token=other-employee-token":
+                return httpx.Response(200, json={**claims, "sub": "li", "client_id": "agent-b"})
+            if request.content == b"token=other-tenant-token":
+                return httpx.Response(200, json={**claims, "tenant_id": "tenant-b", "client_id": "agent-b"})
+            if request.content == b"token=ungranted-agent-token":
+                return httpx.Response(200, json={**claims, "client_id": "agent-c"})
             if request.content != b"token=employee-token":
                 return httpx.Response(200, json={"active": False})
             return httpx.Response(200, json=claims)
@@ -57,7 +65,10 @@ def protected_mcp(action_engine):
     config = TenantConfig(
         tenant_id="tenant-a", tbox_path="examples/chinook/tbox.yaml", dsn="unused", api_key="worker-key",
         require_employee_for_writes=True,
-        action_client_grants={"agent-a": {"Track.set_unit_price": ("preview", "execute", "status")}},
+        action_client_grants={
+            "agent-a": {"Track.set_unit_price": ("preview", "execute", "status")},
+            "agent-b": {"Track.set_unit_price": ("preview", "execute", "status")},
+        },
         preauthorized_actions=("Track.set_unit_price",),
     )
     service = OdaService(
@@ -113,6 +124,79 @@ def test_employee_prepares_and_executes_chinook_write_over_http_mcp(protected_mc
     assert executed["data"]["status"] == "succeeded"
     with engine.connect() as conn:
         assert conn.exec_driver_sql("SELECT unit_price FROM chinook.track WHERE track_id = 1").scalar_one() == Decimal("1.29")
+
+
+def test_second_granted_agent_resumes_employee_invocation_and_preserves_audit(protected_mcp):
+    app, engine, _, _, _ = protected_mcp
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            prepared = await _call_action(app, "employee-token", {
+                "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+                "args": {"unit_price": "1.29"}, "idempotency_key": "two-agent-price",
+            })
+            invocation_id = prepared["data"]["invocation_id"]
+            status = await _call_action(app, "second-agent-token", {
+                "mode": "status", "invocation_id": invocation_id,
+            })
+            executed = await _call_action(app, "second-agent-token", {
+                "mode": "execute", "invocation_id": invocation_id,
+            })
+            replayed = await _call_action(app, "second-agent-token", {
+                "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+                "args": {"unit_price": "1.29"}, "idempotency_key": "two-agent-price",
+            })
+            return invocation_id, status, executed, replayed
+
+    invocation_id, status, executed, replayed = asyncio.run(scenario())
+    assert status["data"]["status"] == "prepared"
+    assert executed["data"]["status"] == "succeeded"
+    assert replayed["data"]["invocation_id"] == invocation_id
+    assert "second-agent-token" not in str((status, executed, replayed))
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT unit_price FROM chinook.track WHERE track_id = 1").scalar_one() == Decimal("1.29")
+        invocation = conn.exec_driver_sql(
+            "SELECT principal_id, calling_principal_id FROM oda.action_invocations WHERE invocation_id = %s",
+            (invocation_id,),
+        ).one()
+        claimed = conn.exec_driver_sql(
+            "SELECT detail FROM oda.action_invocation_events WHERE invocation_id = %s AND detail->>'event' = 'claimed'",
+            (invocation_id,),
+        ).scalar_one()
+        assert invocation.calling_principal_id == "agent-a"
+        assert "zhang" in invocation.principal_id
+        assert claimed["executing_calling_principal"] == "agent-b"
+        assert "token" not in str(claimed)
+        assert conn.exec_driver_sql(
+            "SELECT count(*) FROM oda.action_invocation_events WHERE invocation_id = %s AND detail->>'event' = 'claimed'",
+            (invocation_id,),
+        ).scalar_one() == 1
+
+
+@pytest.mark.parametrize("token", [
+    "other-employee-token", "other-tenant-token", "ungranted-agent-token",
+])
+def test_other_identity_cannot_inspect_or_execute_employee_invocation(protected_mcp, token):
+    app, engine, _, _, _ = protected_mcp
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            prepared = await _call_action(app, "employee-token", {
+                "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+                "args": {"unit_price": "1.29"}, "idempotency_key": "private-price",
+            })
+            invocation_id = prepared["data"]["invocation_id"]
+            status = await _call_action(app, token, {"mode": "status", "invocation_id": invocation_id})
+            execute = await _call_action(app, token, {"mode": "execute", "invocation_id": invocation_id})
+            return status, execute
+
+    status, execute = asyncio.run(scenario())
+    assert status["ok"] is False
+    assert execute["ok"] is False
+    assert status["error"]["code"] in {"not_found", "permission_denied"}
+    assert execute["error"]["code"] in {"not_found", "permission_denied"}
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT unit_price FROM chinook.track WHERE track_id = 1").scalar_one() == Decimal("0.99")
 
 
 @pytest.mark.parametrize("credential", [None, "forged-token", "expired", "wrong-audience"])
