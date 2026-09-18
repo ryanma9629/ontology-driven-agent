@@ -30,6 +30,7 @@ def derive_root_group_proofs(
     root_alias: str,
     root_key_properties: frozenset[str] | None,
     has_distinct_or_group: bool,
+    grouping_sources: tuple[tuple[str, str] | None, ...],
     inherited_proofs: tuple[RootGroupProof, ...],
     has_joins: bool,
 ) -> tuple[RootGroupProof, ...]:
@@ -50,6 +51,12 @@ def derive_root_group_proofs(
             if {proof.measure_label, *proof.key_labels, *proof.group_labels} <= renamed.keys()
         )
     if not has_distinct_or_group:
+        return ()
+    projected_sources = {
+        (projection.source_alias, projection.property_name)
+        for projection in projections
+    }
+    if any(source is None or source not in projected_sources for source in grouping_sources):
         return ()
     projected_key_properties = frozenset(
         projection.property_name
@@ -78,10 +85,7 @@ def root_group_proof_covers(
     *,
     measure_label: str,
     grouped_labels: frozenset[str],
-    has_joins: bool,
 ) -> bool:
-    if has_joins:
-        return False
     return any(
         proof.measure_label == measure_label and proof.group_labels <= grouped_labels
         for proof in proofs

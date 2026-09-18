@@ -2410,7 +2410,6 @@ def _root_group_proof_covers_aggregate(
         source.relation.root_group_proofs,
         measure_label=_column_name_key(aggregate.this),
         grouped_labels=grouped_labels,
-        has_joins=bool(local_joins or local_derived_joins),
     )
 
 
@@ -2745,11 +2744,22 @@ def _projection_root_group_proofs(
         for label, projection in zip(labels, statement.expressions, strict=True)
         for expression in (projection.this if isinstance(projection, exp.Alias) else projection,)
     )
+    group = statement.args.get("group")
+    grouping_sources = (
+        tuple(
+            (_column_table_key(expression), _column_name_key(expression))
+            if isinstance(expression, exp.Column) else None
+            for expression in group.expressions
+        )
+        if isinstance(group, exp.Group)
+        else ()
+    )
     return derive_root_group_proofs(
         projections,
         root_alias=root.alias,
         root_key_properties=_root_key_property_names(root) if root.relation.model is not None else None,
         has_distinct_or_group=bool(statement.args.get("distinct") or statement.args.get("group")),
+        grouping_sources=grouping_sources,
         inherited_proofs=root.relation.root_group_proofs,
         has_joins=bool(local_joins or local_derived_joins),
     )

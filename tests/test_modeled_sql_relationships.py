@@ -670,6 +670,43 @@ def test_root_key_and_group_proof_does_not_discard_an_extra_child_dimension(
         )
 
 
+def test_group_by_hidden_child_dimension_does_not_prove_visible_key_group_grain(
+    relationship_catalog, query_config
+) -> None:
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "WITH pairs AS ("
+            "SELECT i.invoice_id AS root_key, line.amount AS group_value, i.total AS root_measure "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key "
+            "GROUP BY i.invoice_id, line.amount, i.total, line.line_id"
+            ") SELECT pairs.group_value AS group_value, SUM(pairs.root_measure) AS total "
+            "FROM pairs AS pairs GROUP BY pairs.group_value",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_group_by_exact_visible_key_group_proves_outer_aggregate(
+    relationship_catalog, query_config
+) -> None:
+    query = parse_and_validate_modeled_sql(
+        "WITH pairs AS ("
+        "SELECT i.invoice_id AS root_key, line.amount AS group_value, i.total AS root_measure "
+        "FROM Invoice AS i JOIN InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key "
+        "GROUP BY i.invoice_id, line.amount, i.total"
+        ") SELECT pairs.group_value AS group_value, SUM(pairs.root_measure) AS total "
+        "FROM pairs AS pairs GROUP BY pairs.group_value",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("group_value", "total")
+
+
 def test_root_group_proof_requires_every_composite_root_key_part(query_config) -> None:
     catalog = compile_semantic_catalog(
         parse_tbox({
