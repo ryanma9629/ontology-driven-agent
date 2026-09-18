@@ -111,6 +111,7 @@ class ActionActor:
     calling_principal_id: str | None = None
     authorized_action: str | None = None
     authorized_mode: ActionMode | None = None
+    authorized_review_action: str | None = None
 
 
 @dataclass(frozen=True)

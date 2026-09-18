@@ -56,14 +56,17 @@ class ActionInvocationOperations:
         ).run_once(actor, now=now, limit=limit)
 
     def review(self, actor: ActionActor, invocation_id) -> dict:
-        self._require_reviewer(actor)
+        self._require_tenant(actor)
         record = self.store.get_for_review(actor.tenant_id, invocation_id)
+        self.policy.require_invocation_review(actor, record)
         return {
             **to_public_result(record, mode="status").model_dump(mode="json"),
             "requester": record.actor.principal_id,
             **({"calling_principal": record.actor.calling_principal_id}
                if record.actor.calling_principal_id is not None else {}),
             "args": record.args,
+            "reviewed_by": record.reviewed_by,
+            "reviewed_at": record.reviewed_at.isoformat() if record.reviewed_at else None,
         }
 
     def list_for_review(self, actor: ActionActor, *, status=None, limit: int = 100) -> list[dict]:
@@ -81,9 +84,16 @@ class ActionInvocationOperations:
         ]
 
     def decide(self, actor: ActionActor, invocation_id, decision: str) -> dict:
-        self._require_reviewer(actor)
+        self._require_tenant(actor)
         record = self._approvals.decide(actor, invocation_id, decision)
         return to_public_result(record, mode="status").model_dump(mode="json")
+
+    def protected_review_action_id(self, actor: ActionActor, invocation_id) -> str:
+        self._require_tenant(actor)
+        record = self.store.get_for_review(actor.tenant_id, invocation_id)
+        if record.actor.calling_principal_id is None:
+            raise OdaError("permission_denied", "Employee review requires an employee-owned invocation")
+        return f"{record.concept}.{record.action_name}"
 
     def _require_reviewer(self, actor: ActionActor) -> None:
         self._require_tenant(actor)

@@ -426,6 +426,9 @@ class OdaService:
     def review_action_invocation(self, invocation_id, *, actor: ActionActor) -> dict:
         return self._actions.review(actor, invocation_id)
 
+    def protected_review_action_id(self, invocation_id, *, actor: ActionActor) -> str:
+        return self._actions.protected_review_action_id(actor, invocation_id)
+
     def list_action_invocations(self, *, actor: ActionActor, status=None, limit=100) -> list[dict]:
         return self._actions.list_for_review(actor, status=status, limit=limit)
 

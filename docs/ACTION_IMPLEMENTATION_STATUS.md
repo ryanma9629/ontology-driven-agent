@@ -98,10 +98,15 @@ that business state has remained unchanged while awaiting review.
   too; MCP preserves field presence instead of inserting SDK defaults.
 - The service derives a stable deployment principal with no implicit grants.
   REST resolves the trusted identity from its credential. A separate reviewer
-  credential can inspect/decide within its tenant, but does not gain execution
-  rights. Both credentials share the same service, pool and admission controls.
+  credential can inspect Invocations and decide service-owned legacy ones
+  within its tenant, but cannot decide employee-owned protected writes or
+  execute Actions.
+  Employee-owned writes require an independently introspected reviewer token
+  and fresh enterprise `review` permission at the administrative REST entry;
+  optional per-Action separation of duties rejects self-approval.
 - Protected employee-initiated write Actions admit REST preview and
-  explicit by-ID execution for configured preauthorized Actions. The HTTP
+  explicit by-ID execution for configured preauthorized or independently
+  approved Actions. The HTTP
   bearer token is introspected against the configured enterprise issuer;
   audience, expiry, employee, Agent application, and tenant are checked before
   a fresh enterprise permission decision and an ODA application grant. The

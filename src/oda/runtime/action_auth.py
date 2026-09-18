@@ -37,6 +37,14 @@ class VerifiedEmployee:
             authorized_mode=mode,
         )
 
+    def reviewer_for(self, action_id: str) -> ActionActor:
+        owner = self.owner_actor()
+        return ActionActor(
+            tenant_id=owner.tenant_id, principal_id=owner.principal_id,
+            calling_principal_id=owner.calling_principal_id,
+            authorized_review_action=action_id,
+        )
+
 
 class EnterpriseActionAuth:
     """Use OAuth token introspection and a deployment-owned permission endpoint."""
@@ -100,6 +108,14 @@ class EnterpriseActionAuth:
         return VerifiedEmployee(self.issuer, values[0], values[1], values[2])
 
     def require_permission(self, employee: VerifiedEmployee, action_id: str, mode: ActionMode) -> ActionActor:
+        self._require_decision(employee, action_id, mode)
+        return employee.actor_for(action_id, mode)
+
+    def require_review_permission(self, employee: VerifiedEmployee, action_id: str) -> ActionActor:
+        self._require_decision(employee, action_id, "review")
+        return employee.reviewer_for(action_id)
+
+    def _require_decision(self, employee: VerifiedEmployee, action_id: str, mode: str) -> None:
         try:
             response = self.http_client.post(
                 self.permission_url,
@@ -120,4 +136,3 @@ class EnterpriseActionAuth:
             raise OdaError("permission_denied", "Enterprise Action permission check failed") from exc
         if not isinstance(decision, dict) or decision.get("allow") is not True:
             raise OdaError("permission_denied", "Employee is not allowed to use this Action")
-        return employee.actor_for(action_id, mode)

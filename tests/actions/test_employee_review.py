@@ -1,0 +1,213 @@
+"""Independent employee approval through the public REST review entry point."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import httpx
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from oda.application.service import OdaService
+from oda.runtime.action_auth import EnterpriseActionAuth
+from oda.runtime.tenants import TenantConfig, TenantRegistry, action_policy
+from oda.tbox.loader import load_tbox
+from oda.transport.rest.app import create_app
+
+
+@pytest.fixture
+def review_case(action_engine):
+    if action_engine.dialect.name != "postgresql":
+        pytest.skip("Chinook SQL Action inspection requires PostgreSQL")
+    with action_engine.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA chinook")
+        conn.exec_driver_sql("CREATE TABLE chinook.track (track_id INTEGER PRIMARY KEY, unit_price NUMERIC(10,2))")
+        conn.exec_driver_sql("INSERT INTO chinook.track VALUES (1, 0.99)")
+
+    identities = {
+        "requester-token": ("zhang", "agent-a", "tenant-a"),
+        "reviewer-token": ("li", "review-app", "tenant-a"),
+    }
+    decision = {"allow": True}
+    checks = []
+
+    def enterprise(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/introspect":
+            identity = identities.get(request.content.decode().removeprefix("token="))
+            if identity is None:
+                return httpx.Response(200, json={"active": False})
+            subject, client_id, tenant_id = identity
+            return httpx.Response(200, json={
+                "active": True, "iss": "https://identity.test", "aud": "oda-service",
+                "exp": 4102444800, "sub": subject, "client_id": client_id, "tenant_id": tenant_id,
+            })
+        if request.url.path == "/authorize":
+            checks.append(request.read().decode())
+            if decision.get("unavailable"):
+                raise httpx.ConnectError("PDP unavailable")
+            return httpx.Response(200, json=decision)
+        raise AssertionError("Unexpected enterprise endpoint")
+
+    tenant = TenantConfig(
+        tenant_id="tenant-a", tbox_path="examples/chinook/tbox.yaml", dsn="unused", api_key="worker-key",
+        require_employee_for_writes=True,
+        action_review_api_key="review-key", action_review_principal_id="legacy-reviewer",
+        action_client_grants={"agent-a": {"Track.set_unit_price": ("preview", "execute", "status")}},
+        action_review_separation_of_duties=("Track.set_unit_price",),
+    )
+    service = OdaService(
+        load_tbox("examples/chinook/tbox.yaml"), action_engine, tenant="tenant-a",
+        require_employee_for_writes=True, action_policy=action_policy(tenant),
+    )
+    registry = TenantRegistry(employee_auth=EnterpriseActionAuth(
+        issuer="https://identity.test", audience="oda-service",
+        introspection_url="https://identity.test/introspect",
+        permission_url="https://identity.test/authorize",
+        client_id="oda", client_secret="secret", permission_token="pdp-secret",
+        http_client=httpx.Client(transport=httpx.MockTransport(enterprise)),
+    ))
+    registry.register_service("worker-key", service)
+    from oda.abox.actions.contracts import ActionActor
+    registry.register_service("review-key", service, actor=ActionActor("tenant-a", "legacy-reviewer"))
+    return TestClient(create_app(registry)), action_engine, identities, decision, checks
+
+
+def _prepare(client):
+    result = client.post("/tools/invoke_action", json={
+        "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+        "args": {"unit_price": "1.29"}, "idempotency_key": "review-price-once",
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    assert result["ok"] is True
+    assert result["data"]["status"] == "prepared"
+    invocation_id = result["data"]["invocation_id"]
+    pending = client.post("/tools/invoke_action", json={"mode": "execute", "invocation_id": invocation_id},
+                          headers={"Authorization": "Bearer requester-token"}).json()
+    assert pending["data"]["status"] == "pending_approval"
+    return invocation_id
+
+
+def _price(engine):
+    with engine.connect() as conn:
+        return conn.exec_driver_sql("SELECT unit_price FROM chinook.track WHERE track_id = 1").scalar_one()
+
+
+def _review_event(engine, invocation_id, status):
+    events = sa.Table("action_invocation_events", sa.MetaData(schema="oda"), autoload_with=engine)
+    with engine.connect() as conn:
+        return conn.execute(sa.select(events.c.occurred_at, events.c.detail).where(
+            events.c.invocation_id == invocation_id, events.c.status == status,
+        )).mappings().one()
+
+
+def test_eligible_reviewer_approves_fixed_change_without_executing(review_case):
+    client, engine, _, _, checks = review_case
+    invocation_id = _prepare(client)
+    path = f"/admin/actions/invocations/{invocation_id}"
+    headers = {"Authorization": "Bearer reviewer-token"}
+
+    inspected = client.get(path, headers=headers).json()
+    assert inspected["ok"] is True
+    assert inspected["data"]["target"] == {"track_id": 1}
+    assert inspected["data"]["preview"]["available"] is True
+    assert inspected["data"]["args"] == {"unit_price": "1.29"}
+
+    approved = client.post(path + "/decision", json={"decision": "approve"}, headers=headers).json()
+    assert approved["ok"] is True
+    assert approved["data"]["status"] == "ready"
+    assert _price(engine) == Decimal("0.99")
+    assert any('"mode":"review"' in check for check in checks)
+    reviewed = client.get(path, headers=headers).json()["data"]
+    assert reviewed["reviewed_by"] == 'user:["https://identity.test","li"]'
+    assert reviewed["reviewed_at"] is not None
+    assert reviewed["args"] == {"unit_price": "1.29"}
+    audit = _review_event(engine, invocation_id, "ready")
+    assert audit["detail"]["event"] == "approve"
+    assert audit["detail"]["reviewer"] == reviewed["reviewed_by"]
+    assert len(audit["detail"]["approval_fingerprint"]) == 64
+    assert audit["occurred_at"].isoformat() == reviewed["reviewed_at"]
+
+    status = client.post("/tools/invoke_action", json={"mode": "status", "invocation_id": invocation_id},
+                         headers={"Authorization": "Bearer requester-token"}).json()
+    assert status["data"]["approval"]["status"] == "approved"
+    assert _price(engine) == Decimal("0.99")
+
+    executed = client.post("/tools/invoke_action", json={"mode": "execute", "invocation_id": invocation_id},
+                           headers={"Authorization": "Bearer requester-token"}).json()
+    assert executed["data"]["status"] == "succeeded"
+    assert _price(engine) == Decimal("1.29")
+
+
+@pytest.mark.parametrize("credential", [None, "forged-token", "review-key", "worker-key", "requester-token"])
+def test_untrusted_or_self_reviewer_cannot_approve(review_case, credential):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    headers = {"Authorization": f"Bearer {credential}"} if credential else {}
+    decision = client.post(f"/admin/actions/invocations/{invocation_id}/decision",
+                           json={"decision": "approve"}, headers=headers).json()
+    assert decision["ok"] is False
+    assert decision["error"]["code"] == "permission_denied"
+    assert _price(engine) == Decimal("0.99")
+
+
+@pytest.mark.parametrize("change", ["denied", "unavailable", "wrong_tenant"])
+def test_ineligible_reviewer_cannot_approve(review_case, change):
+    client, engine, identities, decision, _ = review_case
+    invocation_id = _prepare(client)
+    if change == "denied":
+        decision["allow"] = False
+    elif change == "unavailable":
+        decision["unavailable"] = True
+    else:
+        identities["reviewer-token"] = ("li", "review-app", "tenant-b")
+    response = client.post(f"/admin/actions/invocations/{invocation_id}/decision",
+                           json={"decision": "approve"},
+                           headers={"Authorization": "Bearer reviewer-token"}).json()
+    assert response["ok"] is False
+    assert response["error"]["code"] in {"permission_denied", "not_found"}
+    assert _price(engine) == Decimal("0.99")
+
+
+def test_reviewer_denial_is_terminal_and_does_not_write(review_case):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    path = f"/admin/actions/invocations/{invocation_id}"
+    headers = {"Authorization": "Bearer reviewer-token"}
+    denied = client.post(path + "/decision", json={"decision": "deny"}, headers=headers).json()
+    assert denied["ok"] is True
+    assert denied["data"]["status"] == "denied"
+    assert _price(engine) == Decimal("0.99")
+    audit = _review_event(engine, invocation_id, "denied")
+    assert audit["detail"]["event"] == "deny"
+    assert audit["detail"]["reviewer"] == 'user:["https://identity.test","li"]'
+    replay = client.post(path + "/decision", json={"decision": "approve"}, headers=headers).json()
+    assert replay["ok"] is False
+    status = client.post("/tools/invoke_action", json={"mode": "execute", "invocation_id": invocation_id},
+                         headers={"Authorization": "Bearer requester-token"}).json()
+    assert status["data"]["status"] == "denied"
+    assert _price(engine) == Decimal("0.99")
+
+
+def test_model_authored_reviewer_fields_are_rejected(review_case):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    path = f"/admin/actions/invocations/{invocation_id}/decision"
+    for field in ({"reviewer": "li"}, {"approved_by": "li"}):
+        response = client.post(path, json={"decision": "approve", **field},
+                               headers={"Authorization": "Bearer reviewer-token"}).json()
+        assert response["ok"] is False
+    assert _price(engine) == Decimal("0.99")
+
+
+def test_revoked_review_eligibility_at_decision_time_cannot_approve(review_case):
+    client, engine, _, decision, _ = review_case
+    invocation_id = _prepare(client)
+    path = f"/admin/actions/invocations/{invocation_id}"
+    headers = {"Authorization": "Bearer reviewer-token"}
+    inspected = client.get(path, headers=headers).json()
+    assert inspected["ok"] is True
+    decision["allow"] = False
+    rejected = client.post(path + "/decision", json={"decision": "approve"}, headers=headers).json()
+    assert rejected["ok"] is False
+    assert rejected["error"]["code"] == "permission_denied"
+    assert _price(engine) == Decimal("0.99")

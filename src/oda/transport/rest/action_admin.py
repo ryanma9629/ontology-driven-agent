@@ -18,11 +18,20 @@ class ActionDecisionRequest(BaseModel):
 def action_admin_router(registry, api_key) -> APIRouter:
     router = APIRouter(prefix="/admin/actions/invocations", tags=["Action administration"])
 
-    def run(request, callback):
+    def run(request, callback, *, invocation_id=None):
         resolved = registry.resolve_identity(api_key(request))
         if resolved is None:
-            raise OdaError("permission_denied", "Invalid or missing API key")
-        service, actor = resolved
+            header = request.headers.get("authorization", "")
+            if invocation_id is None or registry.employee_auth is None or not header.lower().startswith("bearer "):
+                raise OdaError("permission_denied", "Invalid or missing reviewer credential")
+            employee = registry.employee_auth.verify(header[7:].strip())
+            service = registry.resolve_tenant(employee.tenant_id)
+            if service is None:
+                raise OdaError("permission_denied", "Action tenant is unavailable")
+            action_id = service.protected_review_action_id(invocation_id, actor=employee.owner_actor())
+            actor = registry.employee_auth.require_review_permission(employee, action_id)
+        else:
+            service, actor = resolved
         with service.admit_tool("action_admin"):
             return callback(service, actor)
 
@@ -34,11 +43,13 @@ def action_admin_router(registry, api_key) -> APIRouter:
     @router.get("/{invocation_id}")
     @guard
     def review_invocation(request: Request, invocation_id: UUID) -> dict:
-        return run(request, lambda service, actor: service.review_action_invocation(invocation_id, actor=actor))
+        return run(request, lambda service, actor: service.review_action_invocation(invocation_id, actor=actor),
+                   invocation_id=invocation_id)
 
     @router.post("/{invocation_id}/decision")
     @guard
     def decide_invocation(request: Request, invocation_id: UUID, req: ActionDecisionRequest) -> dict:
-        return run(request, lambda service, actor: service.decide_action_invocation(invocation_id, req.decision, actor=actor))
+        return run(request, lambda service, actor: service.decide_action_invocation(invocation_id, req.decision, actor=actor),
+                   invocation_id=invocation_id)
 
     return router

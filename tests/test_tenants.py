@@ -141,6 +141,25 @@ def test_load_tenants_parses_http_secrets(tmp_path) -> None:
     assert tenants["acme"].api_key == "secret"
 
 
+def test_load_tenants_parses_action_review_separation_of_duties(tmp_path) -> None:
+    from oda.runtime.tenants import load_tenants
+
+    path = tmp_path / "tenants.yaml"
+    path.write_text(
+        "tenants:\n"
+        "  acme:\n"
+        "    tbox: x.yaml\n"
+        "    dsn: postgresql://u@h/d\n"
+        "    api_key: service-key\n"
+        "    action_review_separation_of_duties: [Track.set_unit_price]\n"
+    )
+    assert load_tenants(str(path))["acme"].action_review_separation_of_duties == ("Track.set_unit_price",)
+
+    path.write_text(path.read_text().replace("[Track.set_unit_price]", "reviewer"))
+    with pytest.raises(ValueError, match="action_review_separation_of_duties must be a list"):
+        load_tenants(str(path))
+
+
 def test_load_tenants_derives_a_non_human_action_identity_and_explicit_mode_grants(tmp_path) -> None:
     from oda.runtime.tenants import action_actor, action_policy, load_tenants
 

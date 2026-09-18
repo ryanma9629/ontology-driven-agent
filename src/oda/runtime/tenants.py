@@ -40,6 +40,7 @@ class TenantConfig:
     action_review_principal_id: str | None = None
     require_employee_for_writes: bool = False
     action_client_grants: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
+    action_review_separation_of_duties: tuple[str, ...] = ()
 
 
 def action_actor(config: TenantConfig) -> ActionActor:
@@ -66,6 +67,7 @@ def action_policy(config: TenantConfig) -> ActionPolicy:
         if config.action_review_api_key else set(),
         client_grants=config.action_client_grants,
         employee_preauthorized=config.preauthorized_actions if config.require_employee_for_writes else (),
+        review_separation_of_duties=config.action_review_separation_of_duties,
     )
 
 
@@ -87,11 +89,11 @@ def _action_grants(raw: object) -> dict[str, tuple[str, ...]]:
     return grants
 
 
-def _preauthorized_actions(raw: object) -> tuple[str, ...]:
+def _action_ids(raw: object, field_name: str) -> tuple[str, ...]:
     if raw is None:
         return ()
     if not isinstance(raw, list) or not all(isinstance(action_id, str) and action_id for action_id in raw):
-        raise ValueError("preauthorized_actions must be a list of non-empty Action IDs")
+        raise ValueError(f"{field_name} must be a list of non-empty Action IDs")
     return tuple(raw)
 
 
@@ -136,12 +138,15 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
             http_secrets=dict(cfg.get("http_secrets") or {}),
             action_principal_id=cfg.get("action_principal_id"),
             action_grants=_action_grants(cfg.get("action_grants")),
-            preauthorized_actions=_preauthorized_actions(cfg.get("preauthorized_actions")),
+            preauthorized_actions=_action_ids(cfg.get("preauthorized_actions"), "preauthorized_actions"),
             action_reconcilers=_action_reconcilers(cfg.get("action_reconcilers")),
             action_review_api_key=cfg.get("action_review_api_key"),
             action_review_principal_id=cfg.get("action_review_principal_id"),
             require_employee_for_writes=bool(cfg.get("require_employee_for_writes", False)),
             action_client_grants=_client_grants(cfg.get("action_client_grants")),
+            action_review_separation_of_duties=_action_ids(
+                cfg.get("action_review_separation_of_duties"), "action_review_separation_of_duties"
+            ),
         )
         config = tenants[tenant_id]
         if config.action_review_api_key is not None:

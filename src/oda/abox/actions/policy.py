@@ -27,6 +27,7 @@ class ActionPolicy:
         reconcilers: Iterable[str] = (),
         client_grants: Mapping[str, Mapping[str, Iterable[ActionMode]]] | None = None,
         employee_preauthorized: Iterable[str] = (),
+        review_separation_of_duties: Iterable[str] = (),
     ) -> None:
         self._grants = {
             principal: {action: frozenset(modes) for action, modes in by_action.items()}
@@ -42,6 +43,7 @@ class ActionPolicy:
             for client, by_action in (client_grants or {}).items()
         }
         self._employee_preauthorized = frozenset(employee_preauthorized)
+        self._review_separation_of_duties = frozenset(review_separation_of_duties)
 
     def require(
         self,
@@ -71,8 +73,24 @@ class ActionPolicy:
         return action_id in self._preauthorized.get(actor.principal_id, frozenset())
 
     def require_review(self, actor: ActionActor, action_id: str) -> None:
+        if actor.calling_principal_id is not None and actor.authorized_review_action == action_id:
+            return
         if actor.principal_id not in self._reviewers:
             raise OdaError("permission_denied", f"principal is not allowed to review {action_id}")
+
+    def require_invocation_review(self, actor: ActionActor, record: InvocationRecord, *, decision: bool = False) -> None:
+        action_id = f"{record.concept}.{record.action_name}"
+        if record.actor.calling_principal_id is not None:
+            if actor.calling_principal_id is None and not decision:
+                self.require_review(actor, action_id)
+                return
+            if actor.calling_principal_id is None or actor.authorized_review_action != action_id:
+                raise OdaError("permission_denied", "Employee-owned Action requires an eligible employee reviewer")
+            if (decision and action_id in self._review_separation_of_duties
+                    and actor.principal_id == record.actor.principal_id):
+                raise OdaError("permission_denied", "Requesting user cannot review this Action")
+        else:
+            self.require_review(actor, action_id)
 
     def require_reconcile(self, actor: ActionActor, action_id: str) -> None:
         if actor.principal_id not in self._reconcilers:
@@ -96,7 +114,7 @@ class ApprovalService:
         if decision not in {"approve", "deny"}:
             raise OdaError("validation_error", "Action decision must be approve or deny")
         record = self._store.get_for_review(actor.tenant_id, invocation_id)
-        self._policy.require_review(actor, f"{record.concept}.{record.action_name}")
+        self._policy.require_invocation_review(actor, record, decision=True)
         if record.status != "pending_approval":
             raise OdaError("conflict", "Action invocation has already been decided")
         current = self._resolve_current(actor.tenant_id, record.concept, record.action_name)

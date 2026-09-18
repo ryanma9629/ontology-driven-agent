@@ -63,6 +63,8 @@ administrative review under `action_review_principal_id` (default
 credentials share the same tenant service. Reviewer keys must never be given
 to Agents or put in tool arguments. API-key rotation should retain the same
 principal ID to retain owner-scoped access to historical invocations.
+The review key can inspect Invocations but can decide only service-owned legacy
+ones; it cannot approve or deny an employee-owned protected Action.
 
 For employee-initiated write Actions over REST, enable protected admission per
 tenant and grant only the Agent application IDs allowed to prepare each Action:
@@ -77,7 +79,8 @@ tenants:
     action_client_grants:
       sales-agent:
         Track.set_unit_price: [preview, execute, status]
-    preauthorized_actions: [Track.set_unit_price]
+    action_review_separation_of_duties: [Track.set_unit_price]
+    preauthorized_actions: []
 ```
 
 Set `ODA_ACTION_AUTH_ISSUER`, `ODA_ACTION_AUTH_AUDIENCE`,
@@ -101,6 +104,25 @@ Agent. Oda also enforces the configured application grant. The employee owns
 the durable Invocation, while the application ID is separately recorded for
 review. The access token itself is not stored in the Invocation ledger.
 
+For a protected write that is not preauthorized, the requesting employee
+prepares the Action and submits it with `execute`; the Invocation becomes
+`pending_approval`. A separate reviewer uses
+`GET /admin/actions/invocations/{invocation_id}` to inspect the fixed target,
+arguments and prospective change, then
+`POST /admin/actions/invocations/{invocation_id}/decision` with
+`{"decision":"approve"}` or `{"decision":"deny"}`. The reviewer sends their
+own ODA-audience enterprise token in `Authorization: Bearer`, not a shared
+review key. Oda introspects that token and asks the enterprise permission
+endpoint for `mode: review` on the Action ID at each request, including the
+decision. The permission endpoint decides reviewer eligibility;
+`action_review_separation_of_duties` additionally rejects self-approval for
+the listed Action IDs. Without that list, Oda does not impose self-approval
+separation. The decision records the reviewer's stable enterprise identity and
+time; neither decision writes business data. A denial is terminal, while
+approval leaves the Invocation ready for the original requesting employee to
+execute. The administrative list route remains available to the legacy
+reviewer key for operational inspection, not human approval.
+
 Employee-initiated writes start with REST `preview`. The same employee and
 Calling principal may later send `execute` with only the returned
 `invocation_id`; Oda introspects the new request's token and checks the
@@ -114,8 +136,7 @@ definition, relevant business state, and Invocation expiry. Replaying a
 completed Invocation returns its durable result without repeating the effect.
 Service-key, stdio MCP, and other unported write paths remain blocked for
 protected tenants; granted read Actions remain available with service keys.
-Independent reviewer identity and HTTP MCP employee transport are separate
-capabilities.
+HTTP MCP employee transport is a separate capability.
 
 HTTP Action bindings require a deployment-owned adapter registered for the
 exact Action ID. Embedder code may pass that mapping to `OdaService`; packaged
