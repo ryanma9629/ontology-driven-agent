@@ -60,6 +60,7 @@ class OdaService:
         control_plane: ControlPlane | None = None,
         abox_introspection: ABoxSchemaIntrospection | None = None,
         sql_action_provider: SqlActionProvider | None = None,
+        require_employee_for_writes: bool = False,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
@@ -142,6 +143,7 @@ class OdaService:
             http_client=http_client or httpx.Client(follow_redirects=False),
             http_secrets=http_secrets,
             http_adapters=http_adapters,
+            require_employee_for_writes=require_employee_for_writes,
         )
         if sql_action_provider is None and query_backend is None:
             action_limits = self._config.actions
@@ -196,6 +198,7 @@ class OdaService:
         config: Optional[OdaConfig] = None,
         action_actor: ActionActor | None = None,
         action_policy: ActionPolicy | None = None,
+        require_employee_for_writes: bool = False,
     ) -> "OdaService":
         """Build a service from a T-Box file and a SQLAlchemy DSN.
 
@@ -232,6 +235,7 @@ class OdaService:
             config=config,
             action_actor=action_actor,
             action_policy=action_policy,
+            require_employee_for_writes=require_employee_for_writes,
         )
 
     def admit_tool(self, tool: str, *, mode: str | None = None):

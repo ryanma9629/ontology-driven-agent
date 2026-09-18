@@ -64,6 +64,48 @@ credentials share the same tenant service. Reviewer keys must never be given
 to Agents or put in tool arguments. API-key rotation should retain the same
 principal ID to retain owner-scoped access to historical invocations.
 
+For employee-initiated write Actions over REST, enable protected admission per
+tenant and grant only the Agent application IDs allowed to prepare each Action:
+
+```yaml
+tenants:
+  acme:
+    tbox: examples/chinook/tbox.yaml
+    dsn: postgresql+psycopg://...
+    api_key: service-key
+    require_employee_for_writes: true
+    action_client_grants:
+      sales-agent:
+        Track.set_unit_price: [preview]
+```
+
+Set `ODA_ACTION_AUTH_ISSUER`, `ODA_ACTION_AUTH_AUDIENCE`,
+`ODA_ACTION_AUTH_INTROSPECTION_URL`, `ODA_ACTION_AUTH_PERMISSION_URL`,
+`ODA_ACTION_AUTH_CLIENT_ID`, `ODA_ACTION_AUTH_CLIENT_SECRET`, and
+`ODA_ACTION_AUTH_PERMISSION_TOKEN` on the service host. The issuer and both
+endpoints must use HTTPS; the audience must match the enterprise access
+token's `aud` claim. The service refuses to start with protected tenants if
+these settings are incomplete. Keep the credentials in a secret manager.
+
+The REST client sends the enterprise access token in `Authorization: Bearer`.
+The token is introspected by the enterprise authorization server and must be
+active, unexpired, issued by the configured issuer, intended for Oda, and
+identify the employee (`sub`), Agent application (`client_id`), and tenant
+(`tenant_id`). Oda asks the configured enterprise permission endpoint for a
+fresh employee decision for that tenant, Action ID, and mode. Its JSON
+response must contain `{"allow": true}`. Network errors and non-allow
+responses deny admission. The permission endpoint is a deployment-owned
+adapter to the enterprise PDP; its service token is never supplied by the
+Agent. Oda also enforces the configured application grant. The employee owns
+the durable Invocation, while the application ID is separately recorded for
+review. The access token itself is not stored in the Invocation ledger.
+
+This initial HTTP employee admission supports `preview` only. Protected write
+Actions reject service-key, stdio MCP, and other unported execution paths;
+granted read Actions remain available with service keys. Approval and later
+execution of employee-owned Invocations require their respective lifecycle
+capabilities and are not enabled by `preview` alone.
+
 HTTP Action bindings require a deployment-owned adapter registered for the
 exact Action ID. Embedder code may pass that mapping to `OdaService`; packaged
 deployments may expose zero-argument factories through the fixed

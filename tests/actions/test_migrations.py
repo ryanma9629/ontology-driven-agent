@@ -119,5 +119,5 @@ def test_early_default_table_history_is_adopted_without_losing_records(action_en
     assert restored.request_fingerprint == record.request_fingerprint
     assert restored.approval_fingerprint is None
     with action_engine.connect() as conn:
-        assert conn.exec_driver_sql("SELECT version_num FROM oda_action_alembic_version").scalar_one() == "0003_sql_execution"
+        assert conn.exec_driver_sql("SELECT version_num FROM oda_action_alembic_version").scalar_one() == "0004_calling_principal"
         assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0001_action_invocations"

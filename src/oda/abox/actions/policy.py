@@ -25,6 +25,7 @@ class ActionPolicy:
         preauthorized: Mapping[str, Iterable[str]] | None = None,
         reviewers: Iterable[str] = (),
         reconcilers: Iterable[str] = (),
+        client_grants: Mapping[str, Mapping[str, Iterable[ActionMode]]] | None = None,
     ) -> None:
         self._grants = {
             principal: {action: frozenset(modes) for action, modes in by_action.items()}
@@ -35,6 +36,10 @@ class ActionPolicy:
         }
         self._reviewers = frozenset(reviewers)
         self._reconcilers = frozenset(reconcilers)
+        self._client_grants = {
+            client: {action: frozenset(modes) for action, modes in by_action.items()}
+            for client, by_action in (client_grants or {}).items()
+        }
 
     def require(
         self,
@@ -46,8 +51,13 @@ class ActionPolicy:
     ) -> None:
         if owner_principal_id is not None and owner_principal_id != actor.principal_id:
             raise OdaError("permission_denied", "Action status is available only to the invocation owner")
-        modes = self._grants.get(actor.principal_id, {}).get(action_id, frozenset())
-        if mode not in modes:
+        if actor.calling_principal_id is not None:
+            client_modes = self._client_grants.get(actor.calling_principal_id, {}).get(action_id, frozenset())
+            allowed = (mode in client_modes and actor.authorized_action == action_id
+                       and actor.authorized_mode == mode)
+        else:
+            allowed = mode in self._grants.get(actor.principal_id, {}).get(action_id, frozenset())
+        if not allowed:
             raise OdaError(
                 "permission_denied",
                 f"principal {actor.principal_id!r} is not allowed to {mode} {action_id}",

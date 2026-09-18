@@ -86,6 +86,9 @@ that business state has remained unchanged while awaiting review.
 - Migration `0003_sql_execution` adds provider identity, lease deadline,
   receipt/error fields, and the SQL recovery index. Earlier records are
   preserved without inventing provider identity or execution claims.
+- Migration `0004_calling_principal` records the authenticated Agent application
+  separately from the employee who owns an Invocation. Older records retain a
+  null calling principal.
 
 ## Public lifecycle and trusted review batch
 
@@ -97,6 +100,13 @@ that business state has remained unchanged while awaiting review.
   REST resolves the trusted identity from its credential. A separate reviewer
   credential can inspect/decide within its tenant, but does not gain execution
   rights. Both credentials share the same service, pool and admission controls.
+- Protected employee-initiated write Actions admit REST preview only. The HTTP
+  bearer token is introspected against the configured enterprise issuer;
+  audience, expiry, employee, Agent application, and tenant are checked before
+  a fresh enterprise permission decision and an ODA application grant. The
+  Invocation belongs to the employee and records the application separately.
+  Other write transports and service keys fail closed for protected tenants;
+  permitted read Actions remain available to service principals.
 - Administrative REST routes and `oda approvals` use invocation UUIDs and
   frozen binding checks. CLI review requires an explicit tenant/current T-Box.
   Neither approvals nor status execute a provider. Numeric approval IDs and

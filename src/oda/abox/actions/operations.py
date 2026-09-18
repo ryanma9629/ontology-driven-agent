@@ -31,6 +31,7 @@ class ActionInvocationOperations:
         http_client=None,
         http_secrets=None,
         http_adapters=None,
+        require_employee_for_writes: bool = False,
     ) -> None:
         self.tbox, self.schema_ver, self.tenant = tbox, schema_ver, tenant
         self.store, self.policy, self.emit = store, policy, emit
@@ -40,6 +41,7 @@ class ActionInvocationOperations:
         self.http_adapters: dict[str, HttpActionAdapter] = dict(http_adapters or {})
         self._approvals = ApprovalService(policy, store, resolve_current=self.resolve)
         self._sql_provider = sql_provider
+        self.require_employee_for_writes = require_employee_for_writes
 
     def configure_sql_provider(self, provider: SqlActionProvider) -> None:
         """Install the deployment-owned SQL provider during service composition."""
@@ -59,6 +61,8 @@ class ActionInvocationOperations:
         return {
             **to_public_result(record, mode="status").model_dump(mode="json"),
             "requester": record.actor.principal_id,
+            **({"calling_principal": record.actor.calling_principal_id}
+               if record.actor.calling_principal_id is not None else {}),
             "args": record.args,
         }
 
@@ -69,6 +73,8 @@ class ActionInvocationOperations:
             {
                 **to_public_result(record, mode="status").model_dump(mode="json"),
                 "requester": record.actor.principal_id,
+                **({"calling_principal": record.actor.calling_principal_id}
+                   if record.actor.calling_principal_id is not None else {}),
                 "args": record.args,
             }
             for record in records
@@ -111,10 +117,13 @@ class ActionInvocationOperations:
     def _invoke(self, request, actor):
         if request.invocation_id is not None:
             record = self.store.get(actor, request.invocation_id)
+            if request.mode != "status":
+                self._require_employee_for_write(actor, record.concept, record.action_name)
             self.policy.require(actor, f"{record.concept}.{record.action_name}", request.mode)
             if request.mode == "status":
                 return to_public_result(record, mode=request.mode)
         else:
+            self._require_employee_for_write(actor, request.concept, request.action)
             self.policy.require(actor, f"{request.concept}.{request.action}", request.mode)
             record = self.store.lookup_key(actor, request.idempotency_key) if request.idempotency_key else None
             if record is not None:
@@ -205,6 +214,15 @@ class ActionInvocationOperations:
             else:
                 record = self.store.get(actor, record.invocation_id)
         return to_public_result(record, mode=request.mode)
+
+    def _require_employee_for_write(self, actor: ActionActor, concept: str, action: str) -> None:
+        if not self.require_employee_for_writes:
+            return
+        resolved = self.resolve(actor.tenant_id, concept, action)
+        definition = resolved.action
+        is_write = bool(definition.sql and definition.sql.write) or bool(definition.http and definition.http.write)
+        if is_write and actor.calling_principal_id is None:
+            raise OdaError("permission_denied", "A verified employee identity is required for write Actions")
 
 
 def to_public_result(record: InvocationRecord, *, mode, now=None) -> ActionResult:

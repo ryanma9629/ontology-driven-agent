@@ -108,6 +108,9 @@ class ActionActor:
 
     tenant_id: str
     principal_id: str
+    calling_principal_id: str | None = None
+    authorized_action: str | None = None
+    authorized_mode: ActionMode | None = None
 
 
 @dataclass(frozen=True)

@@ -195,3 +195,17 @@ def test_registry_wires_distinct_reviewer_identity_to_same_service(tmp_path, mon
     with pytest.raises(Exception, match="not allowed"):
         calls[0]["action_policy"].require_review(worker, "Track.rename")
     assert load_tenants(str(path))["acme"].action_review_api_key == "review-key"
+
+
+def test_protected_tenant_requires_enterprise_auth_settings(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "tenants.yaml"
+    path.write_text(
+        "tenants:\n  acme:\n    tbox: x.yaml\n    dsn: postgresql://u@h/d\n"
+        "    api_key: worker-key\n    require_employee_for_writes: true\n"
+        "    action_client_grants:\n      agent-a:\n        Track.notify: [preview]\n"
+    )
+    for name in ("ISSUER", "AUDIENCE", "INTROSPECTION_URL", "PERMISSION_URL",
+                 "CLIENT_ID", "CLIENT_SECRET", "PERMISSION_TOKEN"):
+        monkeypatch.delenv(f"ODA_ACTION_AUTH_{name}", raising=False)
+    with pytest.raises(ValueError, match="enterprise authentication settings"):
+        TenantRegistry.from_tenants_file(str(path))

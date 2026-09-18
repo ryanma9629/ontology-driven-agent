@@ -10,6 +10,7 @@ trusts the local process).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from typing import Callable, Optional
 from threading import RLock
 
@@ -18,6 +19,7 @@ import yaml
 from ..application.service import OdaService
 from ..abox.actions.contracts import ActionActor
 from ..abox.actions.policy import ActionPolicy
+from .action_auth import EnterpriseActionAuth
 
 _ACTION_MODES = frozenset({"preview", "execute", "status"})
 
@@ -36,6 +38,8 @@ class TenantConfig:
     action_reconcilers: tuple[str, ...] = ()
     action_review_api_key: str | None = None
     action_review_principal_id: str | None = None
+    require_employee_for_writes: bool = False
+    action_client_grants: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
 
 
 def action_actor(config: TenantConfig) -> ActionActor:
@@ -60,6 +64,7 @@ def action_policy(config: TenantConfig) -> ActionPolicy:
         reconcilers=config.action_reconcilers,
         reviewers={config.action_review_principal_id or f"reviewer:{config.tenant_id}"}
         if config.action_review_api_key else set(),
+        client_grants=config.action_client_grants,
     )
 
 
@@ -87,6 +92,16 @@ def _preauthorized_actions(raw: object) -> tuple[str, ...]:
     if not isinstance(raw, list) or not all(isinstance(action_id, str) and action_id for action_id in raw):
         raise ValueError("preauthorized_actions must be a list of non-empty Action IDs")
     return tuple(raw)
+
+
+def _client_grants(raw: object) -> dict[str, dict[str, tuple[str, ...]]]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("action_client_grants must map client IDs to Action grants")
+    if any(not isinstance(client, str) or not client.strip() for client in raw):
+        raise ValueError("action_client_grants requires non-empty client IDs")
+    return {client: _action_grants(grants) for client, grants in raw.items()}
 
 
 def _action_reconcilers(raw: object) -> tuple[str, ...]:
@@ -124,6 +139,8 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
             action_reconcilers=_action_reconcilers(cfg.get("action_reconcilers")),
             action_review_api_key=cfg.get("action_review_api_key"),
             action_review_principal_id=cfg.get("action_review_principal_id"),
+            require_employee_for_writes=bool(cfg.get("require_employee_for_writes", False)),
+            action_client_grants=_client_grants(cfg.get("action_client_grants")),
         )
         config = tenants[tenant_id]
         if config.action_review_api_key is not None:
@@ -138,10 +155,12 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
 class TenantRegistry:
     """API key -> per-tenant ``OdaService``, built lazily and cached."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, employee_auth: EnterpriseActionAuth | None = None) -> None:
         self._services: dict[str, OdaService] = {}
         self._factories: dict[str, Callable[[], OdaService]] = {}
         self._actors: dict[str, ActionActor] = {}
+        self._tenant_keys: dict[str, str] = {}
+        self.employee_auth = employee_auth
         self._lock = RLock()
 
     def _register_identity(self, api_key: str, actor: ActionActor | None) -> None:
@@ -155,15 +174,38 @@ class TenantRegistry:
             raise ValueError("Action identity must belong to the service tenant")
         self._register_identity(api_key, actor)
         self._services[api_key] = service
+        if actor is None and isinstance(service, OdaService):
+            self._tenant_keys[service.action_identity.tenant_id] = api_key
 
-    def register_factory(self, api_key: str, factory: Callable[[], OdaService], *, actor: ActionActor | None = None) -> None:
+    def register_factory(self, api_key: str, factory: Callable[[], OdaService], *, actor: ActionActor | None = None,
+                         tenant_id: str | None = None) -> None:
         self._register_identity(api_key, actor)
         self._factories[api_key] = factory
+        if tenant_id is not None and actor is None:
+            self._tenant_keys[tenant_id] = api_key
+
+    def resolve_tenant(self, tenant_id: str) -> OdaService | None:
+        key = self._tenant_keys.get(tenant_id)
+        return self.resolve(key) if key is not None else None
 
     @classmethod
-    def from_tenants_file(cls, path: str, *, config=None) -> "TenantRegistry":
-        registry = cls()
-        for cfg in load_tenants(path).values():
+    def from_tenants_file(cls, path: str, *, config=None,
+                          employee_auth: EnterpriseActionAuth | None = None) -> "TenantRegistry":
+        tenants = load_tenants(path)
+        if any(cfg.require_employee_for_writes for cfg in tenants.values()) and employee_auth is None:
+            names = ("ISSUER", "AUDIENCE", "INTROSPECTION_URL", "PERMISSION_URL",
+                     "CLIENT_ID", "CLIENT_SECRET", "PERMISSION_TOKEN")
+            settings = {name: os.environ.get(f"ODA_ACTION_AUTH_{name}") for name in names}
+            if any(not value for value in settings.values()):
+                raise ValueError("Protected Actions require ODA_ACTION_AUTH_* enterprise authentication settings")
+            employee_auth = EnterpriseActionAuth(
+                issuer=settings["ISSUER"], audience=settings["AUDIENCE"],
+                introspection_url=settings["INTROSPECTION_URL"], permission_url=settings["PERMISSION_URL"],
+                client_id=settings["CLIENT_ID"], client_secret=settings["CLIENT_SECRET"],
+                permission_token=settings["PERMISSION_TOKEN"],
+            )
+        registry = cls(employee_auth=employee_auth)
+        for cfg in tenants.values():
             registry.register_factory(
                 cfg.api_key,
                 lambda c=cfg: OdaService.from_config(
@@ -174,8 +216,10 @@ class TenantRegistry:
                     http_secrets=c.http_secrets,
                     action_actor=action_actor(c),
                     action_policy=action_policy(c),
+                    require_employee_for_writes=c.require_employee_for_writes,
                     config=config,
                 ),
+                tenant_id=cfg.tenant_id,
             )
             if cfg.action_review_api_key:
                 registry.register_factory(
@@ -204,6 +248,7 @@ class TenantRegistry:
                 tenant="default",
                 config=config,
             ),
+            tenant_id="default",
         )
         return registry
 

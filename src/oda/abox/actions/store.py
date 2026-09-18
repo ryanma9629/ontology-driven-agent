@@ -59,6 +59,7 @@ class InvocationStore:
                             invocation_id=str(invocation_id),
                             tenant_id=intent.actor.tenant_id,
                             principal_id=intent.actor.principal_id,
+                            calling_principal_id=intent.actor.calling_principal_id,
                             concept=intent.resolved.concept,
                             action_name=intent.resolved.action_name,
                             provider_kind=intent.resolved.action.effect,
@@ -510,7 +511,8 @@ def _ledger_tables(engine: sa.Engine | sa.Connection) -> tuple[sa.Table, sa.Tabl
 def _record(row: Any) -> InvocationRecord:
     return InvocationRecord(
         invocation_id=UUID(str(row["invocation_id"])),
-        actor=ActionActor(tenant_id=row["tenant_id"], principal_id=row["principal_id"]),
+        actor=ActionActor(tenant_id=row["tenant_id"], principal_id=row["principal_id"],
+                          calling_principal_id=row["calling_principal_id"]),
         concept=row["concept"],
         action_name=row["action_name"],
         schema_ver=row["schema_ver"],

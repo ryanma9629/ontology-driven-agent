@@ -256,8 +256,18 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     def invoke_action(request: Request, req: InvokeActionRequest) -> dict:
         resolved = registry.resolve_identity(_api_key(request))
         if resolved is None:
-            raise OdaError("permission_denied", "Invalid or missing API key")
-        service, actor = resolved
+            auth_header = request.headers.get("authorization", "")
+            if registry.employee_auth is None or not auth_header.lower().startswith("bearer "):
+                raise OdaError("permission_denied", "Invalid or missing Action credential")
+            employee = registry.employee_auth.verify(auth_header[7:].strip())
+            service = registry.resolve_tenant(employee.tenant_id)
+            if service is None:
+                raise OdaError("permission_denied", "Action tenant is unavailable")
+            if req.concept is None or req.action is None or req.mode != "preview":
+                raise OdaError("permission_denied", "Employee Action admission currently supports preview only")
+            actor = registry.employee_auth.require_permission(employee, f"{req.concept}.{req.action}", req.mode)
+        else:
+            service, actor = resolved
         with service.admit_tool("invoke_action", mode=req.mode):
             return service.invoke_action(_actor=actor, **req.model_dump(exclude_unset=True))
 
