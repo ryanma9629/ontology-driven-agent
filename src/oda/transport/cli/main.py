@@ -273,11 +273,30 @@ def _run_mcp(args: argparse.Namespace) -> int:
     if args.mcp_command == "smoke-test":
         return _run_mcp_smoke_test(args)
 
-    _require_dsn(args, _MCP_PARSER)
     from ..mcp import create_mcp
 
-    service = _make_service(args)
-    mcp = create_mcp(service, host=args.host, port=args.port)
+    tenants_path = os.environ.get("ODA_TENANTS") if args.transport == "streamable-http" else None
+    if tenants_path:
+        from ...runtime.tenants import TenantRegistry, load_tenants
+
+        if not args.tenant:
+            _MCP_PARSER.error("--tenant is required for streamable HTTP MCP with ODA_TENANTS")
+        tenant_config = load_tenants(tenants_path).get(args.tenant)
+        if tenant_config is None:
+            _MCP_PARSER.error(f"unknown tenant {args.tenant!r} in ODA_TENANTS")
+        registry = TenantRegistry.from_tenants_file(tenants_path, config=_runtime(args).config)
+        service = registry.resolve_tenant(args.tenant)
+        resource_url = os.environ.get("ODA_MCP_RESOURCE_URL") if service.requires_employee_for_writes else None
+        if service.requires_employee_for_writes and not resource_url:
+            _MCP_PARSER.error("ODA_MCP_RESOURCE_URL is required for protected HTTP MCP")
+        mcp = create_mcp(service, host=args.host, port=args.port,
+                         employee_auth=registry.employee_auth if resource_url else None,
+                         resource_server_url=resource_url,
+                         service_api_key=tenant_config.api_key if resource_url else None)
+    else:
+        _require_dsn(args, _MCP_PARSER)
+        service = _make_service(args)
+        mcp = create_mcp(service, host=args.host, port=args.port)
     mcp.run(transport=args.transport)
     return 0
 
@@ -791,6 +810,7 @@ Run `oda <command> --help` for command-specific options.""",
     )
     pm.add_argument("--host", default="127.0.0.1", help="bind host for streamable-http (default: 127.0.0.1)")
     pm.add_argument("--port", type=int, default=8001, help="bind port for streamable-http (default: 8001)")
+    pm.add_argument("--tenant", help="tenant from ODA_TENANTS for streamable HTTP MCP")
     pm.add_argument(
         "--transport",
         choices=["stdio", "streamable-http"],

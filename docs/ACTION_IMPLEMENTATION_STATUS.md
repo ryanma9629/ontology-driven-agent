@@ -104,18 +104,20 @@ that business state has remained unchanged while awaiting review.
   Employee-owned writes require an independently introspected reviewer token
   and fresh enterprise `review` permission at the administrative REST entry;
   optional per-Action separation of duties rejects self-approval.
-- Protected employee-initiated write Actions admit REST preview and
-  explicit by-ID execution for configured preauthorized or independently
-  approved Actions. The HTTP
-  bearer token is introspected against the configured enterprise issuer;
+- Protected employee-initiated write Actions admit REST and Streamable HTTP MCP
+  preview and explicit by-ID execution for configured preauthorized or
+  independently approved Actions. The HTTP bearer token is introspected
+  against the configured enterprise issuer;
   audience, expiry, employee, Agent application, and tenant are checked before
   a fresh enterprise permission decision and an ODA application grant. The
   Invocation belongs to the employee and records the application separately.
   Execution reauthorizes the employee, fixes the original intent, and checks
   current business state before an at-most-once effect. The owner may inspect
-  the durable result by ID through the same Calling principal. Other write
-  transports and service keys fail closed for protected tenants; permitted
-  read Actions remain available to service principals.
+  the durable result by ID through the same Calling principal. Stdio writes
+  and service keys fail closed for protected tenants; permitted read Actions
+  remain available to service principals. HTTP MCP advertises the enterprise
+  issuer through OAuth Protected Resource Metadata and rejects missing or
+  invalid credentials with HTTP 401.
 - Administrative REST routes and `oda approvals` use invocation UUIDs and
   frozen binding checks. CLI review requires an explicit tenant/current T-Box.
   Neither approvals nor status execute a provider. Numeric approval IDs and

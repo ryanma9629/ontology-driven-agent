@@ -263,13 +263,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
             service = registry.resolve_tenant(employee.tenant_id)
             if service is None:
                 raise OdaError("permission_denied", "Action tenant is unavailable")
-            if req.mode == "preview" and req.concept is not None and req.action is not None:
-                action_id = f"{req.concept}.{req.action}"
-            elif req.mode in {"execute", "status"} and req.invocation_id is not None:
-                action_id = service.owned_action_id(req.invocation_id, actor=employee.owner_actor())
-            else:
-                raise OdaError("permission_denied", "Employee Action requires preview or an owned invocation ID")
-            actor = registry.employee_auth.require_permission(employee, action_id, req.mode)
+            actor = registry.employee_auth.authorize_action(employee, service, req)
         else:
             service, actor = resolved
         with service.admit_tool("invoke_action", mode=req.mode):

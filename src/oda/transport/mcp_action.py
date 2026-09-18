@@ -21,12 +21,17 @@ class _ActionMetadata(FuncMetadata):
         return fn(arguments_to_validate)
 
 
-def register_action_tool(mcp, service) -> None:
+def register_action_tool(mcp, service, *, employee_auth=None) -> None:
     @guard
     def invoke_action(arguments: dict) -> ActionToolResult:
         request = InvokeActionRequest.model_validate(arguments)
+        actor = None
+        if employee_auth is not None:
+            from .mcp_auth import authorized_action_actor
+
+            actor = authorized_action_actor(employee_auth, service, request)
         with service.admit_tool("invoke_action", mode=request.mode):
-            return service.invoke_action(**request.model_dump(exclude_unset=True))
+            return service.invoke_action(_actor=actor, **request.model_dump(exclude_unset=True))
 
     mcp.add_tool(invoke_action, description=tool_description("invoke_action"), annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True,

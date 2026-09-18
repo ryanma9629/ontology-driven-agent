@@ -184,6 +184,10 @@ class OdaService:
         if listener is not None:
             listener(kind, payload)
 
+    @property
+    def requires_employee_for_writes(self) -> bool:
+        return self._actions.require_employee_for_writes
+
     @classmethod
     def from_config(
         cls,

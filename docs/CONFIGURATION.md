@@ -66,7 +66,7 @@ principal ID to retain owner-scoped access to historical invocations.
 The review key can inspect Invocations but can decide only service-owned legacy
 ones; it cannot approve or deny an employee-owned protected Action.
 
-For employee-initiated write Actions over REST, enable protected admission per
+For employee-initiated write Actions over REST or HTTP MCP, enable protected admission per
 tenant and grant only the Agent application IDs allowed to prepare each Action:
 
 ```yaml
@@ -104,6 +104,21 @@ Agent. Oda also enforces the configured application grant. The employee owns
 the durable Invocation, while the application ID is separately recorded for
 review. The access token itself is not stored in the Invocation ledger.
 
+For protected Streamable HTTP MCP, run one tenant's server using the same
+`ODA_TENANTS` policy and `ODA_ACTION_AUTH_*` settings as REST. Set
+`ODA_MCP_RESOURCE_URL` to the public HTTPS MCP endpoint (including `/mcp`),
+then start `oda mcp --transport streamable-http --tenant acme`. Oda publishes
+OAuth Protected Resource Metadata at
+`/.well-known/oauth-protected-resource/mcp`; unauthenticated or invalid-token
+requests receive HTTP 401 with a `WWW-Authenticate` link to that metadata.
+The metadata advertises the configured enterprise issuer, whose OAuth
+authorization metadata and login flow are owned by the enterprise. The MCP
+client obtains an ODA-audience token there and sends it in the HTTP
+`Authorization: Bearer` header; credentials and asserted user identity are
+not `invoke_action` arguments. The service API key remains valid for MCP
+reads but cannot authorize a protected write. Stdio MCP has no employee
+transport identity and cannot perform protected writes.
+
 For a protected write that is not preauthorized, the requesting employee
 prepares the Action and submits it with `execute`; the Invocation becomes
 `pending_approval`. A separate reviewer uses
@@ -123,7 +138,7 @@ approval leaves the Invocation ready for the original requesting employee to
 execute. The administrative list route remains available to the legacy
 reviewer key for operational inspection, not human approval.
 
-Employee-initiated writes start with REST `preview`. The same employee and
+Employee-initiated writes start with REST or HTTP MCP `preview`. The same employee and
 Calling principal may later send `execute` with only the returned
 `invocation_id`; Oda introspects the new request's token and checks the
 current enterprise permission and application grant again before dispatch.
@@ -134,9 +149,8 @@ independent review; all other protected writes remain pending approval.
 Execution also checks the frozen target and arguments, current Action
 definition, relevant business state, and Invocation expiry. Replaying a
 completed Invocation returns its durable result without repeating the effect.
-Service-key, stdio MCP, and other unported write paths remain blocked for
-protected tenants; granted read Actions remain available with service keys.
-HTTP MCP employee transport is a separate capability.
+Service-key and stdio MCP write paths remain blocked for protected tenants;
+granted read Actions remain available with service keys.
 
 HTTP Action bindings require a deployment-owned adapter registered for the
 exact Action ID. Embedder code may pass that mapping to `OdaService`; packaged

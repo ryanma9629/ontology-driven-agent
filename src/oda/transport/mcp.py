@@ -7,10 +7,13 @@ envelope is the tool result so agents can read errors as data.
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
+from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.auth.settings import AuthSettings
 
 from ..application.service import OdaService
+from ..runtime.action_auth import EnterpriseActionAuth
 from ..context.recall.index import OntologyKind
 from .rest.envelope import guard
 from .rest.contracts import tool_description
@@ -32,8 +35,34 @@ INSTRUCTIONS = (
 )
 
 
-def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -> FastMCP:
-    mcp = FastMCP("oda", instructions=INSTRUCTIONS, host=host, port=port)
+def create_mcp(
+    service: OdaService, host: str = "127.0.0.1", port: int = 8001, *,
+    employee_auth: EnterpriseActionAuth | None = None, resource_server_url: str | None = None,
+    service_api_key: str | None = None,
+) -> FastMCP:
+    if employee_auth is not None and not resource_server_url:
+        raise ValueError("Protected HTTP MCP requires an OAuth resource server URL")
+    if resource_server_url is not None and employee_auth is None:
+        raise ValueError("OAuth resource server URL requires enterprise Action authentication")
+    if service_api_key is not None and employee_auth is None:
+        raise ValueError("MCP service API key requires enterprise Action authentication")
+    if resource_server_url is not None:
+        parsed = urlsplit(resource_server_url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.path != "/mcp"
+                or parsed.query or parsed.fragment or parsed.username or parsed.password):
+            raise ValueError("OAuth resource server URL must be the public HTTPS /mcp endpoint")
+    options = {}
+    if employee_auth is not None:
+        from .mcp_auth import EnterpriseTokenVerifier
+
+        options = {
+            "auth": AuthSettings(issuer_url=employee_auth.issuer, resource_server_url=resource_server_url),
+            "token_verifier": EnterpriseTokenVerifier(
+                employee_auth, service_api_key=service_api_key,
+                service_principal=service.action_identity.principal_id,
+            ),
+        }
+    mcp = FastMCP("oda", instructions=INSTRUCTIONS, host=host, port=port, **options)
 
     def invoke_tool(tool: str, arguments: dict, callback):
         arguments = normalize_tool_arguments(tool, arguments)
@@ -116,7 +145,7 @@ def create_mcp(service: OdaService, host: str = "127.0.0.1", port: int = 8001) -
         )
 
     from .mcp_action import register_action_tool
-    register_action_tool(mcp, service)
+    register_action_tool(mcp, service, employee_auth=employee_auth)
 
     @mcp.tool(description=tool_description("find_entity_paths"))
     @guard

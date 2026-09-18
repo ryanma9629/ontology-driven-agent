@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from ..abox.actions.contracts import ActionActor, ActionMode
+from ..abox.actions.contracts import ActionActor, ActionMode, InvokeActionRequest
 from ..errors import OdaError
 
 
@@ -114,6 +114,17 @@ class EnterpriseActionAuth:
     def require_review_permission(self, employee: VerifiedEmployee, action_id: str) -> ActionActor:
         self._require_decision(employee, action_id, "review")
         return employee.reviewer_for(action_id)
+
+    def authorize_action(self, employee: VerifiedEmployee, service, request: InvokeActionRequest) -> ActionActor:
+        if employee.tenant_id != service.action_identity.tenant_id:
+            raise OdaError("permission_denied", "Action tenant does not match this service")
+        if request.mode == "preview" and request.concept is not None and request.action is not None:
+            action_id = f"{request.concept}.{request.action}"
+        elif request.mode in {"execute", "status"} and request.invocation_id is not None:
+            action_id = service.owned_action_id(request.invocation_id, actor=employee.owner_actor())
+        else:
+            raise OdaError("permission_denied", "Employee Action requires preview or an owned invocation ID")
+        return self.require_permission(employee, action_id, request.mode)
 
     def _require_decision(self, employee: VerifiedEmployee, action_id: str, mode: str) -> None:
         try:
