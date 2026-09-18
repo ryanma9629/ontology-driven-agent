@@ -443,6 +443,91 @@ def test_fanout_diagnostic_uses_only_public_model_key_and_link_terms(relationshi
     assert error.value.details == {"repair_class": "fanout_aggregate_requires_preaggregation"}
 
 
+def test_fanout_diagnostic_names_inverse_link_role(relationship_catalog, query_config) -> None:
+    with pytest.raises(OdaError, match="fan-out") as error:
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(c.customer_id) AS customer_total "
+            "FROM Invoice AS i JOIN Customer AS c "
+            "ON i.__oda_customer_key = c.__oda_customer_id",
+            {}, relationship_catalog, query_config,
+        )
+
+    assert "Customer.invoices Link" in error.value.message
+    assert "__oda_" not in error.value.message
+
+
+def test_fanout_diagnostic_names_shortest_multi_hop_link_path(relationship_catalog, query_config) -> None:
+    with pytest.raises(OdaError, match="fan-out") as error:
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(i.total) AS revenue FROM Invoice AS i "
+            "JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id "
+            "JOIN Invoice AS other ON c.invoices = other",
+            {}, relationship_catalog, query_config,
+        )
+
+    assert "Invoice.customer" in error.value.message
+    assert "Customer.invoices" in error.value.message
+    assert "__oda_" not in error.value.message
+
+
+def test_fanout_diagnostic_prefers_shorter_link_path_even_if_joined_later(
+    relationship_catalog, query_config
+) -> None:
+    with pytest.raises(OdaError, match="fan-out") as error:
+        parse_and_validate_modeled_sql(
+            "SELECT SUM(i.total) AS revenue FROM Invoice AS i "
+            "JOIN Customer AS c ON i.__oda_customer_key = c.__oda_customer_id "
+            "JOIN Invoice AS other ON c.invoices = other "
+            "JOIN InvoiceLine AS line ON i.lines = line",
+            {}, relationship_catalog, query_config,
+        )
+
+    assert "Invoice.lines Link" in error.value.message
+    assert "Customer.invoices" not in error.value.message
+
+
+def test_fanout_diagnostic_retains_public_link_path_through_ctes(relationship_catalog, query_config) -> None:
+    with pytest.raises(OdaError, match="fan-out") as error:
+        parse_and_validate_modeled_sql(
+            "WITH repeated AS ("
+            "SELECT i.total AS measure FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key"
+            "), renamed AS (SELECT repeated.measure AS amount FROM repeated AS repeated) "
+            "SELECT SUM(renamed.amount) AS revenue FROM renamed AS renamed",
+            {}, relationship_catalog, query_config,
+        )
+
+    assert "Invoice.lines" in error.value.message
+    assert "__oda_" not in error.value.message
+
+
+def test_nonroot_measure_fanout_provenance_survives_cte(relationship_catalog, query_config) -> None:
+    with pytest.raises(OdaError, match="fan-out") as error:
+        parse_and_validate_modeled_sql(
+            "WITH repeated AS ("
+            "SELECT c.customer_id AS customer_measure FROM Invoice AS i JOIN Customer AS c "
+            "ON i.__oda_customer_key = c.__oda_customer_id"
+            ") SELECT SUM(repeated.customer_measure) AS customer_total "
+            "FROM repeated AS repeated",
+            {}, relationship_catalog, query_config,
+        )
+
+    assert "Customer.invoices" in error.value.message
+
+
+def test_distinct_complete_nonroot_key_restores_source_grain(relationship_catalog, query_config) -> None:
+    query = parse_and_validate_modeled_sql(
+        "WITH customers AS ("
+        "SELECT DISTINCT c.customer_id AS customer_id "
+        "FROM Invoice AS i JOIN Customer AS c "
+        "ON i.__oda_customer_key = c.__oda_customer_id"
+        ") SELECT SUM(customers.customer_id) AS customer_total FROM customers AS customers",
+        {}, relationship_catalog, query_config,
+    )
+
+    assert query.output_labels == ("customer_total",)
+
+
 @pytest.mark.parametrize("aggregate", ["MIN", "MAX"])
 def test_root_extrema_remain_safe_after_to_many_join(aggregate, relationship_catalog, query_config) -> None:
     """Repeating one root value cannot change an extrema aggregate."""
