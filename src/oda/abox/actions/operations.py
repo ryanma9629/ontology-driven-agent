@@ -104,6 +104,14 @@ class ActionInvocationOperations:
             if action_def is not None and action_def.effect == "http" else "builtin-v1"
         return resolve_action(self.tbox, self.schema_ver, concept, action, adapter_version=adapter_version)
 
+    def owned_action_id(self, actor: ActionActor, invocation_id) -> str:
+        """Resolve an employee-owned Action without disclosing another owner's intent."""
+        self._require_tenant(actor)
+        record = self.store.get(actor, invocation_id)
+        if actor.calling_principal_id is None or record.actor.calling_principal_id != actor.calling_principal_id:
+            raise OdaError("permission_denied", "Action invocation is not available to this Calling principal")
+        return f"{record.concept}.{record.action_name}"
+
     def invoke(self, request: InvokeActionRequest, actor: ActionActor) -> ActionResult:
         self._require_tenant(actor)
         try:

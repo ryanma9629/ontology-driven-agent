@@ -65,6 +65,7 @@ def action_policy(config: TenantConfig) -> ActionPolicy:
         reviewers={config.action_review_principal_id or f"reviewer:{config.tenant_id}"}
         if config.action_review_api_key else set(),
         client_grants=config.action_client_grants,
+        employee_preauthorized=config.preauthorized_actions if config.require_employee_for_writes else (),
     )
 
 

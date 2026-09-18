@@ -76,7 +76,8 @@ tenants:
     require_employee_for_writes: true
     action_client_grants:
       sales-agent:
-        Track.set_unit_price: [preview]
+        Track.set_unit_price: [preview, execute, status]
+    preauthorized_actions: [Track.set_unit_price]
 ```
 
 Set `ODA_ACTION_AUTH_ISSUER`, `ODA_ACTION_AUTH_AUDIENCE`,
@@ -100,11 +101,21 @@ Agent. Oda also enforces the configured application grant. The employee owns
 the durable Invocation, while the application ID is separately recorded for
 review. The access token itself is not stored in the Invocation ledger.
 
-This initial HTTP employee admission supports `preview` only. Protected write
-Actions reject service-key, stdio MCP, and other unported execution paths;
-granted read Actions remain available with service keys. Approval and later
-execution of employee-owned Invocations require their respective lifecycle
-capabilities and are not enabled by `preview` alone.
+Employee-initiated writes start with REST `preview`. The same employee and
+Calling principal may later send `execute` with only the returned
+`invocation_id`; Oda introspects the new request's token and checks the
+current enterprise permission and application grant again before dispatch.
+`status` by ID is likewise owner- and application-scoped. A new direct
+`execute` with business arguments is not an employee entry point. The
+deployment must explicitly list preauthorized Actions to execute without an
+independent review; all other protected writes remain pending approval.
+Execution also checks the frozen target and arguments, current Action
+definition, relevant business state, and Invocation expiry. Replaying a
+completed Invocation returns its durable result without repeating the effect.
+Service-key, stdio MCP, and other unported write paths remain blocked for
+protected tenants; granted read Actions remain available with service keys.
+Independent reviewer identity and HTTP MCP employee transport are separate
+capabilities.
 
 HTTP Action bindings require a deployment-owned adapter registered for the
 exact Action ID. Embedder code may pass that mapping to `OdaService`; packaged

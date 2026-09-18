@@ -26,6 +26,7 @@ class ActionPolicy:
         reviewers: Iterable[str] = (),
         reconcilers: Iterable[str] = (),
         client_grants: Mapping[str, Mapping[str, Iterable[ActionMode]]] | None = None,
+        employee_preauthorized: Iterable[str] = (),
     ) -> None:
         self._grants = {
             principal: {action: frozenset(modes) for action, modes in by_action.items()}
@@ -40,6 +41,7 @@ class ActionPolicy:
             client: {action: frozenset(modes) for action, modes in by_action.items()}
             for client, by_action in (client_grants or {}).items()
         }
+        self._employee_preauthorized = frozenset(employee_preauthorized)
 
     def require(
         self,
@@ -64,6 +66,8 @@ class ActionPolicy:
             )
 
     def is_preauthorized(self, actor: ActionActor, action_id: str) -> bool:
+        if actor.calling_principal_id is not None:
+            return action_id in self._employee_preauthorized
         return action_id in self._preauthorized.get(actor.principal_id, frozenset())
 
     def require_review(self, actor: ActionActor, action_id: str) -> None:

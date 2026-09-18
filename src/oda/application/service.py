@@ -419,6 +419,10 @@ class OdaService:
             raise OdaError("validation_error", "Action request exceeds its input budget")
         return self._actions.invoke(request, _actor or self.action_identity).model_dump(mode="json")
 
+    def owned_action_id(self, invocation_id, *, actor: ActionActor) -> str:
+        """Resolve an employee-owned Invocation for trusted transport authorization."""
+        return self._actions.owned_action_id(actor, invocation_id)
+
     def review_action_invocation(self, invocation_id, *, actor: ActionActor) -> dict:
         return self._actions.review(actor, invocation_id)
 

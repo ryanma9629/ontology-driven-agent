@@ -19,12 +19,20 @@ class VerifiedEmployee:
     client_id: str
     tenant_id: str
 
-    def actor_for(self, action_id: str, mode: ActionMode) -> ActionActor:
+    def owner_actor(self) -> ActionActor:
         principal = "user:" + json.dumps([self.issuer, self.subject], separators=(",", ":"), ensure_ascii=False)
         return ActionActor(
             tenant_id=self.tenant_id,
             principal_id=principal,
             calling_principal_id=self.client_id,
+        )
+
+    def actor_for(self, action_id: str, mode: ActionMode) -> ActionActor:
+        owner = self.owner_actor()
+        return ActionActor(
+            tenant_id=owner.tenant_id,
+            principal_id=owner.principal_id,
+            calling_principal_id=owner.calling_principal_id,
             authorized_action=action_id,
             authorized_mode=mode,
         )
