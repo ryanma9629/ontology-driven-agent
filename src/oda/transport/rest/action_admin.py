@@ -18,7 +18,7 @@ class ActionDecisionRequest(BaseModel):
 def action_admin_router(registry, api_key) -> APIRouter:
     router = APIRouter(prefix="/admin/actions/invocations", tags=["Action administration"])
 
-    def run(request, callback, *, invocation_id=None):
+    def run(request, callback, *, invocation_id=None, decision=False):
         resolved = registry.resolve_identity(api_key(request))
         if resolved is None:
             header = request.headers.get("authorization", "")
@@ -31,6 +31,8 @@ def action_admin_router(registry, api_key) -> APIRouter:
             action_id = service.protected_review_action_id(invocation_id, actor=employee.owner_actor())
             actor = registry.employee_auth.require_review_permission(employee, action_id)
         else:
+            if decision:
+                raise OdaError("permission_denied", "Approval decisions require a verified employee reviewer")
             service, actor = resolved
         with service.admit_tool("action_admin"):
             return callback(service, actor)
@@ -50,6 +52,6 @@ def action_admin_router(registry, api_key) -> APIRouter:
     @guard
     def decide_invocation(request: Request, invocation_id: UUID, req: ActionDecisionRequest) -> dict:
         return run(request, lambda service, actor: service.decide_action_invocation(invocation_id, req.decision, actor=actor),
-                   invocation_id=invocation_id)
+                   invocation_id=invocation_id, decision=True)
 
     return router

@@ -85,6 +85,10 @@ class ActionInvocationOperations:
 
     def decide(self, actor: ActionActor, invocation_id, decision: str) -> dict:
         self._require_tenant(actor)
+        if self.require_employee_for_writes:
+            record = self.store.get_for_review(actor.tenant_id, invocation_id)
+            if record.actor.calling_principal_id is None:
+                raise OdaError("permission_denied", "Service-owned invocations cannot receive new employee approval")
         record = self._approvals.decide(actor, invocation_id, decision)
         return to_public_result(record, mode="status").model_dump(mode="json")
 
@@ -131,6 +135,16 @@ class ActionInvocationOperations:
             return result
         except (sa.exc.NoSuchTableError, sa.exc.NoSuchColumnError) as exc:
             raise OdaError("action_configuration_error", "Action metadata is not ready; run oda actions migrate") from exc
+
+    def require_public_write_identity(self, request: InvokeActionRequest, actor: ActionActor) -> None:
+        if request.mode == "status" or actor.calling_principal_id is not None:
+            return
+        if request.invocation_id is not None:
+            record = self.store.get(actor, request.invocation_id)
+            concept, action = record.concept, record.action_name
+        else:
+            concept, action = request.concept, request.action
+        self._require_employee_for_write(actor, concept, action, enforce=True)
 
     def _invoke(self, request, actor):
         if request.invocation_id is not None:
@@ -255,8 +269,8 @@ class ActionInvocationOperations:
                 record = self.store.get(actor, record.invocation_id)
         return to_public_result(record, mode=request.mode)
 
-    def _require_employee_for_write(self, actor: ActionActor, concept: str, action: str) -> None:
-        if not self.require_employee_for_writes:
+    def _require_employee_for_write(self, actor: ActionActor, concept: str, action: str, *, enforce: bool = False) -> None:
+        if not (self.require_employee_for_writes or enforce):
             return
         resolved = self.resolve(actor.tenant_id, concept, action)
         definition = resolved.action

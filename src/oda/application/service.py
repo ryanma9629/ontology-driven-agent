@@ -60,7 +60,7 @@ class OdaService:
         control_plane: ControlPlane | None = None,
         abox_introspection: ABoxSchemaIntrospection | None = None,
         sql_action_provider: SqlActionProvider | None = None,
-        require_employee_for_writes: bool = False,
+        require_employee_for_writes: bool = True,
     ) -> None:
         self.tbox = tbox
         self.snapshot_hash = tbox_hash(tbox)
@@ -203,7 +203,7 @@ class OdaService:
         config: Optional[OdaConfig] = None,
         action_actor: ActionActor | None = None,
         action_policy: ActionPolicy | None = None,
-        require_employee_for_writes: bool = False,
+        require_employee_for_writes: bool = True,
     ) -> "OdaService":
         """Build a service from a T-Box file and a SQLAlchemy DSN.
 
@@ -419,10 +419,20 @@ class OdaService:
     def invoke_action(self, *, _actor: ActionActor | None = None, **arguments) -> dict:
         """The trusted actor is supplied by deployment/transport, never tool JSON."""
         request = InvokeActionRequest.model_validate(arguments)
+        return self._invoke_action_request(request, _actor or self.action_identity)
+
+    def invoke_public_action(self, *, _actor: ActionActor | None = None, **arguments) -> dict:
+        """Apply the employee-write boundary used by Agent-facing transports."""
+        request = InvokeActionRequest.model_validate(arguments)
+        actor = _actor or self.action_identity
+        self._actions.require_public_write_identity(request, actor)
+        return self._invoke_action_request(request, actor)
+
+    def _invoke_action_request(self, request: InvokeActionRequest, actor: ActionActor) -> dict:
         import json
         if len(json.dumps(request.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")) > self._config.actions.max_input_bytes:
             raise OdaError("validation_error", "Action request exceeds its input budget")
-        return self._actions.invoke(request, _actor or self.action_identity).model_dump(mode="json")
+        return self._actions.invoke(request, actor).model_dump(mode="json")
 
     def owned_action_id(self, invocation_id, *, actor: ActionActor) -> str:
         """Resolve an employee-owned Invocation for trusted transport authorization."""

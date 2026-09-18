@@ -314,10 +314,8 @@ def test_actions_migrate_applies_only_action_metadata_to_a_disposable_database(c
         (
             ["approvals", "--help"],
             [
-                "Manage pending write-action approvals",
+                "Inspect Action invocations",
                 "list",
-                "approve",
-                "deny",
             ],
         ),
         (

@@ -140,7 +140,7 @@ uv run oda mcp \
   --port 8001
 ```
 
-For employee-protected write Actions, configure `ODA_TENANTS`, the
+For employee-initiated write Actions, configure `ODA_TENANTS`, the
 `ODA_ACTION_AUTH_*` enterprise identity settings, and the public HTTPS
 `ODA_MCP_RESOURCE_URL` ending in `/mcp`; start one tenant with
 `oda mcp --transport streamable-http --tenant <tenant>`. See

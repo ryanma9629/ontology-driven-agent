@@ -38,7 +38,7 @@ class TenantConfig:
     action_reconcilers: tuple[str, ...] = ()
     action_review_api_key: str | None = None
     action_review_principal_id: str | None = None
-    require_employee_for_writes: bool = False
+    require_employee_for_writes: bool = True
     action_client_grants: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
     action_review_separation_of_duties: tuple[str, ...] = ()
     action_validity_periods: dict[str, dict[str, int]] = field(default_factory=dict)
@@ -131,6 +131,8 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
         raw = yaml.safe_load(handle) or {}
     tenants: dict[str, TenantConfig] = {}
     for tenant_id, cfg in raw.get("tenants", {}).items():
+        if cfg.get("require_employee_for_writes") is False:
+            raise ValueError("Tenant configuration cannot disable employee protection for write Actions")
         tenants[tenant_id] = TenantConfig(
             tenant_id=tenant_id,
             tbox_path=cfg["tbox"],
@@ -144,7 +146,7 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
             action_reconcilers=_action_reconcilers(cfg.get("action_reconcilers")),
             action_review_api_key=cfg.get("action_review_api_key"),
             action_review_principal_id=cfg.get("action_review_principal_id"),
-            require_employee_for_writes=bool(cfg.get("require_employee_for_writes", False)),
+            require_employee_for_writes=True,
             action_client_grants=_client_grants(cfg.get("action_client_grants")),
             action_review_separation_of_duties=_action_ids(
                 cfg.get("action_review_separation_of_duties"), "action_review_separation_of_duties"
@@ -177,9 +179,17 @@ class TenantRegistry:
         if not api_key or api_key in self._services or api_key in self._factories:
             raise ValueError("API keys must be non-empty and unique")
         if actor is not None:
+            self._require_service_principal(actor)
             self._actors[api_key] = actor
 
+    @staticmethod
+    def _require_service_principal(actor: ActionActor) -> None:
+        if (actor.calling_principal_id is not None or actor.authorized_action is not None
+                or actor.authorized_mode is not None or actor.authorized_review_action is not None):
+            raise ValueError("Service API keys cannot establish employee identity or authorization")
+
     def register_service(self, api_key: str, service: OdaService, *, actor: ActionActor | None = None) -> None:
+        self._require_service_principal(service.action_identity)
         if actor is not None and actor.tenant_id != service.action_identity.tenant_id:
             raise ValueError("Action identity must belong to the service tenant")
         self._register_identity(api_key, actor)
@@ -202,7 +212,7 @@ class TenantRegistry:
     def from_tenants_file(cls, path: str, *, config=None,
                           employee_auth: EnterpriseActionAuth | None = None) -> "TenantRegistry":
         tenants = load_tenants(path)
-        if any(cfg.require_employee_for_writes for cfg in tenants.values()) and employee_auth is None:
+        if any(cfg.action_client_grants for cfg in tenants.values()) and employee_auth is None:
             names = ("ISSUER", "AUDIENCE", "INTROSPECTION_URL", "PERMISSION_URL",
                      "CLIENT_ID", "CLIENT_SECRET", "PERMISSION_TOKEN")
             settings = {name: os.environ.get(f"ODA_ACTION_AUTH_{name}") for name in names}
@@ -266,11 +276,14 @@ class TenantRegistry:
         """The tenant's service for an API key, or None when unknown."""
         with self._lock:
             if api_key in self._services:
-                return self._services[api_key]
+                service = self._services[api_key]
+                self._require_service_principal(service.action_identity)
+                return service
             factory = self._factories.get(api_key)
             if factory is None:
                 return None
             service = factory()
+            self._require_service_principal(service.action_identity)
             actor = self._actors.get(api_key)
             if actor is not None and actor.tenant_id != service.action_identity.tenant_id:
                 raise ValueError("Action identity must belong to the service tenant")

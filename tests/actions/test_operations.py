@@ -17,7 +17,8 @@ from oda.errors import OdaError
 def action_service(sql_case):
     case = sql_case
     return OdaService(case.tbox, case.engine, tenant=case.actor.tenant_id,
-                      action_actor=case.actor, action_policy=case.policy)
+                      action_actor=case.actor, action_policy=case.policy,
+                      require_employee_for_writes=False)
 
 
 def request(mode="execute", **overrides):
@@ -58,7 +59,8 @@ def test_approval_does_not_execute_until_explicit_continuation(sql_case):
     case = sql_case
     policy = ActionPolicy({case.actor.principal_id: {"Track.increment_price": {"preview", "execute", "status"}}},
                           reviewers={"reviewer"})
-    service = OdaService(case.tbox, case.engine, tenant=case.actor.tenant_id, action_actor=case.actor, action_policy=policy)
+    service = OdaService(case.tbox, case.engine, tenant=case.actor.tenant_id, action_actor=case.actor,
+                         action_policy=policy, require_employee_for_writes=False)
     pending = service.invoke_action(**request())
     assert pending["status"] == "pending_approval"
     service.decide_action_invocation(UUID(pending["invocation_id"]), "approve", actor=ActionActor("tenant-a", "reviewer"))
@@ -74,7 +76,8 @@ def test_terminal_replay_uses_frozen_validation_after_action_removed(action_serv
     tbox = sql_case.tbox.model_copy(deep=True)
     tbox.object_types["Track"].actions.clear()
     reloaded = OdaService(tbox, sql_case.engine, tenant=sql_case.actor.tenant_id,
-                          action_actor=sql_case.actor, action_policy=sql_case.policy)
+                          action_actor=sql_case.actor, action_policy=sql_case.policy,
+                          require_employee_for_writes=False)
     assert reloaded.invoke_action(**request())["result"] == executed["result"]
     with pytest.raises(OdaError, match="different"):
         reloaded.invoke_action(**request(args={"amount": "2.00"}))
@@ -128,7 +131,8 @@ def test_http_binding_is_explicitly_unavailable_and_never_calls_network(sql_case
     policy = ActionPolicy({sql_case.actor.principal_id: {"Track.notify": {"preview", "execute", "status"}}})
     with httpx.Client(transport=httpx.MockTransport(lambda req: calls.append(req))) as client:
         service = OdaService(tbox, sql_case.engine, tenant=sql_case.actor.tenant_id,
-                            action_actor=sql_case.actor, action_policy=policy, http_client=client)
+                            action_actor=sql_case.actor, action_policy=policy, http_client=client,
+                            require_employee_for_writes=False)
         prepared = service.invoke_action(mode="preview", concept="Track", action="notify", key=1, idempotency_key="http-unavailable")
         assert prepared["preview"]["available"] is False
         result = service.invoke_action(mode="execute", invocation_id=prepared["invocation_id"])

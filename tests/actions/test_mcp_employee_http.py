@@ -411,3 +411,42 @@ def test_tenant_cli_serves_protected_http_mcp_discovery(protected_mcp, tmp_path)
         process.terminate()
         process.wait(timeout=5)
         process.stderr.close()
+
+
+def test_read_only_tenant_cli_starts_http_mcp_without_enterprise_auth(action_engine, tmp_path):
+    if action_engine.dialect.name != "postgresql":
+        pytest.skip("Tenant CLI requires PostgreSQL")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    tenants_path = tmp_path / "tenants.yaml"
+    tenants_path.write_text(yaml.safe_dump({"tenants": {"tenant-a": {
+        "tbox": str(Path("examples/chinook/tbox.yaml").resolve()),
+        "dsn": action_engine.url.render_as_string(hide_password=False),
+        "api_key": "worker-key",
+    }}}))
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("ODA_ACTION_AUTH_") and key != "ODA_MCP_RESOURCE_URL"}
+    environment["ODA_TENANTS"] = str(tenants_path)
+    process = subprocess.Popen(
+        [str(Path(sys.executable).parent / "oda"), "mcp", "--transport", "streamable-http",
+         "--tenant", "tenant-a", "--host", "127.0.0.1", "--port", str(port)],
+        env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                pytest.fail(f"MCP server exited: {process.stderr.read().decode()}")
+            try:
+                response = httpx.get(f"http://127.0.0.1:{port}/mcp", timeout=0.5)
+                break
+            except httpx.ConnectError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("MCP server did not start")
+        assert response.status_code != 401
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
+        process.stderr.close()

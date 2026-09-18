@@ -257,7 +257,7 @@ def test_protected_tenant_requires_enterprise_auth_settings(tmp_path, monkeypatc
     path = tmp_path / "tenants.yaml"
     path.write_text(
         "tenants:\n  acme:\n    tbox: x.yaml\n    dsn: postgresql://u@h/d\n"
-        "    api_key: worker-key\n    require_employee_for_writes: true\n"
+        "    api_key: worker-key\n"
         "    action_client_grants:\n      agent-a:\n        Track.notify: [preview]\n"
     )
     for name in ("ISSUER", "AUDIENCE", "INTROSPECTION_URL", "PERMISSION_URL",
@@ -265,3 +265,50 @@ def test_protected_tenant_requires_enterprise_auth_settings(tmp_path, monkeypatc
         monkeypatch.delenv(f"ODA_ACTION_AUTH_{name}", raising=False)
     with pytest.raises(ValueError, match="enterprise authentication settings"):
         TenantRegistry.from_tenants_file(str(path))
+
+
+def test_tenant_write_protection_defaults_on_and_cannot_be_disabled(tmp_path) -> None:
+    from oda.runtime.tenants import load_tenants
+
+    path = tmp_path / "tenants.yaml"
+    path.write_text(
+        "tenants:\n  acme:\n    tbox: x.yaml\n    dsn: postgresql://u@h/d\n"
+        "    api_key: worker-key\n    action_grants:\n      Track.set_unit_price: [preview, execute]\n"
+    )
+    assert load_tenants(str(path))["acme"].require_employee_for_writes is True
+
+    path.write_text(path.read_text() + "    require_employee_for_writes: false\n")
+    with pytest.raises(ValueError, match="cannot disable employee protection"):
+        load_tenants(str(path))
+
+
+def test_service_api_key_cannot_be_registered_as_an_employee_actor() -> None:
+    from types import SimpleNamespace
+    from oda.abox.actions.contracts import ActionActor
+
+    registry = TenantRegistry()
+    service = SimpleNamespace(action_identity=ActionActor("tenant-a", "service:tenant-a"))
+    spoofed = ActionActor(
+        "tenant-a", "user:zhang", calling_principal_id="agent-a",
+        authorized_action="Track.set_unit_price", authorized_mode="execute",
+    )
+    with pytest.raises(ValueError, match="cannot establish employee identity"):
+        registry.register_service("spoof-key", service, actor=spoofed)
+
+
+def test_service_api_key_cannot_inherit_forged_employee_identity_from_service() -> None:
+    from types import SimpleNamespace
+    from oda.abox.actions.contracts import ActionActor
+
+    spoofed = ActionActor(
+        "tenant-a", "user:zhang", calling_principal_id="agent-a",
+        authorized_action="Track.set_unit_price", authorized_mode="execute",
+    )
+    service = SimpleNamespace(action_identity=spoofed)
+    registry = TenantRegistry()
+    with pytest.raises(ValueError, match="cannot establish employee identity"):
+        registry.register_service("worker-key", service)
+
+    registry.register_factory("worker-key", lambda: service, tenant_id="tenant-a")
+    with pytest.raises(ValueError, match="cannot establish employee identity"):
+        registry.resolve_identity("worker-key")

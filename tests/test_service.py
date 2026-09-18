@@ -11,6 +11,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from oda.abox.actions.contracts import ActionActor
 from oda.errors import OdaError
 from oda.application.service import OdaService
 from oda.tbox.loader import load_tbox, parse_tbox
@@ -95,6 +96,8 @@ def test_rest_recall_request_accepts_and_forwards_kinds() -> None:
     from oda.transport.rest.app import create_app
 
     class StubService:
+        action_identity = ActionActor("test", "service")
+
         @contextmanager
         def admit_tool(self, _tool):
             yield

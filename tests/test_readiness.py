@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from oda.abox.actions.contracts import ActionActor
 from oda.application.readiness import readiness
 from oda.runtime.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox
@@ -35,10 +36,14 @@ def test_readiness_checks_tbox_database_and_pgvector() -> None:
 
 def test_rest_readiness_aggregates_tenant_results() -> None:
     class ReadyService:
+        action_identity = ActionActor("test", "ready")
+
         def readiness(self):
             return {"ok": True, "checks": {"tbox": "ok", "database": "ok", "pgvector": "ok"}}
 
     class FailedService:
+        action_identity = ActionActor("test", "failed")
+
         def readiness(self):
             return {"ok": False, "checks": {"tbox": "ok", "database": "failed", "pgvector": "failed"}}
 

@@ -85,6 +85,7 @@ def test_example_configuration_file_is_loadable(monkeypatch) -> None:
         "ODA_EMBEDDING_API_KEY",
         "ODA_CHAT_MODEL",
         "ODA_CHAT_BASE_URL",
+        "ODA_CHAT_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
     config = load_config(str(Path("oda.config.yaml.example")))
@@ -130,6 +131,7 @@ def test_env_uses_active_section_key_names(monkeypatch) -> None:
 
 
 def test_legacy_tbox_dsn_env(monkeypatch) -> None:
+    monkeypatch.delenv("ODA_ABOX", raising=False)
     monkeypatch.setenv("ODA_TBOX", "t.yaml")
     monkeypatch.setenv("ODA_DSN", "postgresql://u@h/d")
     config = load_config(path="/nonexistent.yaml")

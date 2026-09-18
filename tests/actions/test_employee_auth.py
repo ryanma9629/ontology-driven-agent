@@ -16,6 +16,7 @@ from oda.abox.actions.policy import ActionPolicy
 from oda.abox.actions.store import migrate_action_metadata
 from oda.application.service import OdaService
 from oda.runtime.action_auth import EnterpriseActionAuth
+from oda.runtime.config import ActionsConfig, OdaConfig
 from oda.runtime.tenants import TenantRegistry
 from oda.tbox.loader import load_tbox, parse_tbox
 from oda.transport.rest.app import create_app
@@ -172,6 +173,35 @@ def test_service_key_can_still_preview_a_granted_read_action(protected_rest) -> 
     response = _preview(client, "worker-key", action="inspect", idempotency_key="inspect-once")
     assert response.json()["ok"] is True
     assert requests == []
+
+
+def test_deployment_service_without_enterprise_auth_denies_write_but_keeps_service_reads(action_engine) -> None:
+    if action_engine.dialect.name != "postgresql":
+        pytest.skip("Configured Action service requires PostgreSQL")
+    service = OdaService.from_config(
+        "examples/chinook/tbox.yaml", str(action_engine.url), tenant="tenant-a",
+        config=OdaConfig(actions=ActionsConfig(grants={"Track.set_unit_price": ["preview", "execute", "status"]})),
+    )
+    registry = TenantRegistry()
+    registry.register_service("worker-key", service)
+    client = TestClient(create_app(registry))
+    try:
+        write = {
+            "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+            "args": {"unit_price": "1.29"}, "idempotency_key": "missing-enterprise-auth",
+        }
+        denied = client.post("/tools/invoke_action", json=write,
+                             headers={"Authorization": "Bearer worker-key"}).json()
+        assert denied["error"]["code"] == "permission_denied"
+        from oda.transport.mcp import create_mcp
+        local = asyncio.run(create_mcp(service).call_tool("invoke_action", write))
+        local_result = local[1] if isinstance(local, tuple) else json.loads(local[0].text)
+        assert local_result["error"]["code"] == "permission_denied"
+        readable = client.post("/tools/list_ontology_entities", json={},
+                               headers={"Authorization": "Bearer worker-key"}).json()
+        assert readable["ok"] is True
+    finally:
+        service._engine.dispose()
 
 
 def test_employee_cannot_skip_preview_or_supply_identity(protected_rest) -> None:

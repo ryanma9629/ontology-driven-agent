@@ -11,6 +11,8 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from oda.application.service import OdaService
+from oda.abox.actions.contracts import ActionActor
+from oda.abox.actions.policy import ActionPolicy
 from oda.runtime.action_auth import EnterpriseActionAuth
 from oda.runtime.tenants import TenantConfig, TenantRegistry, action_policy
 from oda.tbox.loader import load_tbox
@@ -28,6 +30,7 @@ def review_case(action_engine, request):
 
     identities = {
         "requester-token": ("zhang", "agent-a", "tenant-a"),
+        "requester-other-agent-token": ("zhang", "agent-b", "tenant-a"),
         "reviewer-token": ("li", "review-app", "tenant-a"),
     }
     decision = {"allow": True}
@@ -57,7 +60,7 @@ def review_case(action_engine, request):
         action_client_grants={"agent-a": {
             "Track.set_unit_price": ("preview", "execute", "status"),
             "Track.bump_price": ("preview", "execute", "status"),
-        }},
+        }, "agent-b": {"Track.set_unit_price": ("execute", "status")}},
         action_review_separation_of_duties=("Track.set_unit_price",),
         action_validity_periods=getattr(request, "param", {}),
     )
@@ -73,7 +76,6 @@ def review_case(action_engine, request):
         http_client=httpx.Client(transport=httpx.MockTransport(enterprise)),
     ))
     registry.register_service("worker-key", service)
-    from oda.abox.actions.contracts import ActionActor
     registry.register_service("review-key", service, actor=ActionActor("tenant-a", "legacy-reviewer"))
     return TestClient(create_app(registry)), action_engine, identities, decision, checks
 
@@ -305,6 +307,36 @@ def test_eligible_reviewer_approves_fixed_change_without_executing(review_case):
     assert _price(engine) == Decimal("1.29")
 
 
+def test_chinook_price_change_survives_review_and_cross_agent_continuation(review_case):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    approved = client.post(
+        f"/admin/actions/invocations/{invocation_id}/decision",
+        json={"decision": "approve"}, headers={"Authorization": "Bearer reviewer-token"},
+    ).json()
+    assert approved["data"]["status"] == "ready"
+    assert _price(engine) == Decimal("0.99")
+
+    headers = {"Authorization": "Bearer requester-other-agent-token"}
+    executed = client.post("/tools/invoke_action", json={
+        "mode": "execute", "invocation_id": invocation_id,
+    }, headers=headers).json()
+    assert executed["data"]["status"] == "succeeded"
+    assert executed["data"]["result"] == {"unit_price": "1.29"}
+    assert _price(engine) == Decimal("1.29")
+
+    replay = client.post("/tools/invoke_action", json={
+        "mode": "execute", "invocation_id": invocation_id,
+    }, headers=headers).json()
+    assert replay["data"]["status"] == "succeeded"
+    assert replay["data"]["result"] == executed["data"]["result"]
+    status = client.post("/tools/invoke_action", json={
+        "mode": "status", "invocation_id": invocation_id,
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    assert status["data"]["status"] == "succeeded"
+    assert _price(engine) == Decimal("1.29")
+
+
 @pytest.mark.parametrize("credential", [None, "forged-token", "review-key", "worker-key", "requester-token"])
 def test_untrusted_or_self_reviewer_cannot_approve(review_case, credential):
     client, engine, _, _, _ = review_case
@@ -378,3 +410,62 @@ def test_revoked_review_eligibility_at_decision_time_cannot_approve(review_case)
     assert rejected["ok"] is False
     assert rejected["error"]["code"] == "permission_denied"
     assert _price(engine) == Decimal("0.99")
+
+
+def test_legacy_service_owned_pending_write_cannot_gain_new_approval(review_case):
+    client, engine, _, _, _ = review_case
+    legacy = OdaService(
+        load_tbox("examples/chinook/tbox.yaml"), engine, tenant="tenant-a",
+        action_policy=ActionPolicy({"service:tenant-a": {"Track.set_unit_price": {"execute", "status"}}}),
+        require_employee_for_writes=False,
+    )
+    pending = legacy.invoke_action(
+        mode="execute", concept="Track", action="set_unit_price", key=1,
+        args={"unit_price": "1.29"}, idempotency_key="legacy-pending",
+    )
+    assert pending["status"] == "pending_approval"
+
+    decision = client.post(
+        f"/admin/actions/invocations/{pending['invocation_id']}/decision",
+        json={"decision": "approve"}, headers={"Authorization": "Bearer review-key"},
+    ).json()
+    assert decision["error"]["code"] == "permission_denied"
+    assert legacy.invoke_action(mode="status", invocation_id=pending["invocation_id"])["status"] == "pending_approval"
+    assert _price(engine) == Decimal("0.99")
+
+
+def test_legacy_ready_write_cannot_be_claimed_but_terminal_receipt_is_visible_to_admin(review_case):
+    client, engine, _, _, _ = review_case
+    legacy = OdaService(
+        load_tbox("examples/chinook/tbox.yaml"), engine, tenant="tenant-a",
+        action_policy=ActionPolicy(
+            {"service:tenant-a": {"Track.set_unit_price": {"execute", "status"}}},
+            reviewers={"legacy-reviewer"},
+        ),
+        require_employee_for_writes=False,
+    )
+    pending = legacy.invoke_action(
+        mode="execute", concept="Track", action="set_unit_price", key=1,
+        args={"unit_price": "1.29"}, idempotency_key="legacy-ready",
+    )
+    invocation_id = pending["invocation_id"]
+    legacy.decide_action_invocation(invocation_id, "approve", actor=ActionActor("tenant-a", "legacy-reviewer"))
+
+    for token in ("worker-key", "requester-token"):
+        denied = client.post("/tools/invoke_action", json={
+            "mode": "execute", "invocation_id": invocation_id,
+        }, headers={"Authorization": f"Bearer {token}"}).json()
+        assert denied["ok"] is False
+        assert denied["error"]["code"] in {"permission_denied", "not_found"}
+    assert _price(engine) == Decimal("0.99")
+    assert legacy.invoke_action(mode="status", invocation_id=invocation_id)["status"] == "ready"
+
+    legacy.invoke_action(mode="execute", invocation_id=invocation_id)
+    historical = client.get(
+        f"/admin/actions/invocations/{invocation_id}",
+        headers={"Authorization": "Bearer review-key"},
+    ).json()
+    assert historical["ok"] is True
+    assert historical["data"]["status"] == "succeeded"
+    assert historical["data"]["requester"] == "service:tenant-a"
+    assert historical["data"]["result"] == {"unit_price": "1.29"}

@@ -267,7 +267,7 @@ def create_app(registry: TenantRegistry) -> FastAPI:
         else:
             service, actor = resolved
         with service.admit_tool("invoke_action", mode=req.mode):
-            return service.invoke_action(_actor=actor, **req.model_dump(exclude_unset=True))
+            return service.invoke_public_action(_actor=actor, **req.model_dump(exclude_unset=True))
 
     @app.post("/feedback/recall")
     @guard

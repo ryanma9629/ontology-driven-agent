@@ -103,10 +103,9 @@ that business state has remained unchanged while awaiting review.
   mutually exclusive new/by-ID forms. Explicit null legacy fields are rejected
   too; MCP preserves field presence instead of inserting SDK defaults.
 - The service derives a stable deployment principal with no implicit grants.
-  REST resolves the trusted identity from its credential. A separate reviewer
-  credential can inspect Invocations and decide service-owned legacy ones
-  within its tenant, but cannot decide employee-owned protected writes or
-  execute Actions.
+  REST resolves the trusted identity from its credential. A separate service
+  reviewer credential can inspect historical Invocations within its tenant,
+  but cannot decide approvals or execute Actions.
   Employee-owned writes require an independently introspected reviewer token
   and fresh enterprise `review` permission at the administrative REST entry;
   optional per-Action separation of duties rejects self-approval.
@@ -122,12 +121,12 @@ that business state has remained unchanged while awaiting review.
   the durable result by ID through any separately granted Calling principal
   representing the same employee. The ledger retains the preparing application
   and records the executing application on the execution claim. Stdio writes
-  and service keys fail closed for protected tenants; permitted read Actions
+  and service keys fail closed; permitted read Actions
   remain available to service principals. HTTP MCP advertises the enterprise
   issuer through OAuth Protected Resource Metadata and rejects missing or
   invalid credentials with HTTP 401.
-- Administrative REST routes and `oda approvals` use invocation UUIDs and
-  frozen binding checks. CLI review requires an explicit tenant/current T-Box.
+- Administrative REST routes use invocation UUIDs and frozen binding checks.
+  `oda approvals` supports tenant-scoped inspection but not decisions.
   Neither approvals nor status execute a provider. Numeric approval IDs and
   the blanket `allow_write_actions` bypass are retired.
 - Preview inspects once and stores immutable preparation. Execute can submit
@@ -199,14 +198,13 @@ that business state has remained unchanged while awaiting review.
   update Actions return declared public outputs. The read invoice lookup is
   bounded to twenty rows and returns one declared JSON output object rather
   than an unbounded multi-row Action receipt.
-- `examples/chinook/action_demo.py` previews all six Chinook write Actions but
-  never executes them, then completes `Customer.lookup_invoices` as a safe
-  read lifecycle. It requires no embedding/chat configuration, writes only the
-  Oda ledger, and is documented with the example.
+- `examples/chinook/action_demo.py` completes `Customer.lookup_invoices` as a
+  safe read lifecycle. It requires no embedding/chat configuration, grants no
+  write Actions, writes only the Oda ledger, and is documented with the example.
 - CI now seeds Chinook, runs the Action demo, and then runs the required core
   PostgreSQL/pgvector suite. The demo is an executable regression gate for the
-  authored inspection and receipt contracts, not a permission to enable its
-  write grants in a deployment.
+  read Action inspection and receipt contract, not an authorization path for
+  service-owned writes.
 - SQL Action validation now permits a single `INSERT ... ON CONFLICT` binding
   while continuing to reject actual DDL and `SELECT INTO`. This fixes the
   canonical idempotent Playlist membership Action without broadening the

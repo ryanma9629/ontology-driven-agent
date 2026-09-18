@@ -43,12 +43,8 @@ grants permission by itself. Use `preview`, `execute`, and `status` explicitly:
 actions:
   principal_id: service:catalog
   grants:
-    Track.set_unit_price: [preview, execute, status]
+    Customer.lookup_invoices: [preview, execute, status]
   preauthorized: []
-  validity_periods:
-    Track.set_unit_price:
-      approval_seconds: 900
-      execution_seconds: 300
   reconcilers: []
   statement_timeout_ms: 5000
   lock_timeout_ms: 1000
@@ -60,19 +56,22 @@ actions:
 ```
 
 The API key identifies a service principal, not the human using an Agent.
-For `ODA_TENANTS`, configure `action_principal_id`, `action_grants`,
-`preauthorized_actions`, and (when the service host reconciles HTTP Actions)
-`action_reconcilers` per tenant. A separate `action_review_api_key` grants
+For `ODA_TENANTS`, configure service-level `action_grants` for permitted read
+Actions and (when the service host reconciles HTTP Actions)
+`action_reconcilers` per tenant. Service keys cannot prepare or execute write
+Actions. A separate `action_review_api_key` grants
 administrative review under `action_review_principal_id` (default
 `reviewer:<tenant>`); it must differ from the worker key and principal. Both
 credentials share the same tenant service. Reviewer keys must never be given
 to Agents or put in tool arguments. API-key rotation should retain the same
 principal ID to retain owner-scoped access to historical invocations.
-The review key can inspect Invocations but can decide only service-owned legacy
-ones; it cannot approve or deny an employee-owned protected Action.
+The review key can inspect historical Invocations but cannot make approval
+decisions. The local `oda approvals` command likewise supports inspection,
+not approval or denial.
 
-For employee-initiated write Actions over REST or HTTP MCP, enable protected admission per
-tenant and grant only the Agent application IDs allowed to prepare each Action:
+Tenant deployments protect write Actions by default and reject
+`require_employee_for_writes: false`. For employee-initiated writes over REST
+or HTTP MCP, grant only the Agent application IDs allowed to prepare each Action:
 
 ```yaml
 tenants:
@@ -118,8 +117,10 @@ Set `ODA_ACTION_AUTH_ISSUER`, `ODA_ACTION_AUTH_AUDIENCE`,
 `ODA_ACTION_AUTH_CLIENT_ID`, `ODA_ACTION_AUTH_CLIENT_SECRET`, and
 `ODA_ACTION_AUTH_PERMISSION_TOKEN` on the service host. The issuer and both
 endpoints must use HTTPS; the audience must match the enterprise access
-token's `aud` claim. The service refuses to start with protected tenants if
-these settings are incomplete. Keep the credentials in a secret manager.
+token's `aud` claim. The service refuses to start when employee application
+grants are configured but these settings are incomplete. Without an enterprise
+authentication integration, service-key reads remain available while writes
+fail closed. Keep the credentials in a secret manager.
 
 The REST client sends the enterprise access token in `Authorization: Bearer`.
 The token is introspected by the enterprise authorization server and must be

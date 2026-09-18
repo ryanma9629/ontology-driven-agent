@@ -286,8 +286,8 @@ def _run_mcp(args: argparse.Namespace) -> int:
             _MCP_PARSER.error(f"unknown tenant {args.tenant!r} in ODA_TENANTS")
         registry = TenantRegistry.from_tenants_file(tenants_path, config=_runtime(args).config)
         service = registry.resolve_tenant(args.tenant)
-        resource_url = os.environ.get("ODA_MCP_RESOURCE_URL") if service.requires_employee_for_writes else None
-        if service.requires_employee_for_writes and not resource_url:
+        resource_url = os.environ.get("ODA_MCP_RESOURCE_URL")
+        if tenant_config.action_client_grants and not resource_url:
             _MCP_PARSER.error("ODA_MCP_RESOURCE_URL is required for protected HTTP MCP")
         mcp = create_mcp(service, host=args.host, port=args.port,
                          employee_auth=registry.employee_auth if resource_url else None,
@@ -833,10 +833,10 @@ Run `oda <command> --help` for command-specific options.""",
 
     pa = sub.add_parser(
         "approvals",
-        help="manage pending write-action approvals",
+        help="inspect Action invocation approvals",
         description=(
-            "Manage pending write-action approvals. Reads do not need approval; "
-            "write-action records can be listed, approved, or denied from this command."
+            "Inspect Action invocations. Employee approval decisions require "
+            "the protected REST review endpoint."
         ),
         formatter_class=formatter,
     )
@@ -847,13 +847,6 @@ Run `oda <command> --help` for command-specific options.""",
     pal = pasub.add_parser("list", parents=[_common], help="list approval records", formatter_class=formatter)
     pal.add_argument("--status", default=None, choices=["prepared", "pending_approval", "ready", "running", "succeeded", "failed", "unknown", "denied", "expired"], help="filter by stored invocation status")
     pal.add_argument("--limit", type=int, default=100, help="maximum records, from 1 to 100")
-    from .actions import invocation_uuid
-    pap = pasub.add_parser("approve", parents=[_common], help="approve a pending write action", formatter_class=formatter)
-    pap.add_argument("id", type=invocation_uuid, help="invocation UUID (approval never executes)")
-    pap.add_argument("--tbox", required=True, help="current T-Box used to verify the frozen approval binding")
-    pad = pasub.add_parser("deny", parents=[_common], help="deny a pending write action", formatter_class=formatter)
-    pad.add_argument("id", type=invocation_uuid, help="invocation UUID")
-    pad.add_argument("--tbox", required=True, help="current T-Box used to verify the frozen approval binding")
 
     pactions = sub.add_parser(
         "actions",

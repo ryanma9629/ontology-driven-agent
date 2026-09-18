@@ -1440,7 +1440,7 @@ def test_demo_action_dispatch_forwards_canonical_preview() -> None:
             assert (tool, mode) == ("invoke_action", "preview")
             return nullcontext()
 
-        def invoke_action(self, *args, **kwargs):
+        def invoke_public_action(self, *args, **kwargs):
             captured["args"] = args
             captured["kwargs"] = kwargs
             return {"status": "prepared"}

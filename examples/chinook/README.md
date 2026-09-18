@@ -140,11 +140,22 @@ uv run python examples/chinook/action_demo.py \
   --abox "postgresql+psycopg://postgres:oda@127.0.0.1:55433/chinook"
 ```
 
-It previews every Chinook write Action and executes
-`Customer.lookup_invoices` for customer `1`, then prints the lifecycle
-records. It writes only invocation metadata in Oda's `oda` schema: the write
-Actions receive preview-only grants and are never executed. CI runs it after
-seeding Chinook.
+It previews and executes `Customer.lookup_invoices` for customer `1`, then
+prints the lifecycle records. It writes only invocation metadata in Oda's
+`oda` schema; no write Action is granted to the demo identity. CI runs it
+after seeding Chinook.
+
+To exercise `Track.set_unit_price` on a disposable Chinook database, configure
+an `ODA_TENANTS` entry with `action_client_grants` for the Agent application,
+`action_review_separation_of_duties` for the Action, and per-Action validity
+periods as shown in [Action authentication](../../docs/CONFIGURATION.md).
+The service host needs an ODA-audience enterprise token introspection endpoint
+and permission endpoint (`ODA_ACTION_AUTH_*`); a shared service key is not an
+employee credential. The requester previews the fixed price, submits the
+Invocation for review, and later explicitly executes its `invocation_id` with
+a fresh employee token. A different employee approves through the REST review
+endpoint using their own token. Approval does not change the price, and Oda
+does not send approval tasks, Agent reminders, or workflow callbacks.
 
 The report includes a record for every question (including its answer, tool
 attempts, and structured failures), plus a summary for every public ODA tool —

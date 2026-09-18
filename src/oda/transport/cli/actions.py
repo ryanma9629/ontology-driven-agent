@@ -1,11 +1,9 @@
 """Trusted local Action administration, separate from public Agent tools."""
 
-import argparse
 import json
 import os
 import pwd
 import time
-from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -17,15 +15,6 @@ from ...abox.actions.store import InvocationStore
 from ...context.recall import tbox_hash
 from ...errors import OdaError
 from ...tbox.loader import load_tbox
-
-
-def invocation_uuid(value: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            "Expected an invocation UUID; legacy numeric approval IDs cannot authorize new invocations"
-        ) from exc
 
 
 def _operations(args, engine, actor: ActionActor, *, adapters=None, tbox=None) -> ActionInvocationOperations:
@@ -51,10 +40,7 @@ def run_approvals(args, engine) -> int:
     actor = ActionActor(args.tenant, f"operator:{pwd.getpwuid(os.getuid()).pw_name}")
     try:
         operations = _operations(args, engine, actor)
-        if args.approval_cmd == "list":
-            print(json.dumps(operations.list_for_review(actor, status=args.status, limit=args.limit), indent=2))
-            return 0
-        print(json.dumps(operations.decide(actor, UUID(str(args.id)), args.approval_cmd), indent=2))
+        print(json.dumps(operations.list_for_review(actor, status=args.status, limit=args.limit), indent=2))
         return 0
     except OdaError as exc:
         print(json.dumps({"ok": False, "error": {"code": exc.code, "message": exc.message}}))

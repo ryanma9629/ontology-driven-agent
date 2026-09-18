@@ -47,6 +47,7 @@ def _service(sql_case, handler, *, adapter=None, action=None, validity_periods=N
     client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
     service = OdaService(tbox, sql_case.engine, tenant=sql_case.actor.tenant_id,
                          action_actor=sql_case.actor, action_policy=policy,
+                         require_employee_for_writes=False,
                          http_client=client, http_secrets={"orders_api": "Bearer secret"},
                          http_adapters={"Track.submit_order": adapter or OrdersAdapter()})
     return service, client
@@ -277,6 +278,7 @@ def test_confirmed_http_response_over_budget_is_success_without_result(sql_case)
         201, json={"order_id": "x", "padding": "x" * 128}))))
     service = OdaService(tbox, sql_case.engine, tenant=sql_case.actor.tenant_id,
                          action_actor=sql_case.actor, action_policy=policy, http_client=client,
+                         require_employee_for_writes=False,
                          http_adapters={"Track.submit_order": OrdersAdapter()},
                          config=OdaConfig(actions=ActionsConfig(max_http_response_bytes=16)))
     try:

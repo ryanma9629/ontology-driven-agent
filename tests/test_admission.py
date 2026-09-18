@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from oda.abox.actions.contracts import ActionActor
 from oda.application.admission import AdmissionController
 from oda.transport.rest.app import create_app
 from oda.transport.mcp import create_mcp
@@ -16,6 +17,7 @@ from oda.runtime.tenants import TenantRegistry
 class _TransportService:
     def __init__(self) -> None:
         self._admission = AdmissionController(RateLimitConfig(requests_per_minute=60, burst=1))
+        self.action_identity = ActionActor("test", "service")
 
     def admit_tool(self, tool: str):
         return self._admission.admit(tool)

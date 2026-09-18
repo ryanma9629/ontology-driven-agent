@@ -293,7 +293,7 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
             )
         elif name == "invoke_action":
             with service.admit_tool(name, mode=arguments["mode"]):
-                data = service.invoke_action(**arguments)
+                data = service.invoke_public_action(**arguments)
         elif name == "find_entity_paths":
             data = service.relate(
                 arguments["concept_a"],
