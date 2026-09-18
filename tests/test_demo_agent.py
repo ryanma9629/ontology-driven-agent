@@ -6,6 +6,7 @@ The chat endpoint is mocked (httpx MockTransport); no real LLM is used.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from decimal import Decimal
 import io
 import json
 
@@ -304,6 +305,78 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
     assert len(finished[2]["service_events"]) == 1
     assert finished[3]["service_events"] == []
     assert len(finished[4]["service_events"]) == 1
+
+
+def test_root_measure_recipe_counts_an_invoice_once_per_related_group(service) -> None:
+    """Repeated line items in one genre must not multiply a root Invoice total."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    query_sql: str | None = None
+    parameters = {"invoice_id": 1}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal query_sql
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Invoice",
+                    "link_path": ["lines", "track", "genre"],
+                },
+            }]))
+        if len(requests) == 2:
+            recipe = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )["data"]
+            template = recipe["path_context"]["fanout"]["root_measure_preaggregation_template"]
+            query_sql = (
+                template.replace("<root_key_property>", "invoice_id")
+                .replace("<root_measure_property>", "total")
+                .replace("<group_alias>", "genre")
+                .replace("<group_property>", "name")
+                .replace(
+                    "  GROUP BY invoice.invoice_id, genre.name\n",
+                    "  WHERE invoice.invoice_id = :invoice_id\n"
+                    "  GROUP BY invoice.invoice_id, genre.name\n",
+                    1,
+                )
+            )
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": query_sql, "parameters": parameters},
+            }]))
+        if len(requests) == 3:
+            preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert preflight.get("data", {}).get("mode") == "validate", preflight
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": query_sql, "parameters": parameters},
+            }]))
+        result = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert result["ok"] is True
+        assert len(result["data"]["items"]) == 1
+        assert result["data"]["items"][0]["group_value"] == "Rock"
+        assert Decimal(str(result["data"]["items"][0]["metric"])) == Decimal("1.98")
+        return httpx.Response(200, json=_content_response("Rock receives the invoice total once."))
+
+    answer = DemoAgent(
+        service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload))
+    ).run("For invoice 1, group its whole total by the genres on its lines.")
+
+    assert answer == "Rock receives the invoice total once."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [(payload["name"], payload["arguments"].get("mode")) for payload in started] == [
+        ("get_modeled_sql_recipe", None),
+        ("query_abox", "validate"),
+        ("query_abox", "execute"),
+    ]
 
 
 

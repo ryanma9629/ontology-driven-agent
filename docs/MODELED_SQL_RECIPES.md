@@ -96,11 +96,13 @@ each occurrence, for example `Employee AS employee` and `Employee AS employee_2`
 for `employee.reports_to = employee_2`; do not collapse those aliases by Model name.
 
 If the route contains a to-many Link and the measure belongs to the root Model,
-use the returned root-measure pre-aggregation CTE scaffold. Fill its key,
-measure, group, and alias placeholders only with discovered public names. A
-to-many route can make the requested aggregation semantically ambiguous; the
-scaffold prevents accidental repeated root rows but does not guess the intended
-business grain.
+use the returned root-measure pre-aggregation CTE scaffold. It first reduces
+each root Key and group value to one row with the root measure, then sums those
+rows by group. Fill its key, measure, group, and alias placeholders only with
+discovered public names. A to-many route can make the requested aggregation
+semantically ambiguous; the scaffold prevents accidental repeated root rows
+within a group but does not guess the intended business grain. One root may
+still contribute its whole measure to multiple groups.
 
 ### Cost-controlled aggregate and segment plans
 

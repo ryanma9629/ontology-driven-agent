@@ -119,8 +119,9 @@ def test_recipe_composes_public_link_paths_with_fanout_safeguards() -> None:
         "JOIN Artist AS artist ON album.artist = artist"
     )
     assert (
-        "  SELECT DISTINCT customer.<root_key_property> AS root_key,\n"
-        "         <group_alias>.<group_property> AS group_value\n"
+        "  SELECT customer.<root_key_property> AS root_key,\n"
+        "         <group_alias>.<group_property> AS group_value,\n"
+        "         MAX(customer.<root_measure_property>) AS root_measure\n"
     ) in context["fanout"]["root_measure_preaggregation_template"]
     assert "__oda_" not in str(recipe)
     assert "customer_id" not in str(recipe)

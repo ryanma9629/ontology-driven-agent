@@ -220,10 +220,10 @@ class ModeledSqlAuthoring:
             context["fanout"] = {
                 "root_to_many_links": fanout_links,
                 "root_measure_preaggregation_required_when": (
-                    f"when <measure_alias> is {root_alias}; pre-aggregate the root measure by a public root key before joining this path"
+                    f"when <measure_alias> is {root_alias}; collapse each root Key and group value to one row before summing the root measure"
                 ),
                 "root_measure_preaggregation_template": self._root_measure_preaggregation_template(
-                    root_model, root_alias, context
+                    root_alias, context
                 ),
             }
         return context
@@ -275,25 +275,21 @@ class ModeledSqlAuthoring:
 
     @staticmethod
     def _root_measure_preaggregation_template(
-        root_model: str, root_alias: str, path_context: Mapping[str, Any]
+        root_alias: str, path_context: Mapping[str, Any]
     ) -> str:
         from_and_joins = path_context["from_and_joins"]
         return (
-            "WITH root_measures AS (\n"
+            "WITH per_root_group AS (\n"
             f"  SELECT {root_alias}.<root_key_property> AS root_key,\n"
-            f"         {root_alias}.<root_measure_property> AS root_measure\n"
-            f"  FROM {root_model} AS {root_alias}\n"
-            "),\n"
-            "path_groups AS (\n"
-            f"  SELECT DISTINCT {root_alias}.<root_key_property> AS root_key,\n"
-            "         <group_alias>.<group_property> AS group_value\n"
+            "         <group_alias>.<group_property> AS group_value,\n"
+            f"         MAX({root_alias}.<root_measure_property>) AS root_measure\n"
             f"  {from_and_joins}\n"
+            f"  GROUP BY {root_alias}.<root_key_property>, <group_alias>.<group_property>\n"
             "),\n"
             "totals AS (\n"
-            "  SELECT path_groups.group_value AS group_value, SUM(root_measures.root_measure) AS metric\n"
-            "  FROM root_measures AS root_measures\n"
-            "  JOIN path_groups AS path_groups ON root_measures.root_key = path_groups.root_key\n"
-            "  GROUP BY path_groups.group_value\n"
+            "  SELECT per_root_group.group_value AS group_value, SUM(per_root_group.root_measure) AS metric\n"
+            "  FROM per_root_group AS per_root_group\n"
+            "  GROUP BY per_root_group.group_value\n"
             ")\n"
             "SELECT totals.group_value AS group_value, totals.metric AS metric\n"
             "FROM totals AS totals\n"

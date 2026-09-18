@@ -160,27 +160,23 @@ def test_modeled_sql_recipe_composes_a_selected_public_link_path(service) -> Non
         "fanout": {
             "root_to_many_links": ["invoices", "lines"],
             "root_measure_preaggregation_required_when": (
-                "when <measure_alias> is customer; pre-aggregate the root measure by a public root key before joining this path"
+                "when <measure_alias> is customer; collapse each root Key and group value to one row before summing the root measure"
             ),
             "root_measure_preaggregation_template": (
-                "WITH root_measures AS (\n"
+                "WITH per_root_group AS (\n"
                 "  SELECT customer.<root_key_property> AS root_key,\n"
-                "         customer.<root_measure_property> AS root_measure\n"
-                "  FROM Customer AS customer\n"
-                "),\n"
-                "path_groups AS (\n"
-                "  SELECT DISTINCT customer.<root_key_property> AS root_key,\n"
-                "         <group_alias>.<group_property> AS group_value\n"
+                "         <group_alias>.<group_property> AS group_value,\n"
+                "         MAX(customer.<root_measure_property>) AS root_measure\n"
                 "  FROM Customer AS customer JOIN Invoice AS invoice ON customer.invoices = invoice "
                 "JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line "
                 "JOIN Track AS track ON invoice_line.track = track JOIN Album AS album ON track.album = album "
                 "JOIN Artist AS artist ON album.artist = artist\n"
+                "  GROUP BY customer.<root_key_property>, <group_alias>.<group_property>\n"
                 "),\n"
                 "totals AS (\n"
-                "  SELECT path_groups.group_value AS group_value, SUM(root_measures.root_measure) AS metric\n"
-                "  FROM root_measures AS root_measures\n"
-                "  JOIN path_groups AS path_groups ON root_measures.root_key = path_groups.root_key\n"
-                "  GROUP BY path_groups.group_value\n"
+                "  SELECT per_root_group.group_value AS group_value, SUM(per_root_group.root_measure) AS metric\n"
+                "  FROM per_root_group AS per_root_group\n"
+                "  GROUP BY per_root_group.group_value\n"
                 ")\n"
                 "SELECT totals.group_value AS group_value, totals.metric AS metric\n"
                 "FROM totals AS totals\n"
@@ -208,7 +204,7 @@ def test_modeled_sql_recipe_composes_a_selected_public_link_path(service) -> Non
     assert "customer_id" not in str(recipe)
 
 
-def test_root_measure_fanout_recipe_deduplicates_each_root_group_pair(service) -> None:
+def test_root_measure_fanout_recipe_collapses_each_root_group_pair(service) -> None:
     """A root measure is counted once when multiple path rows land in one group."""
     recipe = service.modeled_sql_recipe(
         "ranked_aggregate",
@@ -218,8 +214,9 @@ def test_root_measure_fanout_recipe_deduplicates_each_root_group_pair(service) -
 
     template = recipe["path_context"]["fanout"]["root_measure_preaggregation_template"]
     assert (
-        "  SELECT DISTINCT customer.<root_key_property> AS root_key,\n"
-        "         <group_alias>.<group_property> AS group_value\n"
+        "  SELECT customer.<root_key_property> AS root_key,\n"
+        "         <group_alias>.<group_property> AS group_value,\n"
+        "         MAX(customer.<root_measure_property>) AS root_measure\n"
     ) in template
 
 
