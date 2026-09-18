@@ -594,6 +594,158 @@ def test_distinct_does_not_restore_root_grain_when_a_child_value_survives(
         )
 
 
+@pytest.mark.parametrize("join_kind", ["JOIN", "LEFT JOIN"])
+def test_distinct_root_key_and_group_allows_root_measure_sum_within_each_group(
+    join_kind, relationship_catalog, query_config
+) -> None:
+    """One root may reach many groups, but appears only once within each group."""
+    query = parse_and_validate_modeled_sql(
+        "WITH pairs AS ("
+        "SELECT DISTINCT i.invoice_id AS root_key, line.amount AS group_value, i.total AS root_measure "
+        f"FROM Invoice AS i {join_kind} InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key"
+        ") SELECT pairs.group_value AS group_value, SUM(pairs.root_measure) AS total "
+        "FROM pairs AS pairs GROUP BY pairs.group_value",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("group_value", "total")
+
+
+def test_root_key_and_group_proof_survives_a_direct_cte_projection(
+    relationship_catalog, query_config
+) -> None:
+    query = parse_and_validate_modeled_sql(
+        "WITH pairs AS ("
+        "SELECT DISTINCT i.invoice_id AS root_key, line.amount AS group_value, i.total AS root_measure "
+        "FROM Invoice AS i JOIN InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key"
+        "), renamed AS ("
+        "SELECT pairs.root_key AS invoice_key, pairs.group_value AS segment, "
+        "pairs.root_measure AS amount FROM pairs AS pairs"
+        ") SELECT renamed.segment AS segment, SUM(renamed.amount) AS total "
+        "FROM renamed AS renamed GROUP BY renamed.segment",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("segment", "total")
+
+
+def test_root_key_and_group_proof_survives_a_derived_subquery(
+    relationship_catalog, query_config
+) -> None:
+    query = parse_and_validate_modeled_sql(
+        "SELECT pairs.group_value AS group_value, SUM(pairs.root_measure) AS total "
+        "FROM (SELECT DISTINCT i.invoice_id AS root_key, line.amount AS group_value, "
+        "i.total AS root_measure FROM Invoice AS i JOIN InvoiceLine AS line "
+        "ON i.__oda_invoice_id = line.__oda_invoice_key) AS pairs "
+        "GROUP BY pairs.group_value",
+        {},
+        relationship_catalog,
+        query_config,
+    )
+
+    assert query.output_labels == ("group_value", "total")
+
+
+def test_root_key_and_group_proof_does_not_discard_an_extra_child_dimension(
+    relationship_catalog, query_config
+) -> None:
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "WITH pairs AS ("
+            "SELECT DISTINCT i.invoice_id AS root_key, line.amount AS group_value, "
+            "line.line_id AS detail, i.total AS root_measure "
+            "FROM Invoice AS i JOIN InvoiceLine AS line "
+            "ON i.__oda_invoice_id = line.__oda_invoice_key"
+            ") SELECT pairs.group_value AS group_value, SUM(pairs.root_measure) AS total "
+            "FROM pairs AS pairs GROUP BY pairs.group_value",
+            {},
+            relationship_catalog,
+            query_config,
+        )
+
+
+def test_root_group_proof_requires_every_composite_root_key_part(query_config) -> None:
+    catalog = compile_semantic_catalog(
+        parse_tbox({
+            "version": 4,
+            "object_types": {
+                "Order": {
+                    "description": "A tenant-scoped order.",
+                    "source": "orders",
+                    "key": {"parts": ["tenant_id", "order_id"]},
+                    "title": "order_id",
+                    "properties": {
+                        "tenant_id": {"type": "int", "description": "Tenant."},
+                        "order_id": {"type": "int", "description": "Order."},
+                        "amount": {"type": "decimal", "description": "Amount."},
+                    },
+                    "links": {
+                        "lines": {
+                            "target": "OrderLine",
+                            "description": "Order lines.",
+                            "multiplicity": {"targets_per_source": "zero_or_many", "sources_per_target": "exactly_one"},
+                            "inverse": {"name": "order", "description": "Owning order."},
+                            "binding": {"direct": {"pairs": [
+                                {"source_property": "tenant_id", "target_property": "order_tenant_id"},
+                                {"source_property": "order_id", "target_property": "order_id"},
+                            ]}},
+                        }
+                    },
+                },
+                "OrderLine": {
+                    "description": "An order line.",
+                    "source": "order_line",
+                    "key": {"parts": ["line_id"]},
+                    "title": "line_id",
+                    "properties": {
+                        "line_id": {"type": "int", "description": "Line."},
+                        "order_tenant_id": {"type": "int", "description": "Tenant link."},
+                        "order_id": {"type": "int", "description": "Order link."},
+                    },
+                },
+            },
+        }),
+        "composite-root-grain",
+    )
+    partial_key_sql = (
+        "WITH pairs AS ("
+        "SELECT DISTINCT o.tenant_id AS first_key, o.tenant_id AS duplicate_key, "
+        "line.line_id AS group_value, o.amount AS root_measure "
+        "FROM Order AS o JOIN OrderLine AS line ON o.lines = line"
+        ") SELECT pairs.group_value AS group_value, SUM(pairs.root_measure) AS total "
+        "FROM pairs AS pairs GROUP BY pairs.group_value"
+    )
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(partial_key_sql, {}, catalog, query_config)
+
+    complete_key_sql = partial_key_sql.replace("o.tenant_id AS duplicate_key", "o.order_id AS second_key")
+    query = parse_and_validate_modeled_sql(complete_key_sql, {}, catalog, query_config)
+    assert query.output_labels == ("group_value", "total")
+
+    counted = parse_and_validate_modeled_sql(
+        "SELECT COUNT(DISTINCT (o.tenant_id, o.order_id)) AS order_count "
+        "FROM Order AS o JOIN OrderLine AS line ON o.lines = line",
+        {},
+        catalog,
+        query_config,
+    )
+    assert counted.output_labels == ("order_count",)
+    with pytest.raises(OdaError, match="fan-out"):
+        parse_and_validate_modeled_sql(
+            "SELECT COUNT(DISTINCT o.tenant_id) AS order_count "
+            "FROM Order AS o JOIN OrderLine AS line ON o.lines = line",
+            {},
+            catalog,
+            query_config,
+        )
+
+
 def test_grouping_complete_root_key_restores_cte_root_grain(relationship_catalog, query_config) -> None:
     """A GROUP BY over a complete root Key produces at most one row per Key."""
     query = parse_and_validate_modeled_sql(

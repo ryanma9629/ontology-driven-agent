@@ -16,7 +16,14 @@ from sqlglot import exp
 from ...errors import OdaError
 from ...runtime.config import QueryConfig
 from .catalog import JoinTemplate, Navigation, SemanticCatalog, SemanticModel
-from .grain import is_duplicate_insensitive_extrema, key_is_bound_to_single_values
+from .grain import (
+    GrainProjection,
+    RootGroupProof,
+    derive_root_group_proofs,
+    is_duplicate_insensitive_extrema,
+    key_is_bound_to_single_values,
+    root_group_proof_covers,
+)
 from .profile import validate_read_profile
 
 
@@ -71,6 +78,7 @@ class _Relation:
     hidden: dict[str, str] = field(default_factory=dict)
     bridge_template: JoinTemplate | None = None
     fanout_columns: frozenset[str] = frozenset()
+    root_group_proofs: tuple[RootGroupProof, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1368,6 +1376,10 @@ def _expression_type(
         if isinstance(arguments[0], exp.Star):
             return "int"
         for argument in arguments:
+            if isinstance(argument, exp.Tuple) and isinstance(expression.this, exp.Distinct):
+                for item in argument.expressions:
+                    _expression_type(item, scope, output_labels, state, allowed_internal_columns)
+                continue
             _expression_type(argument, scope, output_labels, state, allowed_internal_columns)
         return "int"
     if isinstance(expression, (exp.Sum, exp.Avg)):
@@ -2338,6 +2350,8 @@ def _validate_aggregate_grain(
         sources = _aggregate_sources(columns, scope)
         if _count_distinct_root_key(aggregate, root) or _count_distinct_complete_source_key(aggregate, sources):
             continue
+        if _root_group_proof_covers_aggregate(aggregate, statement, sources, local_joins, local_derived_joins):
+            continue
         if _aggregate_has_fanout_lineage(columns, scope):
             raise _fanout_error(local_joins, sources[0] if sources else root, columns)
         if is_duplicate_insensitive_extrema(
@@ -2368,6 +2382,36 @@ def _aggregate_sources(columns: tuple[exp.Column, ...], scope: _Scope) -> tuple[
         if relation is not None:
             sources.setdefault(relation.relation_id, relation)
     return tuple(sources.values())
+
+
+def _root_group_proof_covers_aggregate(
+    aggregate: exp.AggFunc,
+    statement: exp.Select,
+    sources: tuple[_ScopedRelation, ...],
+    local_joins: tuple[ValidatedJoin, ...],
+    local_derived_joins: tuple[_DerivedJoin, ...],
+) -> bool:
+    if len(sources) != 1 or local_joins or local_derived_joins or not isinstance(aggregate.this, exp.Column):
+        return False
+    source = sources[0]
+    if _column_table_key(aggregate.this) != source.alias:
+        return False
+    group = statement.args.get("group")
+    grouped_labels = (
+        frozenset(
+            _column_name_key(expression)
+            for expression in group.expressions
+            if isinstance(expression, exp.Column) and _column_table_key(expression) == source.alias
+        )
+        if isinstance(group, exp.Group)
+        else frozenset()
+    )
+    return root_group_proof_covers(
+        source.relation.root_group_proofs,
+        measure_label=_column_name_key(aggregate.this),
+        grouped_labels=grouped_labels,
+        has_joins=bool(local_joins or local_derived_joins),
+    )
 
 
 def _count_distinct_complete_source_key(
@@ -2679,6 +2723,35 @@ def _validate_select(
             local_derived_joins,
             labels,
         ),
+        root_group_proofs=_projection_root_group_proofs(
+            statement, root, labels, local_joins, local_derived_joins
+        ),
+    )
+
+
+def _projection_root_group_proofs(
+    statement: exp.Select,
+    root: _ScopedRelation,
+    labels: tuple[str, ...],
+    local_joins: tuple[ValidatedJoin, ...],
+    local_derived_joins: tuple[_DerivedJoin, ...],
+) -> tuple[RootGroupProof, ...]:
+    projections = tuple(
+        GrainProjection(
+            label,
+            _column_table_key(expression) if isinstance(expression, exp.Column) else None,
+            _column_name_key(expression) if isinstance(expression, exp.Column) else None,
+        )
+        for label, projection in zip(labels, statement.expressions, strict=True)
+        for expression in (projection.this if isinstance(projection, exp.Alias) else projection,)
+    )
+    return derive_root_group_proofs(
+        projections,
+        root_alias=root.alias,
+        root_key_properties=_root_key_property_names(root) if root.relation.model is not None else None,
+        has_distinct_or_group=bool(statement.args.get("distinct") or statement.args.get("group")),
+        inherited_proofs=root.relation.root_group_proofs,
+        has_joins=bool(local_joins or local_derived_joins),
     )
 
 
