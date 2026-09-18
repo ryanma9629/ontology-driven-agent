@@ -179,6 +179,7 @@ class InvocationRecord:
     inspection_fingerprint: str | None = None
     inspected_at: datetime | None = None
     expires_at: datetime | None = None
+    execution_expires_at: datetime | None = None
     approval_fingerprint: str | None = None
     reviewed_by: str | None = None
     reviewed_at: datetime | None = None

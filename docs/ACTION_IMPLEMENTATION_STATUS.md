@@ -12,7 +12,10 @@ All changes are in the isolated Action worktree, not merged into main.
 
 - A reservation persists normalized intent, public input/output validation
   contracts, schema and execution versions, an inspection snapshot and its
-  fingerprint, inspection time, and a fixed 900-second pre-dispatch deadline.
+  fingerprint, inspection time, and an approval deadline. Write Actions may
+  configure an approval period and a separate post-approval execution period.
+  Without a separate execution period, the approval deadline also limits
+  dispatch; the default period is 900 seconds.
 - Execution versions include the configured Action definition and adapter
   version, so changing the SQL binding changes the version.
 - Approval fingerprints bind the invocation ID, tenant, requester, action,
@@ -89,6 +92,9 @@ that business state has remained unchanged while awaiting review.
 - Migration `0004_calling_principal` records the authenticated Agent application
   separately from the employee who owns an Invocation. Older records retain a
   null calling principal.
+- Migration `0005_execution_deadline` records an optional post-approval
+  execution deadline. Older rows retain their original approval deadline as
+  their execution deadline.
 
 ## Public lifecycle and trusted review batch
 
@@ -129,6 +135,13 @@ that business state has remained unchanged while awaiting review.
   merely because the transport returns `ok=true`. Preauthorized SQL execution,
   approval-to-explicit-execution, denial, read receipts, and status are covered
   by real PostgreSQL acceptance tests.
+- Deployment policy can set positive approval and post-approval execution
+  periods per write Action. The default remains the original 900-second
+  preparation deadline without a silent extension after approval. The ready
+  phase exposes its execution deadline; expiry at either phase prevents a
+  write. Long HTTP approval periods require a deployment adapter's read-only
+  frozen-target revalidation immediately before dispatch. This check is not
+  atomic with the external HTTP write, unlike SQL state reinspection.
 - Same-key lookup precedes current Action resolution. Replay validates against
   frozen parameter/key definitions, so terminal receipts remain readable even
   after an Action is removed. New/pending execution checks current versions.

@@ -23,7 +23,7 @@ def inspection_snapshot(inspection: ActionInspection) -> dict:
 
 
 def approval_fingerprint(record: InvocationRecord) -> str:
-    return _hash({
+    binding = {
         "invocation_id": str(record.invocation_id),
         "tenant_id": record.actor.tenant_id,
         "principal_id": record.actor.principal_id,
@@ -39,7 +39,10 @@ def approval_fingerprint(record: InvocationRecord) -> str:
         "inspection_fingerprint": record.inspection_fingerprint,
         "inspected_at": utc(record.inspected_at).isoformat() if record.inspected_at else None,
         "expires_at": utc(record.expires_at).isoformat() if record.expires_at else None,
-    })
+    }
+    if record.execution_expires_at is not None:
+        binding["execution_expires_at"] = utc(record.execution_expires_at).isoformat()
+    return _hash(binding)
 
 
 def has_valid_approval_binding(record: InvocationRecord) -> bool:

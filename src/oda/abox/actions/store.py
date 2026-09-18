@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -38,6 +39,7 @@ class InvocationStore:
         inspection: ActionInspection | None = None,
         *,
         now: datetime | None = None,
+        approval_seconds: int = 900,
     ) -> InvocationRecord:
         occurred_at = utc(now or datetime.now(timezone.utc))
         fingerprint = request_fingerprint(intent)
@@ -75,7 +77,7 @@ class InvocationStore:
                             inspection=inspection_snapshot(inspection) if inspection else None,
                             inspection_fingerprint=inspection_fingerprint(inspection) if inspection else None,
                             inspected_at=occurred_at if inspection else None,
-                            expires_at=occurred_at + timedelta(seconds=900),
+                            expires_at=occurred_at + timedelta(seconds=approval_seconds),
                             created_at=occurred_at,
                             updated_at=occurred_at,
                         )
@@ -110,10 +112,20 @@ class InvocationStore:
         with self._engine.connect() as conn:
             return self._get_conn(conn, table, actor, invocation_id)
 
-    def mark_ready(self, actor: ActionActor, invocation_id: UUID, *, now: datetime | None = None) -> InvocationRecord:
+    def mark_ready(
+        self, actor: ActionActor, invocation_id: UUID, *, now: datetime | None = None,
+        execution_seconds: int | None = None,
+    ) -> InvocationRecord:
         occurred_at = now or datetime.now(timezone.utc)
         table, events = _ledger_tables(self._engine)
         with self._engine.begin() as conn:
+            current = self._get_conn(conn, table, actor, invocation_id)
+            if current.expires_at is None or current.expires_at <= occurred_at:
+                raise OdaError("action_expired", "The invocation expired before becoming ready")
+            if execution_seconds is not None and not has_valid_approval_binding(current):
+                raise OdaError("conflict", "Action approval binding is missing or changed")
+            execution_deadline = (occurred_at + timedelta(seconds=execution_seconds)
+                                  if execution_seconds is not None else None)
             result = conn.execute(
                 sa.update(table)
                 .where(
@@ -122,7 +134,11 @@ class InvocationStore:
                     table.c.principal_id == actor.principal_id,
                     table.c.status == "prepared",
                 )
-                .values(status="ready", updated_at=occurred_at)
+                .values(status="ready", updated_at=occurred_at,
+                        execution_expires_at=execution_deadline,
+                        approval_fingerprint=approval_fingerprint(replace(
+                            current, execution_expires_at=execution_deadline,
+                        )) if execution_deadline is not None else current.approval_fingerprint)
             )
             if result.rowcount != 1:
                 raise OdaError("conflict", "invocation cannot transition to ready")
@@ -221,6 +237,7 @@ class InvocationStore:
     def decide_review(
         self, reviewer: ActionActor, expected: InvocationRecord, decision: str, *,
         current: ResolvedAction, now: datetime | None = None,
+        execution_seconds: int | None = None,
     ) -> InvocationRecord:
         status = {"approve": "ready", "deny": "denied"}.get(decision)
         if status is None:
@@ -248,6 +265,8 @@ class InvocationStore:
                 current.schema_ver, current.execution_ver, current.concept, current.action_name,
             ):
                 return self._invalidate(conn, table, events, record, occurred_at, "failed", "action_version_changed")
+            execution_deadline = (occurred_at + timedelta(seconds=execution_seconds)
+                                  if status == "ready" and execution_seconds is not None else None)
             result = conn.execute(
                 sa.update(table)
                 .where(*self._transition_predicate(table, record), table.c.expires_at > occurred_at)
@@ -255,6 +274,10 @@ class InvocationStore:
                     status=status, updated_at=occurred_at,
                     effect_state="not_started" if decision == "approve" else "not_applied",
                     reviewed_by=reviewer.principal_id, reviewed_at=occurred_at,
+                    execution_expires_at=execution_deadline,
+                    approval_fingerprint=approval_fingerprint(replace(
+                        record, execution_expires_at=execution_deadline,
+                    )) if execution_deadline is not None else record.approval_fingerprint,
                 )
             )
             if result.rowcount != 1:
@@ -283,15 +306,16 @@ class InvocationStore:
                 return None
             ready = _record(row)
             occurred_at = utc(now or datetime.now(timezone.utc))
-            if ready.expires_at is None:
+            deadline = ready.execution_expires_at or ready.expires_at
+            if deadline is None:
                 raise OdaError("conflict", "Action invocation has no expiry binding; create a new invocation")
             has_binding = any(value is not None for value in (
                 ready.inspection, ready.approval_fingerprint, ready.reviewed_by,
             ))
             if has_binding and not has_valid_approval_binding(ready):
                 raise OdaError("conflict", "Action approval binding is missing or changed")
-            if ready.expires_at <= occurred_at:
-                self._invalidate(conn, table, events, ready, occurred_at, "expired", "approval_expired")
+            if deadline <= occurred_at:
+                self._invalidate(conn, table, events, ready, occurred_at, "expired", "execution_expired")
                 return None
             result = conn.execute(
                 sa.update(table)
@@ -300,7 +324,8 @@ class InvocationStore:
                     table.c.tenant_id == actor.tenant_id,
                     table.c.principal_id == actor.principal_id,
                     table.c.status == "ready",
-                    table.c.expires_at > occurred_at,
+                    (table.c.execution_expires_at if ready.execution_expires_at is not None
+                     else table.c.expires_at) > occurred_at,
                     table.c.approval_fingerprint == ready.approval_fingerprint,
                 )
                 .values(status="running", attempt_token=str(attempt), updated_at=occurred_at,
@@ -329,6 +354,7 @@ class InvocationStore:
             table.c.execution_ver == record.execution_ver,
             table.c.inspection_fingerprint == record.inspection_fingerprint,
             table.c.expires_at == record.expires_at,
+            table.c.execution_expires_at == record.execution_expires_at,
         ]
 
     def _invalidate(self, conn, table, events, record, occurred_at, status, reason) -> InvocationRecord:
@@ -535,6 +561,7 @@ def _record(row: Any) -> InvocationRecord:
         inspection_fingerprint=row["inspection_fingerprint"],
         inspected_at=utc(row["inspected_at"]) if row["inspected_at"] else None,
         expires_at=utc(row["expires_at"]) if row["expires_at"] else None,
+        execution_expires_at=utc(row["execution_expires_at"]) if row["execution_expires_at"] else None,
         approval_fingerprint=row["approval_fingerprint"],
         reviewed_by=row["reviewed_by"],
         reviewed_at=utc(row["reviewed_at"]) if row["reviewed_at"] else None,

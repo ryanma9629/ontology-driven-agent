@@ -28,6 +28,7 @@ cp oda.config.yaml.example oda.config.yaml
 | Action identity | — | `ODA_ACTIONS_PRINCIPAL_ID` | `actions.principal_id` |
 | Action mode grants | — | `ODA_ACTIONS_GRANTS` | `actions.grants` |
 | Per-Action preauthorization | — | `ODA_ACTIONS_PREAUTHORIZED` | `actions.preauthorized` |
+| Write Action validity periods | — | — | `actions.validity_periods` |
 | HTTP reconciliation principals | — | `ODA_ACTIONS_RECONCILERS` | `actions.reconcilers` |
 
 Prefer `abox` / `ODA_ABOX`. `dsn` / `ODA_DSN` remain only as compatibility
@@ -44,6 +45,10 @@ actions:
   grants:
     Track.set_unit_price: [preview, execute, status]
   preauthorized: []
+  validity_periods:
+    Track.set_unit_price:
+      approval_seconds: 900
+      execution_seconds: 300
   reconcilers: []
   statement_timeout_ms: 5000
   lock_timeout_ms: 1000
@@ -80,8 +85,33 @@ tenants:
       sales-agent:
         Track.set_unit_price: [preview, execute, status]
     action_review_separation_of_duties: [Track.set_unit_price]
+    action_validity_periods:
+      Track.set_unit_price:
+        approval_seconds: 900
+        execution_seconds: 300
     preauthorized_actions: []
 ```
+
+`approval_seconds` starts when a non-preauthorized write Invocation is prepared;
+approval at or after that deadline is rejected. `execution_seconds` starts when
+approval makes it ready; execution at or after that deadline is rejected. Both
+values are positive integer seconds and are configured independently per Action.
+An omitted approval period retains the existing 900-second approval deadline.
+An omitted execution period retains that same original deadline rather than
+extending it after review. Preauthorized writes do not have an approval period;
+their prepared intent retains the 900-second limit unless an execution period
+is explicitly configured. Status reports the deadline relevant to the current
+phase. Neither replay nor approval refreshes a frozen preparation deadline.
+
+SQL writes recheck current permission, Action definition, and relevant database
+state inside the execution path. HTTP writes cannot configure an approval period
+over 900 seconds or a separate post-approval execution period unless a deployment
+adapter implements read-only `validate_frozen_target(record, resolved)` and
+returns `True` after comparing the current external target with the frozen
+intent. Oda calls that method
+immediately before HTTP dispatch and rejects a failed or unavailable check;
+it cannot make the external system's state check and write atomic. Operators
+must choose HTTP validity periods accordingly.
 
 Set `ODA_ACTION_AUTH_ISSUER`, `ODA_ACTION_AUTH_AUDIENCE`,
 `ODA_ACTION_AUTH_INTROSPECTION_URL`, `ODA_ACTION_AUTH_PERMISSION_URL`,

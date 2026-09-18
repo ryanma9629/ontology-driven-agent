@@ -148,6 +148,22 @@ class ActionInvocationOperations:
                 validate_replay(request, record)
             else:
                 resolved = self.resolve(actor.tenant_id, request.concept, request.action)
+                is_write = bool(resolved.action.sql and resolved.action.sql.write) or bool(
+                    resolved.action.http and resolved.action.http.write
+                )
+                approval_seconds = (
+                    self.policy.approval_seconds(resolved.action_id)
+                    if is_write and not self.policy.is_preauthorized(actor, resolved.action_id) else 900
+                )
+                if (resolved.action.effect == "http" and resolved.action.http is not None
+                        and resolved.action.http.write
+                        and (approval_seconds > 900 or self.policy.execution_seconds(resolved.action_id) is not None)):
+                    adapter = self.http_adapters.get(resolved.action_id)
+                    if adapter is None or type(adapter).validate_frozen_target is HttpActionAdapter.validate_frozen_target:
+                        raise OdaError(
+                            "action_configuration_error",
+                            "Extended HTTP validity periods require a deployment adapter with fresh target validation",
+                        )
                 intent = validate_intent(actor, request, resolved)
                 if resolved.action.effect == "sql":
                     if self._sql_provider is None:
@@ -165,7 +181,10 @@ class ActionInvocationOperations:
                             limitation="This HTTP Action has no deployment-provided adapter or preview.",
                         ),
                     )
-                record = self.store.reserve(intent, inspection)
+                record = self.store.reserve(
+                    intent, inspection,
+                    approval_seconds=approval_seconds,
+                )
         if request.mode == "preview":
             return to_public_result(record, mode=request.mode)
         if record.status not in {"prepared", "pending_approval", "ready"}:
@@ -202,7 +221,10 @@ class ActionInvocationOperations:
                 if is_write and not self.policy.is_preauthorized(actor, resolved.action_id):
                     record = self.store.request_review(record)
                 else:
-                    record = self.store.mark_ready(actor, record.invocation_id)
+                    record = self.store.mark_ready(
+                        actor, record.invocation_id,
+                        execution_seconds=self.policy.execution_seconds(resolved.action_id) if is_write else None,
+                    )
             except OdaError as exc:
                 if exc.code != "conflict":
                     raise
@@ -246,8 +268,9 @@ class ActionInvocationOperations:
 def to_public_result(record: InvocationRecord, *, mode, now=None) -> ActionResult:
     """Pure projection: status never inspects, migrates, renews, or executes."""
     status, effect = record.status, record.effect_state
-    if (status in {"prepared", "pending_approval", "ready"} and record.expires_at is not None
-            and record.expires_at <= (now or datetime.now(timezone.utc))):
+    deadline = record.execution_expires_at if status == "ready" and record.execution_expires_at else record.expires_at
+    if (status in {"prepared", "pending_approval", "ready"} and deadline is not None
+            and deadline <= (now or datetime.now(timezone.utc))):
         status, effect = "expired", "not_applied"
     inspection, receipt = record.inspection or {}, record.receipt or {}
     preview = inspection.get("preview") or {"available": False}
@@ -269,7 +292,7 @@ def to_public_result(record: InvocationRecord, *, mode, now=None) -> ActionResul
                         action=f"{record.concept}.{record.action_name}", target=record.target_key,
                         schema_ver=record.schema_ver, execution_ver=record.execution_ver,
                         created_at=record.created_at, observed_at=record.inspected_at,
-                        updated_at=record.updated_at, expires_at=record.expires_at,
+                        updated_at=record.updated_at, expires_at=deadline,
                         approval={"status": "denied" if status == "denied" else "approved" if record.reviewed_by else
                                   ("pending" if status == "pending_approval" else "not_requested")},
                         preview=preview, result=receipt.get("result"),

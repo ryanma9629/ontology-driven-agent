@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime as real_datetime
+
 import httpx
 import pytest
 import sqlalchemy as sa
-import json
 
+import oda.abox.actions.http as http_actions
+
+from oda.abox.actions.contracts import ActionActor
 from oda.abox.actions.http import HttpActionAdapter, HttpOutcome
 from oda.abox.actions.policy import ActionPolicy
 from oda.application.service import OdaService
+from oda.errors import OdaError
 from oda.tbox.model import ActionDef
 
 
@@ -18,7 +24,7 @@ class OrdersAdapter(HttpActionAdapter):
     idempotency_header = "Idempotency-Key"
 
 
-def _service(sql_case, handler, *, adapter=None, action=None):
+def _service(sql_case, handler, *, adapter=None, action=None, validity_periods=None, preauthorized=True):
     tbox = sql_case.tbox.model_copy(deep=True)
     tbox.object_types["Track"].actions["submit_order"] = action or ActionDef.model_validate({
         "description": "Submit a downstream order.",
@@ -33,8 +39,10 @@ def _service(sql_case, handler, *, adapter=None, action=None):
     })
     policy = ActionPolicy(
         {sql_case.actor.principal_id: {"Track.submit_order": {"preview", "execute", "status"}}},
-        preauthorized={sql_case.actor.principal_id: {"Track.submit_order"}},
+        preauthorized={sql_case.actor.principal_id: {"Track.submit_order"}} if preauthorized else {},
         reconcilers={"operator"},
+        reviewers={"reviewer"},
+        validity_periods=validity_periods,
     )
     client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
     service = OdaService(tbox, sql_case.engine, tenant=sql_case.actor.tenant_id,
@@ -47,6 +55,105 @@ def _service(sql_case, handler, *, adapter=None, action=None):
 def _request(**extra):
     return {"mode": "execute", "concept": "Track", "action": "submit_order", "key": 1,
             "args": {"amount": "12.30"}, "idempotency_key": "order-once", **extra}
+
+
+def test_http_write_rejects_long_approval_period_without_fresh_target_validation(sql_case):
+    calls = []
+    service, client = _service(
+        sql_case, lambda request: (calls.append(request) or httpx.Response(201)),
+        validity_periods={"Track.submit_order": {"approval_seconds": 1800}}, preauthorized=False,
+    )
+    try:
+        with pytest.raises(OdaError) as rejected:
+            service.invoke_action(**_request(mode="preview"))
+    finally:
+        client.close()
+    assert rejected.value.code == "action_configuration_error"
+    assert calls == []
+
+
+def test_http_write_rejects_post_approval_extension_without_fresh_target_validation(sql_case):
+    service, client = _service(
+        sql_case, lambda request: httpx.Response(201),
+        validity_periods={"Track.submit_order": {"execution_seconds": 30}},
+        preauthorized=False,
+    )
+    try:
+        with pytest.raises(OdaError) as rejected:
+            service.invoke_action(**_request(mode="preview"))
+    finally:
+        client.close()
+    assert rejected.value.code == "action_configuration_error"
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_long_http_approval_revalidates_external_target_before_dispatch(sql_case, fresh):
+    calls = []
+
+    class ReinspectingAdapter(OrdersAdapter):
+        def validate_frozen_target(self, record, resolved):
+            assert record.inspection is not None
+            return fresh
+
+    service, client = _service(
+        sql_case, lambda request: (calls.append(request) or httpx.Response(201, json={"order_id": "ord-7"})),
+        adapter=ReinspectingAdapter(),
+        validity_periods={"Track.submit_order": {"approval_seconds": 1800, "execution_seconds": 30}},
+        preauthorized=False,
+    )
+    try:
+        prepared = service.invoke_action(**_request(mode="preview"))
+        pending = service.invoke_action(mode="execute", invocation_id=prepared["invocation_id"])
+        assert pending["status"] == "pending_approval"
+        approved = service.decide_action_invocation(
+            prepared["invocation_id"], "approve", actor=ActionActor("tenant-a", "reviewer"),
+        )
+        assert approved["status"] == "ready"
+        result = service.invoke_action(mode="execute", invocation_id=prepared["invocation_id"])
+    finally:
+        client.close()
+    if fresh:
+        assert result["status"] == "succeeded"
+        assert len(calls) == 1
+    else:
+        assert result["status"] == "failed"
+        assert result["error"]["code"] == "action_state_changed"
+        assert calls == []
+
+
+def test_http_validation_crossing_execution_deadline_does_not_dispatch(sql_case, monkeypatch):
+    calls = []
+    clock = {"now": None}
+
+    class ClockDatetime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"] or real_datetime.now(tz)
+
+    class SlowValidationAdapter(OrdersAdapter):
+        def validate_frozen_target(self, record, resolved):
+            clock["now"] = record.execution_expires_at
+            return True
+
+    service, client = _service(
+        sql_case, lambda request: (calls.append(request) or httpx.Response(201, json={"order_id": "ord-7"})),
+        adapter=SlowValidationAdapter(),
+        validity_periods={"Track.submit_order": {"execution_seconds": 30}},
+        preauthorized=False,
+    )
+    try:
+        prepared = service.invoke_action(**_request(mode="preview"))
+        service.invoke_action(mode="execute", invocation_id=prepared["invocation_id"])
+        service.decide_action_invocation(
+            prepared["invocation_id"], "approve", actor=ActionActor("tenant-a", "reviewer"),
+        )
+        monkeypatch.setattr(http_actions, "datetime", ClockDatetime)
+        result = service.invoke_action(mode="execute", invocation_id=prepared["invocation_id"])
+    finally:
+        client.close()
+    assert result["status"] == "failed"
+    assert result["error"]["code"] == "action_expired"
+    assert calls == []
 
 
 def test_http_success_uses_registered_adapter_and_redacts_request_data(sql_case):

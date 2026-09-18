@@ -43,6 +43,7 @@ actions:
   principal_id: null  # defaults to service:<tenant>
   grants: {}
   preauthorized: []  # named Actions only; does not grant modes by itself
+  validity_periods: {}  # Concept.action: {approval_seconds: 900, execution_seconds: 300}
   reconcilers: []    # trusted principals for service-hosted HTTP reconciliation
   statement_timeout_ms: 5000
   lock_timeout_ms: 1000

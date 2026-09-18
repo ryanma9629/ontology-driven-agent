@@ -212,6 +212,23 @@ def test_claim_rejects_cleared_approved_inspection(action_engine, action_store, 
     assert action_store.get(pending.actor, pending.invocation_id).status == "ready"
 
 
+def test_execution_deadline_cannot_rebind_changed_prepared_evidence(
+    action_engine, action_store, action_intent, action_inspection, action_now,
+):
+    prepared = action_store.reserve(action_intent, action_inspection, now=action_now)
+    ledger, _ = tables(action_engine)
+    with action_engine.begin() as conn:
+        conn.execute(sa.update(ledger).where(ledger.c.invocation_id == str(prepared.invocation_id)).values(
+            inspection={"allowed": True, "state": {"unit_price": "9.99"}},
+        ))
+    with pytest.raises(OdaError, match="binding"):
+        action_store.mark_ready(
+            prepared.actor, prepared.invocation_id,
+            now=action_now, execution_seconds=60,
+        )
+    assert action_store.get(prepared.actor, prepared.invocation_id).status == "prepared"
+
+
 def test_racing_claims_consume_approval_once(action_store, action_intent, action_inspection, action_now):
     pending = action_store.mark_pending(action_intent, action_inspection, now=action_now)
     approvals(action_store, action_intent).decide(REVIEWER, pending.invocation_id, "approve", now=action_now)

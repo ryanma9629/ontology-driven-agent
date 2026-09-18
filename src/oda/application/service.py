@@ -79,6 +79,7 @@ class OdaService:
             {self.action_identity.principal_id: self._config.actions.grants},
             preauthorized={self.action_identity.principal_id: self._config.actions.preauthorized},
             reconcilers=self._config.actions.reconcilers,
+            validity_periods=self._config.actions.validity_periods,
         )
         self._admission = AdmissionController(self._config.rate_limit)
         rc = self._config.recall

@@ -38,6 +38,7 @@ def test_upgrade_preserves_unbound_old_rows_but_cannot_approve_them(action_engin
     assert restored.inspection is None
     assert restored.approval_fingerprint is None
     assert restored.expires_at is None
+    assert restored.execution_expires_at is None
     service = ApprovalService(ActionPolicy(reviewers={"reviewer"}), store,
                               resolve_current=lambda *args: action_intent.resolved)
     with pytest.raises(OdaError, match="binding"):
@@ -119,5 +120,5 @@ def test_early_default_table_history_is_adopted_without_losing_records(action_en
     assert restored.request_fingerprint == record.request_fingerprint
     assert restored.approval_fingerprint is None
     with action_engine.connect() as conn:
-        assert conn.exec_driver_sql("SELECT version_num FROM oda_action_alembic_version").scalar_one() == "0004_calling_principal"
+        assert conn.exec_driver_sql("SELECT version_num FROM oda_action_alembic_version").scalar_one() == "0005_execution_deadline"
         assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0001_action_invocations"

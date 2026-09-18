@@ -108,6 +108,10 @@ class HttpActionAdapter:
             ),
         )
 
+    def validate_frozen_target(self, record: InvocationRecord, resolved: ResolvedAction) -> bool:
+        """Read-only downstream reinspection required for extended HTTP validity."""
+        return False
+
     def classify(self, response: HttpResponse, resolved: ResolvedAction) -> HttpOutcome:
         if response.status_code in self.success_statuses:
             if not resolved.action.outputs:
@@ -186,6 +190,7 @@ class HttpActionExecutor:
             return prepared
         record, resolved = prepared
         try:
+            self._check_deadlines(record)
             response = self._send(record, resolved)
             outcome = self._adapter.classify(response, resolved)
         except httpx.RequestError:
@@ -214,6 +219,15 @@ class HttpActionExecutor:
                         raise OdaError("conflict", "The frozen approval binding is invalid")
                     if record.reviewed_by is None and not self._policy.is_preauthorized(actor, resolved.action_id):
                         raise OdaError("permission_denied", "The Action requires approval or current preauthorization")
+                    if (record.execution_expires_at is not None
+                            or (record.expires_at is not None
+                                and (record.expires_at - record.created_at).total_seconds() > 900)):
+                        try:
+                            fresh = self._adapter.validate_frozen_target(record, resolved)
+                        except Exception:
+                            fresh = False
+                        if fresh is not True:
+                            raise OdaError("action_state_changed", "The external Action target is not freshly validated")
                 intent = validate_intent(actor, InvokeActionRequest(
                     mode="execute", concept=record.concept, action=record.action_name,
                     key=record.target_key, args=record.args, idempotency_key=record.idempotency_key,
@@ -330,7 +344,8 @@ class HttpActionExecutor:
         now = datetime.now(timezone.utc)
         if record.lease_expires_at is None or record.lease_expires_at <= now:
             raise OdaError("action_attempt_expired", "The execution attempt expired before dispatch")
-        if record.expires_at is None or record.expires_at <= now:
+        deadline = record.execution_expires_at or record.expires_at
+        if deadline is None or deadline <= now:
             raise OdaError("action_expired", "The invocation expired before dispatch")
 
 

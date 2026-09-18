@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -17,7 +18,7 @@ from oda.transport.rest.app import create_app
 
 
 @pytest.fixture
-def review_case(action_engine):
+def review_case(action_engine, request):
     if action_engine.dialect.name != "postgresql":
         pytest.skip("Chinook SQL Action inspection requires PostgreSQL")
     with action_engine.begin() as conn:
@@ -53,8 +54,12 @@ def review_case(action_engine):
         tenant_id="tenant-a", tbox_path="examples/chinook/tbox.yaml", dsn="unused", api_key="worker-key",
         require_employee_for_writes=True,
         action_review_api_key="review-key", action_review_principal_id="legacy-reviewer",
-        action_client_grants={"agent-a": {"Track.set_unit_price": ("preview", "execute", "status")}},
+        action_client_grants={"agent-a": {
+            "Track.set_unit_price": ("preview", "execute", "status"),
+            "Track.bump_price": ("preview", "execute", "status"),
+        }},
         action_review_separation_of_duties=("Track.set_unit_price",),
+        action_validity_periods=getattr(request, "param", {}),
     )
     service = OdaService(
         load_tbox("examples/chinook/tbox.yaml"), action_engine, tenant="tenant-a",
@@ -71,6 +76,21 @@ def review_case(action_engine):
     from oda.abox.actions.contracts import ActionActor
     registry.register_service("review-key", service, actor=ActionActor("tenant-a", "legacy-reviewer"))
     return TestClient(create_app(registry)), action_engine, identities, decision, checks
+
+
+@pytest.fixture
+def action_clock(monkeypatch):
+    class FrozenDatetime(datetime):
+        current = datetime(2026, 9, 18, 8, 0, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+    monkeypatch.setattr("oda.abox.actions.store.datetime", FrozenDatetime)
+    monkeypatch.setattr("oda.abox.actions.operations.datetime", FrozenDatetime)
+    monkeypatch.setattr("oda.abox.actions.sql.datetime", FrozenDatetime)
+    return FrozenDatetime
 
 
 def _prepare(client):
@@ -98,6 +118,153 @@ def _review_event(engine, invocation_id, status):
         return conn.execute(sa.select(events.c.occurred_at, events.c.detail).where(
             events.c.invocation_id == invocation_id, events.c.status == status,
         )).mappings().one()
+
+
+@pytest.mark.parametrize("review_case", [{"Track.set_unit_price": {
+    "approval_seconds": 120, "execution_seconds": 3600,
+}}], indirect=True)
+def test_write_action_uses_configured_approval_period_at_public_preview(review_case):
+    client, _, _, _, _ = review_case
+    before = datetime.now().astimezone()
+    prepared = client.post("/tools/invoke_action", json={
+        "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+        "args": {"unit_price": "1.29"}, "idempotency_key": "configured-period",
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    assert prepared["ok"] is True
+    deadline = datetime.fromisoformat(prepared["data"]["expires_at"])
+    assert before + timedelta(seconds=120) <= deadline <= datetime.now().astimezone() + timedelta(seconds=120)
+
+
+@pytest.mark.parametrize("review_case", [{
+    "Track.set_unit_price": {"approval_seconds": 120},
+    "Track.bump_price": {"approval_seconds": 60},
+}], indirect=True)
+def test_public_previews_use_their_own_action_periods(review_case):
+    client, _, _, _, _ = review_case
+    started = datetime.now().astimezone()
+    first = client.post("/tools/invoke_action", json={
+        "mode": "preview", "concept": "Track", "action": "set_unit_price", "key": 1,
+        "args": {"unit_price": "1.29"}, "idempotency_key": "set-period",
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    second = client.post("/tools/invoke_action", json={
+        "mode": "preview", "concept": "Track", "action": "bump_price", "key": 1,
+        "args": {"delta": "0.30"}, "idempotency_key": "bump-period",
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    assert first["ok"] is True and second["ok"] is True
+    first_deadline = datetime.fromisoformat(first["data"]["expires_at"])
+    second_deadline = datetime.fromisoformat(second["data"]["expires_at"])
+    assert started + timedelta(seconds=120) <= first_deadline <= datetime.now().astimezone() + timedelta(seconds=120)
+    assert started + timedelta(seconds=60) <= second_deadline <= datetime.now().astimezone() + timedelta(seconds=60)
+
+
+@pytest.mark.parametrize("review_case", [{"Track.set_unit_price": {
+    "approval_seconds": 3, "execution_seconds": 30,
+}}], indirect=True)
+def test_approval_near_deadline_opens_separate_execution_period(review_case, action_clock):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    before = client.post("/tools/invoke_action", json={
+        "mode": "status", "invocation_id": invocation_id,
+    }, headers={"Authorization": "Bearer requester-token"}).json()["data"]
+    action_clock.current += timedelta(seconds=2, microseconds=999999)
+    approved = client.post(f"/admin/actions/invocations/{invocation_id}/decision",
+                           json={"decision": "approve"},
+                           headers={"Authorization": "Bearer reviewer-token"}).json()
+    assert approved["ok"] is True
+    assert approved["data"]["status"] == "ready"
+    assert datetime.fromisoformat(approved["data"]["expires_at"]) > datetime.fromisoformat(before["expires_at"])
+    action_clock.current += timedelta(microseconds=2)
+    executed = client.post("/tools/invoke_action", json={
+        "mode": "execute", "invocation_id": invocation_id,
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    assert executed["data"]["status"] == "succeeded"
+    assert _price(engine) == Decimal("1.29")
+
+
+@pytest.mark.parametrize("review_case", [{"Track.set_unit_price": {
+    "approval_seconds": 1, "execution_seconds": 30,
+}}], indirect=True)
+def test_pending_write_cannot_be_approved_after_configured_deadline(review_case, action_clock):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    action_clock.current += timedelta(seconds=1)
+    reviewed = client.post(f"/admin/actions/invocations/{invocation_id}/decision",
+                           json={"decision": "approve"},
+                           headers={"Authorization": "Bearer reviewer-token"}).json()
+    assert reviewed["ok"] is True
+    assert reviewed["data"]["status"] == "expired"
+    assert _price(engine) == Decimal("0.99")
+
+
+@pytest.mark.parametrize("review_case", [{"Track.set_unit_price": {
+    "approval_seconds": 30, "execution_seconds": 1,
+}}], indirect=True)
+def test_ready_write_cannot_execute_after_configured_deadline(review_case, action_clock):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    approved = client.post(f"/admin/actions/invocations/{invocation_id}/decision",
+                           json={"decision": "approve"},
+                           headers={"Authorization": "Bearer reviewer-token"}).json()
+    assert approved["data"]["status"] == "ready"
+    action_clock.current += timedelta(seconds=1)
+    expired = client.post("/tools/invoke_action", json={
+        "mode": "execute", "invocation_id": invocation_id,
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    assert expired["data"]["status"] == "expired"
+    assert _price(engine) == Decimal("0.99")
+
+
+@pytest.mark.parametrize("review_case", [{"Track.set_unit_price": {
+    "approval_seconds": 30, "execution_seconds": 3600,
+}}], indirect=True)
+@pytest.mark.parametrize("change", ["permission_revoked", "business_state_changed"])
+def test_extended_execution_period_does_not_preserve_stale_authority_or_state(review_case, change):
+    client, engine, _, permission, _ = review_case
+    invocation_id = _prepare(client)
+    approved = client.post(f"/admin/actions/invocations/{invocation_id}/decision",
+                           json={"decision": "approve"},
+                           headers={"Authorization": "Bearer reviewer-token"}).json()
+    assert approved["data"]["status"] == "ready"
+    if change == "permission_revoked":
+        permission["allow"] = False
+        expected_price = Decimal("0.99")
+    else:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("UPDATE chinook.track SET unit_price = 1.09 WHERE track_id = 1")
+        expected_price = Decimal("1.09")
+    refused = client.post("/tools/invoke_action", json={
+        "mode": "execute", "invocation_id": invocation_id,
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    if change == "permission_revoked":
+        assert refused["ok"] is False
+        assert refused["error"]["code"] == "permission_denied"
+    else:
+        assert refused["data"]["status"] == "failed"
+        assert refused["data"]["error"]["code"] == "action_state_changed"
+    assert _price(engine) == expected_price
+
+
+@pytest.mark.parametrize("review_case", [{"Track.set_unit_price": {
+    "approval_seconds": 30, "execution_seconds": 60,
+}}], indirect=True)
+def test_changed_execution_deadline_cannot_extend_an_approved_write(review_case):
+    client, engine, _, _, _ = review_case
+    invocation_id = _prepare(client)
+    approved = client.post(f"/admin/actions/invocations/{invocation_id}/decision",
+                           json={"decision": "approve"},
+                           headers={"Authorization": "Bearer reviewer-token"}).json()
+    assert approved["data"]["status"] == "ready"
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE oda.action_invocations SET execution_expires_at = execution_expires_at + INTERVAL '1 day' "
+            "WHERE invocation_id = %s", (invocation_id,),
+        )
+    refused = client.post("/tools/invoke_action", json={
+        "mode": "execute", "invocation_id": invocation_id,
+    }, headers={"Authorization": "Bearer requester-token"}).json()
+    assert refused["ok"] is False
+    assert refused["error"]["code"] == "conflict"
+    assert _price(engine) == Decimal("0.99")
 
 
 def test_eligible_reviewer_approves_fixed_change_without_executing(review_case):

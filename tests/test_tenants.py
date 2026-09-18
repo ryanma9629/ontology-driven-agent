@@ -141,6 +141,43 @@ def test_load_tenants_parses_http_secrets(tmp_path) -> None:
     assert tenants["acme"].api_key == "secret"
 
 
+def test_load_tenants_accepts_distinct_action_validity_periods(tmp_path) -> None:
+    from oda.runtime.tenants import action_policy, load_tenants
+
+    path = tmp_path / "tenants.yaml"
+    path.write_text(
+        "tenants:\n"
+        "  acme:\n"
+        "    tbox: x.yaml\n"
+        "    dsn: postgresql://u@h/d\n"
+        "    api_key: secret\n"
+        "    action_validity_periods:\n"
+        "      Track.set_unit_price: {approval_seconds: 120, execution_seconds: 30}\n"
+        "      Track.bump_price: {approval_seconds: 60, execution_seconds: 10}\n"
+    )
+    policy = action_policy(load_tenants(str(path))["acme"])
+    assert policy.approval_seconds("Track.set_unit_price") == 120
+    assert policy.execution_seconds("Track.set_unit_price") == 30
+    assert policy.approval_seconds("Track.bump_price") == 60
+    assert policy.execution_seconds("Track.bump_price") == 10
+    assert policy.approval_seconds("Track.unknown") == 900
+    assert policy.execution_seconds("Track.unknown") is None
+
+
+@pytest.mark.parametrize("period", [0, -1, True, "60"])
+def test_load_tenants_rejects_invalid_action_validity_period(tmp_path, period) -> None:
+    from oda.runtime.tenants import load_tenants
+    import yaml
+
+    path = tmp_path / "tenants.yaml"
+    path.write_text(yaml.safe_dump({"tenants": {"acme": {
+        "tbox": "x.yaml", "dsn": "postgresql://u@h/d", "api_key": "secret",
+        "action_validity_periods": {"Track.set_unit_price": {"approval_seconds": period}},
+    }}}))
+    with pytest.raises(ValueError, match="positive integer"):
+        load_tenants(str(path))
+
+
 def test_load_tenants_parses_action_review_separation_of_duties(tmp_path) -> None:
     from oda.runtime.tenants import load_tenants
 

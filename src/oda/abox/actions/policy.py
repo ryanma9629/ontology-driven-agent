@@ -7,12 +7,34 @@ accepts an actor, approval state, or privilege from Action tool arguments.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
 from ...errors import OdaError
 from .contracts import ActionActor, ActionMode, InvocationRecord, ResolvedAction
 from .store import InvocationStore
+
+
+@dataclass(frozen=True)
+class ActionValidityPeriod:
+    approval_seconds: int = 900
+    execution_seconds: int | None = None
+
+
+def action_validity_periods(raw: Mapping[str, Mapping[str, int]] | None) -> dict[str, ActionValidityPeriod]:
+    if raw is not None and not isinstance(raw, Mapping):
+        raise ValueError("Action validity periods must map Action IDs to period mappings")
+    periods = {}
+    for action_id, values in (raw or {}).items():
+        if not isinstance(action_id, str) or not action_id.strip() or not isinstance(values, Mapping):
+            raise ValueError("Action validity periods require Action IDs and period mappings")
+        if set(values) - {"approval_seconds", "execution_seconds"}:
+            raise ValueError(f"Action validity periods for {action_id} have unsupported fields")
+        if any(type(value) is not int or value <= 0 for value in values.values()):
+            raise ValueError(f"Action validity periods for {action_id} must be positive integer seconds")
+        periods[action_id] = ActionValidityPeriod(**values)
+    return periods
 
 
 class ActionPolicy:
@@ -28,6 +50,7 @@ class ActionPolicy:
         client_grants: Mapping[str, Mapping[str, Iterable[ActionMode]]] | None = None,
         employee_preauthorized: Iterable[str] = (),
         review_separation_of_duties: Iterable[str] = (),
+        validity_periods: Mapping[str, Mapping[str, int]] | None = None,
     ) -> None:
         self._grants = {
             principal: {action: frozenset(modes) for action, modes in by_action.items()}
@@ -44,6 +67,13 @@ class ActionPolicy:
         }
         self._employee_preauthorized = frozenset(employee_preauthorized)
         self._review_separation_of_duties = frozenset(review_separation_of_duties)
+        self._validity_periods = action_validity_periods(validity_periods)
+
+    def approval_seconds(self, action_id: str) -> int:
+        return self._validity_periods.get(action_id, ActionValidityPeriod()).approval_seconds
+
+    def execution_seconds(self, action_id: str) -> int | None:
+        return self._validity_periods.get(action_id, ActionValidityPeriod()).execution_seconds
 
     def require(
         self,
@@ -118,4 +148,7 @@ class ApprovalService:
         if record.status != "pending_approval":
             raise OdaError("conflict", "Action invocation has already been decided")
         current = self._resolve_current(actor.tenant_id, record.concept, record.action_name)
-        return self._store.decide_review(actor, record, decision, current=current, now=now)
+        return self._store.decide_review(
+            actor, record, decision, current=current, now=now,
+            execution_seconds=self._policy.execution_seconds(current.action_id),
+        )

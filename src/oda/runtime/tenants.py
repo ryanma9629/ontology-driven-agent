@@ -18,7 +18,7 @@ import yaml
 
 from ..application.service import OdaService
 from ..abox.actions.contracts import ActionActor
-from ..abox.actions.policy import ActionPolicy
+from ..abox.actions.policy import ActionPolicy, action_validity_periods
 from .action_auth import EnterpriseActionAuth
 
 _ACTION_MODES = frozenset({"preview", "execute", "status"})
@@ -41,6 +41,7 @@ class TenantConfig:
     require_employee_for_writes: bool = False
     action_client_grants: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
     action_review_separation_of_duties: tuple[str, ...] = ()
+    action_validity_periods: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
 def action_actor(config: TenantConfig) -> ActionActor:
@@ -68,6 +69,7 @@ def action_policy(config: TenantConfig) -> ActionPolicy:
         client_grants=config.action_client_grants,
         employee_preauthorized=config.preauthorized_actions if config.require_employee_for_writes else (),
         review_separation_of_duties=config.action_review_separation_of_duties,
+        validity_periods=config.action_validity_periods,
     )
 
 
@@ -147,8 +149,10 @@ def load_tenants(path: str) -> dict[str, TenantConfig]:
             action_review_separation_of_duties=_action_ids(
                 cfg.get("action_review_separation_of_duties"), "action_review_separation_of_duties"
             ),
+            action_validity_periods=cfg.get("action_validity_periods", {}),
         )
         config = tenants[tenant_id]
+        action_validity_periods(config.action_validity_periods)
         if config.action_review_api_key is not None:
             if not config.action_review_api_key.strip() or config.action_review_api_key == config.api_key:
                 raise ValueError("action_review_api_key must be non-empty and distinct from the worker API key")

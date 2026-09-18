@@ -167,7 +167,8 @@ def _check_deadlines(record: InvocationRecord) -> None:
     now = datetime.now(timezone.utc)
     if record.lease_expires_at is None or record.lease_expires_at <= now:
         raise OdaError("action_attempt_expired", "The execution attempt expired before dispatch")
-    if record.expires_at is None or record.expires_at <= now:
+    deadline = record.execution_expires_at or record.expires_at
+    if deadline is None or deadline <= now:
         raise OdaError("action_expired", "The invocation expired before dispatch")
 
 

@@ -56,6 +56,19 @@ def test_yaml_file_overrides_defaults(tmp_path) -> None:
     assert config.agent.max_parallel_tools == 8
 
 
+def test_action_validity_periods_are_deployment_configured(tmp_path) -> None:
+    path = tmp_path / "oda.yaml"
+    path.write_text(
+        "actions:\n"
+        "  validity_periods:\n"
+        "    Track.set_unit_price: {approval_seconds: 120, execution_seconds: 30}\n"
+    )
+    config = load_config(str(path))
+    assert config.actions.validity_periods == {
+        "Track.set_unit_price": {"approval_seconds": 120, "execution_seconds": 30},
+    }
+
+
 def test_retired_query_dsl_budgets_are_rejected(tmp_path) -> None:
     path = tmp_path / "oda.yaml"
     path.write_text("query:\n  max_traverse_links: 1\n")

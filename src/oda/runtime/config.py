@@ -18,7 +18,9 @@ import os
 from typing import Literal, Optional, Type
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, field_validator
+
+from ..abox.actions.policy import action_validity_periods
 
 _SECTIONS = ("engine", "recall", "query", "relate", "digest", "service", "rate_limit", "agent", "embedding", "chat", "actions")
 
@@ -30,6 +32,7 @@ class ActionsConfig(BaseModel):
     grants: dict[str, list[Literal["preview", "execute", "status"]]] = Field(default_factory=dict)
     preauthorized: list[str] = Field(default_factory=list)
     reconcilers: list[str] = Field(default_factory=list)
+    validity_periods: dict[str, dict[str, StrictInt]] = Field(default_factory=dict)
     statement_timeout_ms: int = Field(default=5000, ge=1)
     lock_timeout_ms: int = Field(default=1000, ge=1)
     max_affected_rows: int = Field(default=100, ge=1)
@@ -37,6 +40,12 @@ class ActionsConfig(BaseModel):
     max_input_bytes: int = Field(default=65536, ge=1)
     max_http_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     max_http_response_bytes: int = Field(default=1048576, ge=1)
+
+    @field_validator("validity_periods")
+    @classmethod
+    def _validity_periods(cls, value: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
+        action_validity_periods(value)
+        return value
 
 
 class EngineConfig(BaseModel):
