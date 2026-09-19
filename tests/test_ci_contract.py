@@ -15,6 +15,10 @@ def test_ci_runs_the_suite_with_a_required_pgvector_database() -> None:
     text = workflow.read_text(encoding="utf-8")
     assert "pgvector/pgvector" in text
     assert 'ODA_REQUIRE_TEST_DB: "1"' in text
+    assert "ODA_TEST_DSN: postgresql+psycopg://postgres:oda@127.0.0.1:5432/chinook" in text
+    assert "PGHOST: 127.0.0.1" in text
+    assert 'PGPORT: "5432"' in text
+    assert "PGUSER: postgres" in text
     assert "uv run --locked oda docs check" in text
     assert "examples/chinook/action_demo.py" in text
     assert "uv run --locked pytest -q" in text

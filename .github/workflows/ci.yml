@@ -31,6 +31,9 @@ jobs:
     env:
       ODA_REQUIRE_TEST_DB: "1"
       ODA_TEST_DSN: postgresql+psycopg://postgres:oda@127.0.0.1:5432/chinook
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
       PGPASSWORD: oda
 
     steps:
