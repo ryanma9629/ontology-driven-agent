@@ -383,10 +383,33 @@ class _RepairController:
     def __init__(self) -> None:
         self._streaks: dict[tuple[str, str, str], int] = {}
         self._open_classes_by_route: dict[str, set[str]] = {}
+        self._analytical_recovery_required = False
+        self._recovery_path_found = False
+        self._recovery_recipe_found = False
+
+    _ANALYTICAL_RECOVERY_CLASSES = frozenset({
+        "fanout_aggregate_requires_preaggregation",
+        "public_property_required",
+        "projection_alias_required",
+        "parameter_binding_required",
+        "expression_property_values_unsupported",
+    })
 
     def guard(self, name: str, arguments: dict) -> dict | None:
         if name != "query_abox":
             return None
+        if self._analytical_recovery_required and not (
+            self._recovery_path_found and self._recovery_recipe_found
+        ):
+            return {
+                "ok": False,
+                "error": {
+                    "code": "repair_guard",
+                    "message": "analytical recovery requires a public Link path and aggregate recipe",
+                    "details": {"repair_class": "strategy_reset_required"},
+                    "repair": {"circuit": "open", "next_step": "Call find_entity_paths and get_modeled_sql_recipe before retrying analytical evidence."},
+                },
+            }
         fingerprint = _query_route_fingerprint(arguments)
         if fingerprint is None:
             return None
@@ -417,9 +440,18 @@ class _RepairController:
     def observe(self, name: str, arguments: dict, outcome: dict) -> None:
         """Attach bounded repair guidance and open/clear the query circuit."""
         if outcome.get("ok"):
+            if name == "find_entity_paths":
+                self._recovery_path_found = True
+            elif name == "get_modeled_sql_recipe" and arguments.get("recipe") in {
+                "grouped_aggregate", "ranked_aggregate", "multi_model_aggregate", "segmented_aggregate"
+            }:
+                self._recovery_recipe_found = True
             if name in _GROUNDING_TOOLS:
                 self._open_classes_by_route.clear()
             if name == "query_abox" and arguments.get("mode", "execute") == "execute":
+                self._analytical_recovery_required = False
+                self._recovery_path_found = False
+                self._recovery_recipe_found = False
                 fingerprint = _query_route_fingerprint(arguments)
                 if fingerprint is not None:
                     self._open_classes_by_route.pop(fingerprint, None)
@@ -435,6 +467,10 @@ class _RepairController:
         repair_class = details.get("repair_class") if isinstance(details, dict) else None
         if not isinstance(repair_class, str) or repair_class not in _REPAIR_DIRECTIVES:
             return
+        if repair_class in self._ANALYTICAL_RECOVERY_CLASSES:
+            self._analytical_recovery_required = True
+            self._recovery_path_found = False
+            self._recovery_recipe_found = False
 
         fingerprint = _query_route_fingerprint(arguments) if name == "query_abox" else ""
         if name == "query_abox" and fingerprint is None:

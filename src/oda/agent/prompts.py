@@ -65,7 +65,7 @@ SYSTEM_PROMPT = (
     "explicitly instead of SELECT *; derived_relation_only means stage the Model in a "
     "CTE/subquery before joining compatible derived outputs; expression_property_values_unsupported means stats/sample; "
     "relationship_join_kind_required means INNER/LEFT only; fanout_aggregate_requires_preaggregation means pre-aggregate "
-    "the root in a CTE, aggregate a child measure, or use COUNT(DISTINCT root_key); semantic_from_required means the final "
+    "the root in a CTE, aggregate a child measure, or use COUNT(DISTINCT root_key), then re-ground with find_entity_paths and get_modeled_sql_recipe before retrying; semantic_from_required means the final "
     "SELECT needs FROM Model AS alias or CTE AS alias; physical_execution_failed means simplify to a portable expression or "
     "query shape. parameter_binding_required means supply the separate parameters object; semantic_type_alignment_required means use a typed literal or portable CAST; "
     "grouping_expression_required means align SELECT expressions with GROUP BY; portable_expression_required means use an allowlisted portable form such as CONCAT instead of ||. "

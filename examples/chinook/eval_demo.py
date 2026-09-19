@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 import sqlglot
@@ -57,6 +57,9 @@ OBJECTIVE_TERMINAL_QUALITY_REQUIREMENTS: dict[str, dict[str, int | str]] = {
 class TraceQuestion:
     id: str
     question: str
+
+
+RecordEnricher = Callable[[TraceQuestion, Sequence[tuple[str, dict]]], Mapping[str, Any] | None]
 
 
 @dataclass(frozen=True)
@@ -242,18 +245,24 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
     started: dict[str, dict] = {}
     failures: list[dict] = []
 
-    completed = [
-        (index, payload.get("name"), (payload.get("result") or {}).get("ok"), payload.get("call_id"))
-        for index, (kind, payload) in enumerate(events)
-        if kind == "tool_finished"
-    ]
-
     for kind, payload in events:
         if kind == "tool_started":
             started[payload["call_id"]] = {
                 "tool": payload.get("name"),
                 "arguments": payload.get("arguments") or {},
             }
+
+    completed = [
+        (
+            index,
+            payload.get("name"),
+            (payload.get("result") or {}).get("ok"),
+            payload.get("call_id"),
+            started.get(payload.get("call_id"), {}).get("arguments") or {},
+        )
+        for index, (kind, payload) in enumerate(events)
+        if kind == "tool_finished"
+    ]
 
     for index, (kind, payload) in enumerate(events):
         if kind != "tool_finished":
@@ -269,9 +278,42 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
         tool = payload.get("name") or start.get("tool")
         identity = _request_identity(tool, start["arguments"]) if "arguments" in start else None
         later_successes = [
-            completed_id for completed_index, completed_tool, ok, completed_id in completed
+            (completed_index, completed_id, completed_arguments)
+            for completed_index, completed_tool, ok, completed_id, completed_arguments in completed
             if completed_index > index and completed_tool == tool and ok is True
         ]
+        changed_execute = [
+            (completed_index, completed_id)
+            for completed_index, completed_id, completed_arguments in later_successes
+            if tool == "query_abox"
+            and completed_arguments.get("mode", "execute") == "execute"
+            and _request_identity(tool, completed_arguments) not in {None, identity}
+        ]
+        recovery_index = changed_execute[0][0] if changed_execute else None
+        has_public_recovery_plan = recovery_index is not None and all(
+            any(
+                completed_index > index
+                and completed_index < recovery_index
+                and completed_tool == required_tool
+                and ok is True
+                for completed_index, completed_tool, ok, _, _ in completed
+            )
+            for required_tool in ("find_entity_paths", "get_modeled_sql_recipe")
+        )
+        repair_class = (error.get("details") or {}).get("repair_class")
+        needs_recipe_recovery = repair_class in {
+            "fanout_aggregate_requires_preaggregation",
+            "public_property_required",
+            "projection_alias_required",
+            "parameter_binding_required",
+            "expression_property_values_unsupported",
+        }
+        same_request_execute = any(
+            completed_arguments.get("mode", "execute") == "execute"
+            and completed_id in started
+            and _request_identity(tool, completed_arguments) == identity
+            for _, completed_id, completed_arguments in later_successes
+        )
         failures.append(
             {
                 "call_id": call_id,
@@ -280,12 +322,12 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
                 "error_code": error.get("code"),
                 "message": error.get("message"),
                 "hint": error.get("hint"),
-                "repair_class": (error.get("details") or {}).get("repair_class"),
+                "repair_class": repair_class,
                 "later_tool_success": bool(later_successes),
-                "repaired": identity is not None and any(
-                    completed_id in started
-                    and _request_identity(tool, started[completed_id]["arguments"]) == identity
-                    for completed_id in later_successes
+                "repaired": (
+                    bool(changed_execute) and has_public_recovery_plan
+                    if needs_recipe_recovery
+                    else same_request_execute
                 ),
             }
         )
@@ -443,6 +485,7 @@ def _record(
     wall_ms: float | None = None,
     chat_calls: Sequence[ChatCallMeasurement] = (),
     timed_events: Sequence[TimedTraceEvent] = (),
+    record_enricher: RecordEnricher | None = None,
 ) -> dict:
     failures = _failure_records(events)
     guards = _guard_records(events)
@@ -465,6 +508,10 @@ def _record(
             chat_calls=chat_calls,
             timed_events=timed_events,
         )
+    if record_enricher is not None:
+        enrichment = record_enricher(question, events)
+        if enrichment is not None:
+            record.update(enrichment)
     return record
 
 
@@ -476,6 +523,7 @@ def run_demo_trace(
     max_turns: int | None = None,
     agent_config: AgentConfig | None = None,
     progress: Callable[[str], None] | None = None,
+    record_enricher: RecordEnricher | None = None,
 ) -> list[dict]:
     """Run each question through a fresh DemoAgent and collect objective trace data."""
     records: list[dict] = []
@@ -505,6 +553,7 @@ def run_demo_trace(
             wall_ms=(time.perf_counter() - started) * 1000,
             chat_calls=measured_chat.calls[chat_start:],
             timed_events=collector.events,
+            record_enricher=record_enricher,
         )
         records.append(record)
         if progress is not None:
@@ -528,6 +577,7 @@ def run_demo_trace_sessions(
     max_turns: int | None = None,
     agent_config: AgentConfig | None = None,
     progress: Callable[[str], None] | None = None,
+    record_enricher: RecordEnricher | None = None,
 ) -> list[dict]:
     """Run each session with one Agent; isolate conversation state between sessions."""
     normalized: list[TraceSession] = []
@@ -576,6 +626,7 @@ def run_demo_trace_sessions(
                 wall_ms=(time.perf_counter() - started) * 1000,
                 chat_calls=measured_chat.calls[chat_start:],
                 timed_events=question_events,
+                record_enricher=record_enricher,
             )
             record["session_id"] = session.id
             record["session_question_index"] = question_index
