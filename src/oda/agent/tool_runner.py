@@ -96,6 +96,35 @@ class _QueryPreflightController:
             self._validated_queries.add(fingerprint)
 
 
+class _TruncationController:
+    """Require complete bounded analytical evidence after a truncated read."""
+
+    def __init__(self) -> None:
+        self.pending = False
+
+    def observe(self, name: str, arguments: dict, outcome: dict) -> None:
+        if name != "query_abox" or arguments.get("mode", "execute") != "execute" or not outcome.get("ok"):
+            return
+        data = outcome.get("data") or {}
+        if data.get("truncated") is True:
+            self.pending = True
+        elif self.pending and self._is_bounded_analysis(arguments.get("sql")):
+            self.pending = False
+
+    @staticmethod
+    def _is_bounded_analysis(sql: object) -> bool:
+        if not isinstance(sql, str):
+            return False
+        try:
+            statement = sqlglot.parse_one(sql, read="postgres")
+        except sqlglot_errors.SqlglotError:
+            return False
+        return statement.args.get("limit") is not None and (
+            any(isinstance(expression, sqlglot.exp.AggFunc) for expression in statement.walk())
+            or statement.find(sqlglot.exp.Order) is not None
+        )
+
+
 @dataclass(frozen=True)
 class _AnalyticalRoute:
     """One declared public route suitable for a bounded evidence query."""
@@ -812,6 +841,7 @@ def _complete_turn(
     successful_query = False
     repair_controller = _RepairController()
     preflight_controller = _QueryPreflightController()
+    truncation_controller = _TruncationController()
     analytical_plan_controller = _AnalyticalPlanController()
 
     def finish_with_outcome(kind: str) -> None:
@@ -857,6 +887,15 @@ def _complete_turn(
             return f"[chat error] {exc.message}"
         if not result.tool_calls:
             content = (result.content or "").strip()
+            if truncation_controller.pending and turn < max_turns - 1:
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "The last executed evidence result was truncated. Do not answer from incomplete rows; "
+                        "run a bounded aggregate, ranking, or segment-identification query first."
+                    ),
+                })
+                continue
             if content.startswith("[clarify]"):
                 if outcome is not None:
                     outcome["kind"] = "clarify"
@@ -955,6 +994,7 @@ def _complete_turn(
 
         for call_id, name, arguments, tool_outcome in outcomes:
             preflight_controller.observe(name, arguments, tool_outcome)
+            truncation_controller.observe(name, arguments, tool_outcome)
             analytical_plan_controller.observe(name, arguments, tool_outcome)
             repair_controller.observe(name, arguments, tool_outcome)
             if (
