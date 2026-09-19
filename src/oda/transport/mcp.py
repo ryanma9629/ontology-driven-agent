@@ -105,13 +105,20 @@ def create_mcp(
         ],
         root_model: str,
         link_path: Optional[list[str]] = None,
+        evidence_plan: Optional[dict[str, Any]] = None,
     ) -> dict:
         """Return a public Modeled SQL template for one supported query shape."""
         return invoke_tool(
             "get_modeled_sql_recipe",
-            {"recipe": recipe, "root_model": root_model, "link_path": link_path},
+            {
+                "recipe": recipe,
+                "root_model": root_model,
+                "link_path": link_path,
+                "evidence_plan": evidence_plan,
+            },
             lambda arguments: service.modeled_sql_recipe(
-                arguments["recipe"], arguments["root_model"], arguments.get("link_path")
+                arguments["recipe"], arguments["root_model"], arguments.get("link_path"),
+                arguments.get("evidence_plan"),
             ),
         )
 

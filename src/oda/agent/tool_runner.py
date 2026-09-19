@@ -6,6 +6,7 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from pydantic import ValidationError
@@ -93,6 +94,287 @@ class _QueryPreflightController:
         fingerprint = _query_preflight_fingerprint(arguments)
         if fingerprint is not None:
             self._validated_queries.add(fingerprint)
+
+
+@dataclass(frozen=True)
+class _AnalyticalRoute:
+    """One declared public route suitable for a bounded evidence query."""
+
+    root_model: str
+    models: frozenset[str]
+    hops: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True)
+class _EvidencePlan:
+    """The final-output contract declared before authoring analytical SQL."""
+
+    route: _AnalyticalRoute
+    projection_aliases: tuple[str, ...]
+    filters: tuple[tuple[str, str, str], ...]
+    result_shape: str
+    intermediate_projection_aliases: frozenset[tuple[str, ...]] = frozenset()
+
+
+class _AnalyticalPlanController:
+    """Bind cross-Model analytical evidence to one discovered public route."""
+
+    _ANALYTICAL_RECIPES = frozenset(
+        {"grouped_aggregate", "ranked_aggregate", "multi_model_aggregate", "segmented_aggregate"}
+    )
+
+    def __init__(self) -> None:
+        self._discovered_routes: set[_AnalyticalRoute] = set()
+        self._evidence_plans: set[_EvidencePlan] = set()
+
+    def guard(self, name: str, arguments: dict) -> dict | None:
+        if name != "query_abox" or arguments.get("mode", "execute") != "execute":
+            return None
+        route = self._analytical_query_route(arguments.get("sql"))
+        if route is None or any(
+            self._matches(route, plan.route) and self._matches_output(arguments.get("sql"), plan)
+            for plan in self._evidence_plans
+        ):
+            return None
+        details = {"repair_class": "analytical_plan_required"}
+        return {
+            "ok": False,
+            "error": error_payload(
+                "validation_error",
+                "cross-Model analytical evidence requires its discovered public Link path and recipe",
+                details=details,
+            ),
+        }
+
+    def observe(self, name: str, arguments: dict, outcome: dict) -> None:
+        if not outcome.get("ok"):
+            return
+        if name == "find_entity_paths":
+            self._discovered_routes.update(self._routes_from_paths(outcome.get("data")))
+            return
+        if (
+            name != "get_modeled_sql_recipe"
+            or arguments.get("recipe") not in self._ANALYTICAL_RECIPES
+        ):
+            return
+        route = self._recipe_route(arguments, outcome.get("data"))
+        plan = self._evidence_plan(arguments.get("evidence_plan"), route, outcome.get("data"))
+        if route is not None and plan is not None and route in self._discovered_routes:
+            self._evidence_plans.add(plan)
+
+    @staticmethod
+    def _routes_from_paths(data: object) -> set[_AnalyticalRoute]:
+        if not isinstance(data, dict) or not isinstance(data.get("paths"), list):
+            return set()
+        return {
+            route
+            for path in data["paths"]
+            if isinstance(path, dict)
+            for route in [_AnalyticalPlanController._route_from_hops(path.get("hops"))]
+            if route is not None
+        }
+
+    @staticmethod
+    def _recipe_route(arguments: dict, data: object) -> _AnalyticalRoute | None:
+        if not isinstance(data, dict):
+            return None
+        path_context = data.get("path_context")
+        route = (
+            _AnalyticalPlanController._route_from_hops(path_context.get("hops"))
+            if isinstance(path_context, dict)
+            else None
+        )
+        root_model = arguments.get("root_model")
+        link_path = arguments.get("link_path")
+        if (
+            route is None
+            or not isinstance(root_model, str)
+            or route.root_model != root_model
+            or not isinstance(link_path, list)
+            or tuple(link_path) != tuple(hop[1] for hop in route.hops)
+        ):
+            return None
+        return route
+
+    @staticmethod
+    def _route_from_hops(hops: object) -> _AnalyticalRoute | None:
+        if not isinstance(hops, list) or not hops or not isinstance(hops[0], dict):
+            return None
+        root_model = hops[0].get("from")
+        if not isinstance(root_model, str):
+            return None
+        models = {root_model}
+        route_hops: list[tuple[str, str, str]] = []
+        for hop in hops:
+            if not isinstance(hop, dict):
+                return None
+            source = hop.get("from")
+            target = hop.get("to")
+            link = hop.get("link")
+            if not isinstance(source, str) or not isinstance(target, str) or not isinstance(link, str):
+                return None
+            models.add(source)
+            models.add(target)
+            route_hops.append((source, link, target))
+        return _AnalyticalRoute(root_model, frozenset(models), tuple(route_hops))
+
+    @staticmethod
+    def _matches(query: _AnalyticalRoute, plan: _AnalyticalRoute) -> bool:
+        return (
+            query.models == plan.models
+            and query.hops == plan.hops
+        )
+
+    @staticmethod
+    def _evidence_plan(
+        raw: object, route: _AnalyticalRoute | None, recipe_data: object
+    ) -> _EvidencePlan | None:
+        if route is None or not isinstance(raw, dict):
+            return None
+        root_grain = raw.get("root_grain")
+        aliases = raw.get("final_projection_aliases")
+        filters = raw.get("filters")
+        result_shape = raw.get("result_shape")
+        if (
+            root_grain != route.root_model
+            or not isinstance(aliases, list)
+            or not aliases
+            or not all(isinstance(alias, str) and alias for alias in aliases)
+            or len(set(aliases)) != len(aliases)
+            or not isinstance(filters, list)
+            or result_shape not in {"scalar", "bounded_rows"}
+        ):
+            return None
+        normalized_filters: list[tuple[str, str, str]] = []
+        for item in filters:
+            if not isinstance(item, dict):
+                return None
+            property_name, operator, parameter = (
+                item.get("property"), item.get("operator"), item.get("parameter")
+            )
+            if not all(isinstance(value, str) for value in (property_name, operator, parameter)):
+                return None
+            normalized_filters.append((property_name, operator, parameter))
+        intermediate_aliases: set[tuple[str, ...]] = set()
+        if isinstance(recipe_data, dict) and isinstance(recipe_data.get("stages"), list):
+            for stage in recipe_data["stages"]:
+                columns = stage.get("output_columns") if isinstance(stage, dict) else None
+                if isinstance(columns, list) and columns and all(
+                    isinstance(column, str) and column for column in columns
+                ):
+                    intermediate_aliases.add(tuple(columns))
+        return _EvidencePlan(
+            route,
+            tuple(aliases),
+            tuple(normalized_filters),
+            result_shape,
+            frozenset(intermediate_aliases),
+        )
+
+    @staticmethod
+    def _matches_output(sql: object, plan: _EvidencePlan) -> bool:
+        if not isinstance(sql, str):
+            return False
+        try:
+            statement = sqlglot.parse_one(sql, read="postgres")
+        except sqlglot_errors.SqlglotError:
+            return False
+        aliases = tuple(expression.alias_or_name for expression in statement.expressions)
+        if aliases in plan.intermediate_projection_aliases:
+            return statement.args.get("limit") is not None
+        if aliases != plan.projection_aliases:
+            return False
+        if not set(plan.filters) <= _AnalyticalPlanController._filter_terms(statement):
+            return False
+        if plan.result_shape == "scalar":
+            return (
+                statement.find(sqlglot.exp.Group) is None
+                and any(isinstance(expression, sqlglot.exp.AggFunc) for expression in statement.expressions)
+            )
+        return statement.args.get("limit") is not None
+
+    @staticmethod
+    def _filter_terms(statement: sqlglot.exp.Expression) -> set[tuple[str, str, str]]:
+        operators = {sqlglot.exp.EQ: "=", sqlglot.exp.NEQ: "!=", sqlglot.exp.LT: "<",
+                     sqlglot.exp.LTE: "<=", sqlglot.exp.GT: ">", sqlglot.exp.GTE: ">="}
+        inverse = {"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+        terms: set[tuple[str, str, str]] = set()
+        predicates = (*statement.find_all(sqlglot.exp.Where), *statement.find_all(sqlglot.exp.Having))
+        for predicate in predicates:
+            for expression in predicate.walk():
+                operator = operators.get(type(expression))
+                if operator is None:
+                    continue
+                for column, value, comparison in ((expression.left, expression.right, operator),
+                                                   (expression.right, expression.left, inverse[operator])):
+                    if isinstance(column, sqlglot.exp.Column):
+                        rendered = value.sql(dialect="postgres")
+                        if isinstance(value, sqlglot.exp.Placeholder) and value.name:
+                            terms.add((column.name, comparison, value.name))
+                            continue
+                        if rendered.startswith(":") and len(rendered) > 1:
+                            terms.add((column.name, comparison, rendered[1:]))
+        return terms
+
+    @staticmethod
+    def _analytical_query_route(sql: object) -> _AnalyticalRoute | None:
+        if not isinstance(sql, str) or not sql.strip():
+            return None
+        try:
+            statement = sqlglot.parse_one(sql, read="postgres")
+        except sqlglot_errors.SqlglotError:
+            return None
+
+        cte_names = {
+            cte.alias_or_name
+            for cte in statement.find_all(sqlglot.exp.CTE)
+            if cte.alias_or_name
+        }
+        tables = [
+            table
+            for table in statement.find_all(sqlglot.exp.Table)
+            if table.name not in cte_names
+        ]
+        models = frozenset(table.name for table in tables)
+        if len(models) < 2 or not _AnalyticalPlanController._is_analytical(statement):
+            return None
+        hops = _AnalyticalPlanController._canonical_hops(statement, tables)
+        return _AnalyticalRoute(tables[0].name, models, hops)
+
+    @staticmethod
+    def _canonical_hops(
+        statement: sqlglot.exp.Expression, tables: list[sqlglot.exp.Table]
+    ) -> tuple[tuple[str, str, str], ...]:
+        aliases = {
+            table.alias_or_name: table.name
+            for table in tables
+            if table.alias_or_name
+        }
+        hops: list[tuple[str, str, str]] = []
+        for join in statement.find_all(sqlglot.exp.Join):
+            predicate = join.args.get("on")
+            if predicate is None:
+                continue
+            for equality in predicate.find_all(sqlglot.exp.EQ):
+                left, right = equality.left, equality.right
+                if not isinstance(left, sqlglot.exp.Column) or not isinstance(right, sqlglot.exp.Column):
+                    continue
+                source, relation = (left, right) if left.table else (right, left)
+                if source.table not in aliases or relation.table or relation.name not in aliases:
+                    continue
+                hops.append((aliases[source.table], source.name, aliases[relation.name]))
+                break
+        return tuple(hops)
+
+    @staticmethod
+    def _is_analytical(statement: sqlglot.exp.Expression) -> bool:
+        if any(isinstance(expression, sqlglot.exp.AggFunc) for expression in statement.walk()):
+            return True
+        if any(isinstance(expression, sqlglot.exp.Div) for expression in statement.walk()):
+            return True
+        if statement.find(sqlglot.exp.Order) is not None and statement.find(sqlglot.exp.Limit) is not None:
+            return True
+        return statement.find(sqlglot.exp.Extract) is not None
 
 
 class _RepairController:
@@ -277,11 +559,19 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
         elif name == "get_modeled_sql_recipe":
             link_path = arguments.get("link_path")
             if link_path is None:
-                data = service.modeled_sql_recipe(arguments["recipe"], arguments["root_model"])
+                if arguments.get("evidence_plan") is None:
+                    data = service.modeled_sql_recipe(arguments["recipe"], arguments["root_model"])
+                else:
+                    data = service.modeled_sql_recipe(
+                        arguments["recipe"], arguments["root_model"], evidence_plan=arguments["evidence_plan"]
+                    )
             else:
-                data = service.modeled_sql_recipe(
-                    arguments["recipe"], arguments["root_model"], link_path
-                )
+                if arguments.get("evidence_plan") is None:
+                    data = service.modeled_sql_recipe(arguments["recipe"], arguments["root_model"], link_path)
+                else:
+                    data = service.modeled_sql_recipe(
+                        arguments["recipe"], arguments["root_model"], link_path, arguments["evidence_plan"]
+                    )
         elif name == "query_abox":
             data = service.query(
                 arguments["sql"],
@@ -486,6 +776,7 @@ def _complete_turn(
     successful_query = False
     repair_controller = _RepairController()
     preflight_controller = _QueryPreflightController()
+    analytical_plan_controller = _AnalyticalPlanController()
 
     def finish_with_outcome(kind: str) -> None:
         if trace is None or not failed_tools:
@@ -581,6 +872,10 @@ def _complete_turn(
         guarded: list[tuple[str, str, dict, dict]] = []
         runnable: list[tuple[str, str, dict]] = []
         for call_id, name, arguments in parsed:
+            plan_outcome = analytical_plan_controller.guard(name, arguments)
+            if plan_outcome is not None:
+                guarded.append((call_id, name, arguments, plan_outcome))
+                continue
             routed_arguments = preflight_controller.route(name, arguments)
             guarded_outcome = repair_controller.guard(name, routed_arguments)
             if guarded_outcome is None:
@@ -624,6 +919,7 @@ def _complete_turn(
 
         for call_id, name, arguments, tool_outcome in outcomes:
             preflight_controller.observe(name, arguments, tool_outcome)
+            analytical_plan_controller.observe(name, arguments, tool_outcome)
             repair_controller.observe(name, arguments, tool_outcome)
             if (
                 name == "query_abox"

@@ -388,9 +388,11 @@ class OdaService:
         recipe: str,
         root_model: str,
         link_path: list[str] | None = None,
+        evidence_plan: dict[str, Any] | None = None,
     ) -> dict:
         """Return one supported authoring shape grounded in a public root Model."""
-        return self._authoring.recipe(recipe, root_model, link_path)
+        result = self._authoring.recipe(recipe, root_model, link_path)
+        return {**result, "evidence_plan": evidence_plan} if evidence_plan is not None else result
 
     # -- query ----------------------------------------------------------
 

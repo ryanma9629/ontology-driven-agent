@@ -44,6 +44,19 @@ class ExpandRequest(ToolRequest):
     kind: OntologyKind | None = None
 
 
+class EvidenceFilter(ToolRequest):
+    property: str
+    operator: Literal["=", "!=", "<>", "<", "<=", ">", ">="]
+    parameter: str
+
+
+class EvidencePlan(ToolRequest):
+    root_grain: str
+    final_projection_aliases: list[str] = Field(min_length=1)
+    filters: list[EvidenceFilter] = Field(default_factory=list)
+    result_shape: Literal["scalar", "bounded_rows"]
+
+
 class ModeledSqlRecipeRequest(ToolRequest):
     recipe: Literal[
         "row_lookup", "grouped_aggregate", "ranked_aggregate", "multi_model_aggregate",
@@ -51,6 +64,7 @@ class ModeledSqlRecipeRequest(ToolRequest):
     ]
     root_model: str
     link_path: list[str] | None = None
+    evidence_plan: EvidencePlan | None = None
 
 
 class QueryRequest(ToolRequest):
@@ -232,7 +246,10 @@ def create_app(registry: TenantRegistry) -> FastAPI:
         return invoke_tool(
             request,
             "get_modeled_sql_recipe",
-            lambda service: service.modeled_sql_recipe(req.recipe, req.root_model, req.link_path),
+            lambda service: service.modeled_sql_recipe(
+                req.recipe, req.root_model, req.link_path,
+                req.evidence_plan.model_dump() if req.evidence_plan else None,
+            ),
         )
 
     @app.post("/tools/query_abox", response_model=QueryToolResult)

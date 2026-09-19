@@ -253,6 +253,7 @@ class ModeledSqlAuthoring:
                 ),
                 "max_segments": 3,
                 "max_result_rows": 20,
+                "output_columns": ["detail_value", "metric"],
                 "requires": "Use one segment_value returned by identify_segments.",
             },
         ]

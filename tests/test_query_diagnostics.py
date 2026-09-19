@@ -7,7 +7,10 @@ from oda.errors import OdaError
 from oda.transport.rest.envelope import guard
 
 
-@pytest.mark.parametrize("repair_class", ["canonical_link_required", "schema_mapping_required"])
+@pytest.mark.parametrize(
+    "repair_class",
+    ["canonical_link_required", "schema_mapping_required", "analytical_plan_required"],
+)
 def test_public_and_demo_errors_share_stateless_requirements(repair_class):
     class Service:
         def query(self, *args, **kwargs):

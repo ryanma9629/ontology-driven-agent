@@ -204,6 +204,13 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
             return httpx.Response(
                 200,
                 json=_tool_call_response(
+                    [{"name": "find_entity_paths", "arguments": {"concept_a": "Customer", "concept_b": "Genre"}}]
+                ),
+            )
+        if len(requests) == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
                     [
                         {
                             "name": "get_modeled_sql_recipe",
@@ -211,12 +218,18 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
                                 "recipe": "segmented_aggregate",
                                 "root_model": "Customer",
                                 "link_path": ["invoices", "lines", "track", "genre"],
+                                "evidence_plan": {
+                                    "root_grain": "Customer",
+                                    "final_projection_aliases": ["segment_value", "metric"],
+                                    "filters": [],
+                                    "result_shape": "bounded_rows",
+                                },
                             },
                         }
                     ]
                 ),
             )
-        if len(requests) == 2:
+        if len(requests) == 3:
             recipe = json.loads(
                 [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
             )
@@ -229,7 +242,7 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
                     [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
                 ),
             )
-        if len(requests) == 3:
+        if len(requests) == 4:
             preflight = json.loads(
                 [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
             )
@@ -240,7 +253,7 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
                     [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
                 ),
             )
-        if len(requests) == 4:
+        if len(requests) == 5:
             aggregate = json.loads(
                 [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
             )
@@ -260,7 +273,7 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
                     ]
                 ),
             )
-        if len(requests) == 5:
+        if len(requests) == 6:
             preflight = json.loads(
                 [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
             )
@@ -294,6 +307,7 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
     assert answer == "Rock is the leading segment."
     started = [payload for kind, payload in events if kind == "tool_started"]
     assert [(payload["name"], payload["arguments"].get("mode")) for payload in started] == [
+        ("find_entity_paths", None),
         ("get_modeled_sql_recipe", None),
         ("query_abox", "validate"),
         ("query_abox", "execute"),
@@ -301,10 +315,10 @@ def test_segmented_aggregate_recipe_bounds_multi_model_analysis_in_one_agent_pla
         ("query_abox", "execute"),
     ]
     finished = [payload for kind, payload in events if kind == "tool_finished"]
-    assert finished[1]["service_events"] == []
-    assert len(finished[2]["service_events"]) == 1
-    assert finished[3]["service_events"] == []
-    assert len(finished[4]["service_events"]) == 1
+    assert finished[2]["service_events"] == []
+    assert len(finished[3]["service_events"]) == 1
+    assert finished[4]["service_events"] == []
+    assert len(finished[5]["service_events"]) == 1
 
 
 def test_root_measure_recipe_counts_an_invoice_once_per_related_group(service) -> None:
@@ -320,14 +334,25 @@ def test_root_measure_recipe_counts_an_invoice_once_per_related_group(service) -
         requests.append(body)
         if len(requests) == 1:
             return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Invoice", "concept_b": "Genre"},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
                 "name": "get_modeled_sql_recipe",
                 "arguments": {
                     "recipe": "multi_model_aggregate",
                     "root_model": "Invoice",
                     "link_path": ["lines", "track", "genre"],
+                    "evidence_plan": {
+                        "root_grain": "Invoice",
+                        "final_projection_aliases": ["group_value", "metric"],
+                        "filters": [{"property": "invoice_id", "operator": "=", "parameter": "invoice_id"}],
+                        "result_shape": "bounded_rows",
+                    },
                 },
             }]))
-        if len(requests) == 2:
+        if len(requests) == 3:
             recipe = json.loads(
                 [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
             )["data"]
@@ -348,11 +373,11 @@ def test_root_measure_recipe_counts_an_invoice_once_per_related_group(service) -
                 "name": "query_abox",
                 "arguments": {"sql": query_sql, "parameters": parameters},
             }]))
-        if len(requests) == 3:
+        if len(requests) == 4:
             preflight = json.loads(
                 [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
             )
-            assert preflight.get("data", {}).get("mode") == "validate", preflight
+            assert preflight["data"]["mode"] == "validate"
             return httpx.Response(200, json=_tool_call_response([{
                 "name": "query_abox",
                 "arguments": {"sql": query_sql, "parameters": parameters},
@@ -373,9 +398,348 @@ def test_root_measure_recipe_counts_an_invoice_once_per_related_group(service) -
     assert answer == "Rock receives the invoice total once."
     started = [payload for kind, payload in events if kind == "tool_started"]
     assert [(payload["name"], payload["arguments"].get("mode")) for payload in started] == [
+        ("find_entity_paths", None),
         ("get_modeled_sql_recipe", None),
         ("query_abox", "validate"),
         ("query_abox", "execute"),
+    ]
+
+
+def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(service) -> None:
+    """The Reference Agent must plan a cross-Model aggregate before executing it."""
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country,
+               SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 2:
+            blocked = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert blocked["ok"] is False
+            assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "find_entity_paths", "arguments": {"concept_a": "Customer", "concept_b": "Invoice"}}]
+                ),
+            )
+        if len(requests) == 3:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{
+                        "name": "get_modeled_sql_recipe",
+                        "arguments": {
+                            "recipe": "multi_model_aggregate",
+                            "root_model": "Customer",
+                            "link_path": ["invoices"],
+                            "evidence_plan": {
+                                "root_grain": "Customer",
+                                "final_projection_aliases": ["country", "sales"],
+                                "filters": [],
+                                "result_shape": "bounded_rows",
+                            },
+                        },
+                    }]
+                ),
+            )
+        if len(requests) == 4:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 5:
+            preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert preflight["ok"] is True
+            assert preflight["data"]["mode"] == "validate"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        result = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert result["ok"] is True
+        assert result["data"]["metadata"]["columns"] == [
+            {"name": "country", "type": "string"},
+            {"name": "sales", "type": "decimal"},
+        ]
+        return httpx.Response(200, json=_content_response("United States has the highest sales."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which customer countries have the highest sales?") == "United States has the highest sales."
+    assert agent.last_outcome == "answer"
+    assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
+        ("query_abox", False),
+        ("find_entity_paths", True),
+        ("get_modeled_sql_recipe", True),
+        ("query_abox", True),
+        ("query_abox", True),
+    ]
+
+
+def test_cte_cross_model_aggregate_requires_its_own_analytical_plan(service) -> None:
+    """A CTE changes query shape, not the public route required for evidence."""
+    requests: list[dict] = []
+    sql = """
+        WITH country_sales AS (
+          SELECT customer.country AS country,
+                 SUM(invoice.total) AS sales
+          FROM Customer AS customer
+          JOIN Invoice AS invoice ON customer.invoices = invoice
+          GROUP BY customer.country
+        )
+        SELECT country_sales.country AS country,
+               country_sales.sales AS sales
+        FROM country_sales AS country_sales
+        ORDER BY country_sales.sales DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            blocked = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": {
+                        "root_grain": "Customer",
+                        "final_projection_aliases": ["country", "sales"],
+                        "filters": [],
+                        "result_shape": "bounded_rows",
+                    },
+                },
+            }]))
+        if len(requests) < 6:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        return httpx.Response(200, json=_content_response("United States leads sales."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which countries lead sales?") == "United States leads sales."
+    assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
+        ("query_abox", False),
+        ("find_entity_paths", True),
+        ("get_modeled_sql_recipe", True),
+        ("query_abox", True),
+        ("query_abox", True),
+    ]
+
+
+def test_analytical_plan_does_not_unlock_an_unrelated_model_route(service) -> None:
+    """A discovered Customer route must not authorize an Artist aggregate."""
+    requests: list[dict] = []
+    sql = """
+        SELECT artist.name AS artist_name,
+               COUNT(album.album_id) AS album_count
+        FROM Artist AS artist
+        JOIN Album AS album ON artist.albums = album
+        GROUP BY artist.name
+        ORDER BY album_count DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": {
+                        "root_grain": "Customer",
+                        "final_projection_aliases": ["country", "sales"],
+                        "filters": [],
+                        "result_shape": "bounded_rows",
+                    },
+                },
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        blocked = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+        return httpx.Response(200, json=_content_response("Need the Artist-to-Album route."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which artists have the most albums?") == "Need the Artist-to-Album route."
+    assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
+        ("find_entity_paths", True),
+        ("get_modeled_sql_recipe", True),
+        ("query_abox", False),
+    ]
+
+
+def test_analytical_plan_accepts_a_declared_link_regardless_of_sql_table_order() -> None:
+    """A Link source may appear on either side of the SQL JOIN."""
+    from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _EvidencePlan
+
+    controller = _AnalyticalPlanController()
+    route = _AnalyticalRoute(
+        "Customer",
+        frozenset({"Customer", "Invoice"}),
+        (("Customer", "invoices", "Invoice"),),
+    )
+    controller._evidence_plans.add(  # noqa: SLF001 - regression-test the execution guard state
+        _EvidencePlan(route, ("country", "sales"), (), "bounded_rows")
+    )
+    sql = """
+        SELECT customer.country AS country,
+               SUM(invoice.total) AS sales
+        FROM Invoice AS invoice
+        JOIN Customer AS customer ON customer.invoices = invoice
+        GROUP BY customer.country
+        LIMIT 10
+    """
+
+    assert controller.guard("query_abox", {"sql": sql}) is None
+
+
+def test_analytical_plan_rejects_an_extra_diagnostic_projection() -> None:
+    """Only the plan's final output contract may reach executed evidence."""
+    from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _EvidencePlan
+
+    route = _AnalyticalRoute(
+        "Customer",
+        frozenset({"Customer", "Invoice"}),
+        (("Customer", "invoices", "Invoice"),),
+    )
+    controller = _AnalyticalPlanController()
+    controller._evidence_plans.add(  # noqa: SLF001 - regression-test the execution guard state
+        _EvidencePlan(route, ("country", "sales"), (), "bounded_rows")
+    )
+    sql = """
+        SELECT customer.country AS country,
+               customer.customer_id AS diagnostic_customer_id,
+               SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country, customer.customer_id
+        LIMIT 10
+    """
+
+    blocked = controller.guard("query_abox", {"sql": sql})
+
+    assert blocked is not None
+    assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+
+
+def test_cross_model_ratio_ranking_and_time_queries_require_an_analytical_plan() -> None:
+    """Every supported analytical shape is gated before A-Box preflight or execution."""
+    from oda.agent.tool_runner import _AnalyticalPlanController
+
+    controller = _AnalyticalPlanController()
+    statements = [
+        """
+            SELECT customer.country AS country, invoice.total / 100 AS ratio
+            FROM Customer AS customer
+            JOIN Invoice AS invoice ON customer.invoices = invoice
+            LIMIT 10
+        """,
+        """
+            SELECT customer.country AS country, invoice.total AS sales
+            FROM Customer AS customer
+            JOIN Invoice AS invoice ON customer.invoices = invoice
+            ORDER BY sales DESC
+            LIMIT 10
+        """,
+        """
+            SELECT customer.country AS country,
+                   EXTRACT(YEAR FROM invoice.invoice_date) AS year
+            FROM Customer AS customer
+            JOIN Invoice AS invoice ON customer.invoices = invoice
+            LIMIT 10
+        """,
+    ]
+
+    for sql in statements:
+        blocked = controller.guard("query_abox", {"sql": sql})
+        assert blocked is not None
+        assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+
+
+def test_single_model_aggregate_does_not_require_an_analytical_path_plan(service) -> None:
+    """A bounded aggregate over one Semantic Model retains the ordinary query flow."""
+    requests: list[dict] = []
+    sql = """
+        SELECT SUM(invoice.total) AS sales
+        FROM Invoice AS invoice
+        LIMIT 1
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) < 3:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("Customer 1 has the highest sales."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which customer has the highest sales?") == "Customer 1 has the highest sales."
+    assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
+        ("query_abox", True),
+        ("query_abox", True),
     ]
 
 
@@ -902,10 +1266,42 @@ def test_preflight_preserves_advanced_multi_model_analysis(service) -> None:
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                    [{
+                        "name": "find_entity_paths",
+                        "arguments": {"concept_a": "Artist", "concept_b": "Album"},
+                    }]
                 ),
             )
         if len(requests) == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{
+                        "name": "get_modeled_sql_recipe",
+                        "arguments": {
+                        "recipe": "ranked_aggregate",
+                        "root_model": "Artist",
+                        "link_path": ["albums"],
+                        "evidence_plan": {
+                            "root_grain": "Artist",
+                            "final_projection_aliases": [
+                                "artist_id", "artist_name", "album_count", "album_rank",
+                            ],
+                            "filters": [],
+                            "result_shape": "bounded_rows",
+                        },
+                        },
+                    }]
+                ),
+            )
+        if len(requests) == 3:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 4:
             preflight = json.loads(
                 [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
             )
@@ -930,7 +1326,12 @@ def test_preflight_preserves_advanced_multi_model_analysis(service) -> None:
 
     assert answer == "Top artists are available."
     started = [payload for kind, payload in events if kind == "tool_started"]
-    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "execute"]
+    assert [(payload["name"], payload["arguments"].get("mode")) for payload in started] == [
+        ("find_entity_paths", None),
+        ("get_modeled_sql_recipe", None),
+        ("query_abox", "validate"),
+        ("query_abox", "execute"),
+    ]
 
 
 def test_max_turns_stops_runaway_loop(service) -> None:

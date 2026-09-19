@@ -154,8 +154,82 @@
     {
       "name": "get_modeled_sql_recipe",
       "summary": "Return one supported Modeled SQL authoring shape for a public root Model.",
-      "when_to_use": "Use after T-Box discovery when you know whether the question is a lookup, aggregate, ranking, EXISTS, or NOT EXISTS query and need a safe structural template. For a multi-Model aggregate or segmented analysis, first call find_entity_paths, then pass its ordered public Link names as link_path. segmented_aggregate returns a bounded aggregate stage plus an optional drill-down stage for at most three returned segments.",
+      "when_to_use": "Use after T-Box discovery when you know whether the question is a lookup, aggregate, ranking, EXISTS, or NOT EXISTS query and need a safe structural template. For a multi-Model aggregate or segmented analysis, first call find_entity_paths, then pass its ordered public Link names as link_path and an evidence_plan declaring root_grain, final_projection_aliases, filters, and scalar or bounded result_shape. segmented_aggregate returns a bounded aggregate stage plus an optional drill-down stage for at most three returned segments.",
       "input_schema": {
+        "$defs": {
+          "EvidenceFilter": {
+            "additionalProperties": false,
+            "properties": {
+              "property": {
+                "title": "Property",
+                "type": "string"
+              },
+              "operator": {
+                "enum": [
+                  "=",
+                  "!=",
+                  "<>",
+                  "<",
+                  "<=",
+                  ">",
+                  ">="
+                ],
+                "title": "Operator",
+                "type": "string"
+              },
+              "parameter": {
+                "title": "Parameter",
+                "type": "string"
+              }
+            },
+            "required": [
+              "property",
+              "operator",
+              "parameter"
+            ],
+            "title": "EvidenceFilter",
+            "type": "object"
+          },
+          "EvidencePlan": {
+            "additionalProperties": false,
+            "properties": {
+              "root_grain": {
+                "title": "Root Grain",
+                "type": "string"
+              },
+              "final_projection_aliases": {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Final Projection Aliases",
+                "type": "array"
+              },
+              "filters": {
+                "items": {
+                  "$ref": "#/$defs/EvidenceFilter"
+                },
+                "title": "Filters",
+                "type": "array"
+              },
+              "result_shape": {
+                "enum": [
+                  "scalar",
+                  "bounded_rows"
+                ],
+                "title": "Result Shape",
+                "type": "string"
+              }
+            },
+            "required": [
+              "root_grain",
+              "final_projection_aliases",
+              "result_shape"
+            ],
+            "title": "EvidencePlan",
+            "type": "object"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "recipe": {
@@ -189,6 +263,17 @@
             ],
             "default": null,
             "title": "Link Path"
+          },
+          "evidence_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EvidencePlan"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

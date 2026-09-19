@@ -7,6 +7,10 @@ REPAIR_DIRECTIVES = {
         "Pre-aggregate by the root key in a CTE, aggregate a child measure, or use "
         "COUNT(DISTINCT root_key) before the to-many Link fan-out."
     ),
+    "analytical_plan_required": (
+        "For this cross-Model analysis, call find_entity_paths for the relevant Models, then "
+        "get_modeled_sql_recipe with that exact public Link path before retrying the final evidence query."
+    ),
     "semantic_from_required": (
         "Give the final SELECT a FROM semantic Model AS alias or CTE AS alias; scalar subqueries "
         "alone are not a valid query root."
@@ -64,4 +68,3 @@ def repair_requirements(details: dict | None) -> dict | None:
         "max_equivalent_retries": 0 if repair_class == "schema_mapping_required" else 1,
         "next_step": REPAIR_DIRECTIVES[repair_class],
     }
-
