@@ -1051,6 +1051,231 @@ def test_unvalidated_query_execution_is_static_preflight_only(service, sql, repa
     assert finished["service_events"] == []
 
 
+def test_simple_property_correction_is_not_blocked_as_analytical_recovery(service) -> None:
+    """A local public-Property correction remains a normal preflight-and-execute flow."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    invalid_sql = "SELECT i.nope AS nope FROM Invoice AS i LIMIT 1"
+    corrected_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            sql = invalid_sql
+        else:
+            sql = corrected_sql
+        if len(requests) <= 3:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("Invoice 1 is available."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("show one invoice")
+
+    assert answer == "Invoice 1 is available."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "validate", "execute"]
+    finished = [payload for kind, payload in events if kind == "tool_finished"]
+    assert finished[0]["result"]["error"]["details"]["repair_class"] == "public_property_required"
+    assert [payload["result"]["ok"] for payload in finished[1:]] == [True, True]
+
+
+def test_expression_property_values_recovery_uses_stats_before_simple_evidence(service, monkeypatch) -> None:
+    """An unsupported values profile is repaired through stats, not an analytical recipe."""
+    from oda.errors import OdaError
+
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = "SELECT SUM(i.total) AS total FROM Invoice AS i LIMIT 1"
+
+    def values_unsupported(*_args, **_kwargs):
+        raise OdaError(
+            "validation_error",
+            "values inspection is unsupported for an expression Property",
+            hint="Use stats or sample instead.",
+            details={"repair_class": "expression_property_values_unsupported"},
+        )
+
+    monkeypatch.setattr(service, "profile_property_values", values_unsupported)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "inspect_abox", "arguments": {"mode": "values", "concept": "Invoice", "property": "total"}}]
+                ),
+            )
+        if len(requests) == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "inspect_abox", "arguments": {"mode": "stats", "concept": "Invoice", "property": "total"}}]
+                ),
+            )
+        if len(requests) <= 4:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("The total is available."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("inspect invoice total")
+
+    assert answer == "The total is available."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [(payload["name"], payload["arguments"].get("mode")) for payload in started] == [
+        ("inspect_abox", "values"),
+        ("inspect_abox", "stats"),
+        ("query_abox", "validate"),
+        ("query_abox", "execute"),
+    ]
+
+
+def test_analytical_property_recovery_requires_and_accepts_its_own_route(service) -> None:
+    """A corrected analytical query runs only after its matching public re-grounding."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["country", "sales"],
+        "filters": [],
+        "result_shape": "bounded_rows",
+    }
+    invalid_sql = """
+        SELECT customer.nope AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.nope
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+    corrected_sql = """
+        SELECT customer.country AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+
+    def path_call() -> dict:
+        return {"name": "find_entity_paths", "arguments": {"concept_a": "Customer", "concept_b": "Invoice"}}
+
+    def recipe_call() -> dict:
+        return {
+            "name": "get_modeled_sql_recipe",
+            "arguments": {
+                "recipe": "multi_model_aggregate",
+                "root_model": "Customer",
+                "link_path": ["invoices"],
+                "evidence_plan": plan,
+            },
+        }
+
+    def query_call(sql: str) -> dict:
+        return {"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        calls = [path_call(), recipe_call(), query_call(invalid_sql), path_call(), recipe_call(), query_call(corrected_sql), query_call(corrected_sql)]
+        if len(requests) <= len(calls):
+            return httpx.Response(200, json=_tool_call_response([calls[len(requests) - 1]]))
+        return httpx.Response(200, json=_content_response("United States has the highest sales."))
+
+    answer = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    ).run("Which customer countries have the highest sales?")
+
+    assert answer == "United States has the highest sales."
+    finished = [payload for kind, payload in events if kind == "tool_finished"]
+    assert finished[2]["result"]["error"]["details"]["repair_class"] == "public_property_required"
+    assert [payload["result"]["ok"] for payload in finished[3:]] == [True, True, True, True]
+    query_starts = [payload for kind, payload in events if kind == "tool_started" and payload["name"] == "query_abox"]
+    assert [payload["arguments"]["mode"] for payload in query_starts] == ["validate", "validate", "execute"]
+
+
+def test_recovery_grounding_is_bound_to_the_failed_analytical_route() -> None:
+    """A route recovered for another analysis cannot unlock the failed route."""
+    from oda.agent.tool_runner import _RepairController
+
+    failed_sql = """
+        SELECT customer.nope AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.nope
+        LIMIT 10
+    """
+    controller = _RepairController()
+    controller.observe(
+        "query_abox",
+        {"sql": failed_sql, "parameters": {}, "mode": "validate"},
+        {
+            "ok": False,
+            "error": {
+                "code": "validation_error",
+                "details": {"repair_class": "public_property_required"},
+            },
+        },
+    )
+    other_hops = [{"from": "Artist", "link": "albums", "to": "Album"}]
+    controller.observe(
+        "find_entity_paths",
+        {"concept_a": "Artist", "concept_b": "Album"},
+        {"ok": True, "data": {"paths": [{"hops": other_hops}]}},
+    )
+    controller.observe(
+        "get_modeled_sql_recipe",
+        {"recipe": "multi_model_aggregate", "root_model": "Artist", "link_path": ["albums"]},
+        {"ok": True, "data": {"path_context": {"hops": other_hops}}},
+    )
+
+    blocked = controller.guard(
+        "query_abox", {"sql": failed_sql, "parameters": {}, "mode": "validate"}
+    )
+
+    assert blocked is not None
+    assert blocked["error"]["details"]["repair_class"] == "strategy_reset_required"
+
+
+def test_scalar_percentage_evidence_plan_accepts_an_aliased_ratio() -> None:
+    """A scalar percentage is an aggregate even when its top-level expression is an alias."""
+    from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _EvidencePlan
+
+    route = _AnalyticalRoute(
+        "Customer",
+        frozenset({"Customer", "Invoice"}),
+        (("Customer", "invoices", "Invoice"),),
+    )
+    controller = _AnalyticalPlanController()
+    controller._evidence_plans.add(  # noqa: SLF001 - exercise the execution-plan contract
+        _EvidencePlan(route, ("percentage",), (), "scalar")
+    )
+    sql = """
+        SELECT 100 * SUM(invoice.total) / SUM(invoice.total) AS percentage
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+    """
+
+    assert controller.guard("query_abox", {"sql": sql}) is None
+
+
 def test_matching_static_preflight_permits_one_abox_execution(service) -> None:
     """A valid preflight authorizes only the matching later execution request."""
     events: list[tuple[str, dict]] = []

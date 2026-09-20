@@ -27,8 +27,10 @@ if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from oda.agent import ChatClient, ChatResult, ChatUsage, Conversation, DemoAgent  # noqa: E402
+from oda.agent.tool_runner import is_cross_model_analytical_query  # noqa: E402
 from oda.application.service import OdaService  # noqa: E402
 from oda.errors import OdaError  # noqa: E402
+from oda.query_diagnostics import ANALYTICAL_QUERY_RECOVERY_CLASSES  # noqa: E402
 from oda.context.recall.factory import embedder_from_env  # noqa: E402
 from oda.runtime.config import AgentConfig, load_config  # noqa: E402
 from oda.transport.rest.contracts import TOOL_CONTRACTS  # noqa: E402
@@ -276,7 +278,8 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
             continue
         start = started.get(call_id, {})
         tool = payload.get("name") or start.get("tool")
-        identity = _request_identity(tool, start["arguments"]) if "arguments" in start else None
+        failed_arguments = start.get("arguments") or {}
+        identity = _request_identity(tool, failed_arguments)
         later_successes = [
             (completed_index, completed_id, completed_arguments)
             for completed_index, completed_tool, ok, completed_id, completed_arguments in completed
@@ -301,34 +304,45 @@ def _failure_records(events: list[tuple[str, dict]]) -> list[dict]:
             for required_tool in ("find_entity_paths", "get_modeled_sql_recipe")
         )
         repair_class = (error.get("details") or {}).get("repair_class")
-        needs_recipe_recovery = repair_class in {
-            "fanout_aggregate_requires_preaggregation",
-            "public_property_required",
-            "projection_alias_required",
-            "parameter_binding_required",
-            "expression_property_values_unsupported",
-        }
+        needs_recipe_recovery = (
+            tool == "query_abox"
+            and repair_class in ANALYTICAL_QUERY_RECOVERY_CLASSES
+            and is_cross_model_analytical_query(failed_arguments.get("sql"))
+        )
+        inspection_fallback = any(
+            completed_index > index
+            and completed_tool == "inspect_abox"
+            and ok is True
+            and completed_arguments.get("mode") in {"stats", "sample"}
+            and completed_arguments.get("concept") == failed_arguments.get("concept")
+            and completed_arguments.get("property") == failed_arguments.get("property")
+            for completed_index, completed_tool, ok, _, completed_arguments in completed
+        )
         same_request_execute = any(
             completed_arguments.get("mode", "execute") == "execute"
             and completed_id in started
             and _request_identity(tool, completed_arguments) == identity
             for _, completed_id, completed_arguments in later_successes
         )
+        if needs_recipe_recovery:
+            repaired = bool(changed_execute) and has_public_recovery_plan
+        elif repair_class == "expression_property_values_unsupported":
+            repaired = inspection_fallback
+        elif repair_class in ANALYTICAL_QUERY_RECOVERY_CLASSES:
+            repaired = bool(changed_execute)
+        else:
+            repaired = same_request_execute
         failures.append(
             {
                 "call_id": call_id,
                 "tool": tool,
-                "arguments": start.get("arguments") or {},
+                "arguments": failed_arguments,
                 "error_code": error.get("code"),
                 "message": error.get("message"),
                 "hint": error.get("hint"),
                 "repair_class": repair_class,
                 "later_tool_success": bool(later_successes),
-                "repaired": (
-                    bool(changed_execute) and has_public_recovery_plan
-                    if needs_recipe_recovery
-                    else same_request_execute
-                ),
+                "repaired": repaired,
             }
         )
     return failures

@@ -17,7 +17,10 @@ def _eval_helper():
     return module
 
 
-def _events(*calls: tuple[str, dict, bool]):
+def _events(
+    *calls: tuple[str, dict, bool],
+    repair_class: str = "fanout_aggregate_requires_preaggregation",
+):
     events = []
     for index, (name, arguments, ok) in enumerate(calls, 1):
         call_id = f"call-{index}"
@@ -26,7 +29,7 @@ def _events(*calls: tuple[str, dict, bool]):
             "ok": False,
             "error": {
                 "code": "validation_error",
-                "details": {"repair_class": "fanout_aggregate_requires_preaggregation"},
+                "details": {"repair_class": repair_class},
             },
         }
         events.append(("tool_finished", {"call_id": call_id, "name": name, "result": result}))
@@ -56,3 +59,61 @@ def test_unrelated_tool_success_does_not_count_as_analytical_recovery():
     ))
 
     assert failures[0]["repaired"] is False
+
+
+def test_expression_property_values_recovery_counts_stats_or_sample():
+    helper = _eval_helper()
+    events = [
+        (
+            "tool_started",
+            {
+                "call_id": "values",
+                "name": "inspect_abox",
+                "arguments": {"mode": "values", "concept": "Invoice", "property": "total"},
+            },
+        ),
+        (
+            "tool_finished",
+            {
+                "call_id": "values",
+                "name": "inspect_abox",
+                "result": {
+                    "ok": False,
+                    "error": {
+                        "code": "validation_error",
+                        "details": {"repair_class": "expression_property_values_unsupported"},
+                    },
+                },
+            },
+        ),
+        (
+            "tool_started",
+            {
+                "call_id": "stats",
+                "name": "inspect_abox",
+                "arguments": {"mode": "stats", "concept": "Invoice", "property": "total"},
+            },
+        ),
+        (
+            "tool_finished",
+            {"call_id": "stats", "name": "inspect_abox", "result": {"ok": True, "data": {}}},
+        ),
+    ]
+
+    failures = helper._failure_records(events)
+
+    assert failures[0]["repaired"] is True
+
+
+def test_simple_property_correction_counts_as_a_non_analytical_recovery():
+    helper = _eval_helper()
+    failed_sql = "SELECT invoice.nope AS nope FROM Invoice AS invoice LIMIT 1"
+    corrected_sql = "SELECT invoice.invoice_id AS invoice_id FROM Invoice AS invoice LIMIT 1"
+
+    failures = helper._failure_records(_events(
+        ("query_abox", {"sql": failed_sql, "parameters": {}, "mode": "execute"}, False),
+        ("query_abox", {"sql": corrected_sql, "parameters": {}, "mode": "execute"}, True),
+        repair_class="public_property_required",
+    ))
+
+    assert failures[0]["repaired"] is True

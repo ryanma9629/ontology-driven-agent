@@ -15,7 +15,11 @@ from sqlglot import errors as sqlglot_errors
 
 from ..application.service import OdaService
 from ..errors import OdaError, error_payload, repair_hint
-from ..query_diagnostics import REPAIR_DIRECTIVES as _REPAIR_DIRECTIVES, repair_requirements
+from ..query_diagnostics import (
+    ANALYTICAL_QUERY_RECOVERY_CLASSES,
+    REPAIR_DIRECTIVES as _REPAIR_DIRECTIVES,
+    repair_requirements,
+)
 from ..runtime.config import DEFAULT_CONFIG
 from ..transport.tool_arguments import normalize_tool_arguments
 from .chat import ChatClient
@@ -318,7 +322,11 @@ class _AnalyticalPlanController:
         if plan.result_shape == "scalar":
             return (
                 statement.find(sqlglot.exp.Group) is None
-                and any(isinstance(expression, sqlglot.exp.AggFunc) for expression in statement.expressions)
+                and any(
+                    isinstance(node, sqlglot.exp.AggFunc)
+                    for expression in statement.expressions
+                    for node in expression.walk()
+                )
             )
         return statement.args.get("limit") is not None
 
@@ -406,30 +414,33 @@ class _AnalyticalPlanController:
         return statement.find(sqlglot.exp.Extract) is not None
 
 
+def is_cross_model_analytical_query(sql: object) -> bool:
+    """Whether Modeled SQL needs a public analytical route and recipe."""
+    return _AnalyticalPlanController._analytical_query_route(sql) is not None
+
+
+@dataclass
+class _AnalyticalRecovery:
+    """Grounding evidence required before retrying one failed analytical route."""
+
+    route: _AnalyticalRoute
+    path_found: bool = False
+    recipe_found: bool = False
+
+
 class _RepairController:
     """Keep repair guidance and retry limits local to one agent turn."""
 
     def __init__(self) -> None:
         self._streaks: dict[tuple[str, str, str], int] = {}
         self._open_classes_by_route: dict[str, set[str]] = {}
-        self._analytical_recovery_required = False
-        self._recovery_path_found = False
-        self._recovery_recipe_found = False
-
-    _ANALYTICAL_RECOVERY_CLASSES = frozenset({
-        "fanout_aggregate_requires_preaggregation",
-        "public_property_required",
-        "projection_alias_required",
-        "parameter_binding_required",
-        "expression_property_values_unsupported",
-    })
+        self._analytical_recoveries: list[_AnalyticalRecovery] = []
 
     def guard(self, name: str, arguments: dict) -> dict | None:
         if name != "query_abox":
             return None
-        if self._analytical_recovery_required and not (
-            self._recovery_path_found and self._recovery_recipe_found
-        ):
+        recovery = self._recovery_for(arguments)
+        if recovery is not None and not (recovery.path_found and recovery.recipe_found):
             return {
                 "ok": False,
                 "error": {
@@ -470,17 +481,13 @@ class _RepairController:
         """Attach bounded repair guidance and open/clear the query circuit."""
         if outcome.get("ok"):
             if name == "find_entity_paths":
-                self._recovery_path_found = True
-            elif name == "get_modeled_sql_recipe" and arguments.get("recipe") in {
-                "grouped_aggregate", "ranked_aggregate", "multi_model_aggregate", "segmented_aggregate"
-            }:
-                self._recovery_recipe_found = True
+                self._record_recovery_paths(outcome.get("data"))
+            elif name == "get_modeled_sql_recipe":
+                self._record_recovery_recipe(arguments, outcome.get("data"))
             if name in _GROUNDING_TOOLS:
                 self._open_classes_by_route.clear()
             if name == "query_abox" and arguments.get("mode", "execute") == "execute":
-                self._analytical_recovery_required = False
-                self._recovery_path_found = False
-                self._recovery_recipe_found = False
+                self._clear_recovery(arguments)
                 fingerprint = _query_route_fingerprint(arguments)
                 if fingerprint is not None:
                     self._open_classes_by_route.pop(fingerprint, None)
@@ -496,10 +503,8 @@ class _RepairController:
         repair_class = details.get("repair_class") if isinstance(details, dict) else None
         if not isinstance(repair_class, str) or repair_class not in _REPAIR_DIRECTIVES:
             return
-        if repair_class in self._ANALYTICAL_RECOVERY_CLASSES:
-            self._analytical_recovery_required = True
-            self._recovery_path_found = False
-            self._recovery_recipe_found = False
+        if name == "query_abox" and repair_class in ANALYTICAL_QUERY_RECOVERY_CLASSES:
+            self._open_recovery(arguments)
 
         fingerprint = _query_route_fingerprint(arguments) if name == "query_abox" else ""
         if name == "query_abox" and fingerprint is None:
@@ -517,6 +522,46 @@ class _RepairController:
             "attempt": attempt,
             "circuit": "open" if opens_circuit and name == "query_abox" else "closed",
         }
+
+    def _recovery_for(self, arguments: dict) -> _AnalyticalRecovery | None:
+        route = _AnalyticalPlanController._analytical_query_route(arguments.get("sql"))
+        if route is None:
+            return None
+        return next(
+            (
+                recovery
+                for recovery in self._analytical_recoveries
+                if _AnalyticalPlanController._matches(route, recovery.route)
+            ),
+            None,
+        )
+
+    def _open_recovery(self, arguments: dict) -> None:
+        route = _AnalyticalPlanController._analytical_query_route(arguments.get("sql"))
+        if route is None or self._recovery_for(arguments) is not None:
+            return
+        self._analytical_recoveries.append(_AnalyticalRecovery(route))
+
+    def _record_recovery_paths(self, data: object) -> None:
+        routes = _AnalyticalPlanController._routes_from_paths(data)
+        for recovery in self._analytical_recoveries:
+            if any(_AnalyticalPlanController._matches(route, recovery.route) for route in routes):
+                recovery.path_found = True
+
+    def _record_recovery_recipe(self, arguments: dict, data: object) -> None:
+        if arguments.get("recipe") not in _AnalyticalPlanController._ANALYTICAL_RECIPES:
+            return
+        route = _AnalyticalPlanController._recipe_route(arguments, data)
+        if route is None:
+            return
+        for recovery in self._analytical_recoveries:
+            if _AnalyticalPlanController._matches(route, recovery.route):
+                recovery.recipe_found = True
+
+    def _clear_recovery(self, arguments: dict) -> None:
+        recovery = self._recovery_for(arguments)
+        if recovery is not None:
+            self._analytical_recoveries.remove(recovery)
 
 
 def _run_guarded_tool(

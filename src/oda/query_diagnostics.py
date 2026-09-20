@@ -58,6 +58,16 @@ REPAIR_DIRECTIVES = {
 }
 
 
+ANALYTICAL_QUERY_RECOVERY_CLASSES = frozenset(
+    {
+        "fanout_aggregate_requires_preaggregation",
+        "public_property_required",
+        "projection_alias_required",
+        "parameter_binding_required",
+    }
+)
+
+
 def repair_requirements(details: dict | None) -> dict | None:
     """Return policy only; clients own attempt counts and circuit state."""
     repair_class = (details or {}).get("repair_class")
