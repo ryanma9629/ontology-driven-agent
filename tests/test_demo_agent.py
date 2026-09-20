@@ -529,20 +529,15 @@ def test_cross_model_scalar_percentage_uses_planned_final_evidence(service) -> N
     events: list[tuple[str, dict]] = []
     requests: list[dict] = []
     sql = """
-        SELECT 100.0 * COUNT(invoice.invoice_id)
+        SELECT 100.0 * SUM(CASE WHEN invoice.total >= :minimum_total THEN 1 ELSE 0 END)
                / NULLIF(COUNT(invoice.invoice_id), 0) AS percentage
         FROM Customer AS customer
         JOIN Invoice AS invoice ON customer.invoices = invoice
-        WHERE invoice.total >= :minimum_total
     """
     evidence_plan = {
         "root_grain": "Customer",
         "final_projection_aliases": ["percentage"],
-        "filters": [{
-            "property": "total",
-            "operator": ">=",
-            "parameter": "minimum_total",
-        }],
+        "filters": [],
         "result_shape": "scalar",
     }
 
@@ -575,7 +570,7 @@ def test_cross_model_scalar_percentage_uses_planned_final_evidence(service) -> N
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum_total": 0}}}]
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum_total": 10}}}]
                 ),
             )
         if len(requests) == 4:
@@ -587,7 +582,7 @@ def test_cross_model_scalar_percentage_uses_planned_final_evidence(service) -> N
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum_total": 0}}}]
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum_total": 10}}}]
                 ),
             )
         result = json.loads(
@@ -597,7 +592,9 @@ def test_cross_model_scalar_percentage_uses_planned_final_evidence(service) -> N
         assert result["data"]["metadata"]["columns"] == [
             {"name": "percentage", "type": "decimal"},
         ]
-        assert len(result["data"]["items"]) == 1
+        assert result["data"]["items"] == [
+            {"percentage": 15.533980582524272},
+        ]
         return httpx.Response(200, json=_content_response("All qualifying invoices are included."))
 
     agent = DemoAgent(
