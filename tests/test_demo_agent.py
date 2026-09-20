@@ -524,6 +524,101 @@ def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(se
     ]
 
 
+def test_cross_model_scalar_percentage_uses_planned_final_evidence(service) -> None:
+    """A scalar percentage follows public planning through preflight and execution."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = """
+        SELECT 100.0 * COUNT(invoice.invoice_id)
+               / NULLIF(COUNT(invoice.invoice_id), 0) AS percentage
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        WHERE invoice.total >= :minimum_total
+    """
+    evidence_plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["percentage"],
+        "filters": [{
+            "property": "total",
+            "operator": ">=",
+            "parameter": "minimum_total",
+        }],
+        "result_shape": "scalar",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "find_entity_paths", "arguments": {"concept_a": "Customer", "concept_b": "Invoice"}}]
+                ),
+            )
+        if len(requests) == 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{
+                        "name": "get_modeled_sql_recipe",
+                        "arguments": {
+                            "recipe": "multi_model_aggregate",
+                            "root_model": "Customer",
+                            "link_path": ["invoices"],
+                            "evidence_plan": evidence_plan,
+                        },
+                    }]
+                ),
+            )
+        if len(requests) == 3:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum_total": 0}}}]
+                ),
+            )
+        if len(requests) == 4:
+            preflight = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert preflight["ok"] is True
+            assert preflight["data"]["mode"] == "validate"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {"minimum_total": 0}}}]
+                ),
+            )
+        result = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert result["ok"] is True
+        assert result["data"]["metadata"]["columns"] == [
+            {"name": "percentage", "type": "decimal"},
+        ]
+        assert len(result["data"]["items"]) == 1
+        return httpx.Response(200, json=_content_response("All qualifying invoices are included."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("What percentage of invoices meet the minimum total?") == (
+        "All qualifying invoices are included."
+    )
+    assert agent.last_outcome == "answer"
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [(payload["name"], payload["arguments"].get("mode")) for payload in started] == [
+        ("find_entity_paths", None),
+        ("get_modeled_sql_recipe", None),
+        ("query_abox", "validate"),
+        ("query_abox", "execute"),
+    ]
+
+
 def test_cte_cross_model_aggregate_requires_its_own_analytical_plan(service) -> None:
     """A CTE changes query shape, not the public route required for evidence."""
     requests: list[dict] = []
