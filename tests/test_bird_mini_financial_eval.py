@@ -139,6 +139,51 @@ def test_later_truncated_execute_invalidates_earlier_exploration_candidate() -> 
     assert candidate.status == "unscorable_truncated"
 
 
+def test_authored_limit_keeps_complete_candidate_despite_row_limit_marker() -> None:
+    helper = _helper()
+    events = [
+        (
+            "tool_started",
+            {
+                "call_id": "top-nine",
+                "name": "query_abox",
+                "arguments": {
+                    "mode": "execute",
+                    "sql": (
+                        "SELECT district.name AS district_name "
+                        "FROM District AS district "
+                        "ORDER BY district.name LIMIT 9"
+                    ),
+                },
+            },
+        ),
+        (
+            "tool_finished",
+            {
+                "call_id": "top-nine",
+                "name": "query_abox",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "items": [{"district_name": "A"}],
+                        "truncated": True,
+                        "metadata": {
+                            "columns": [{"name": "district_name", "type": "text"}],
+                            "effective_limit": 9,
+                            "truncation_reasons": ["row_limit"],
+                        },
+                    },
+                },
+            },
+        ),
+    ]
+
+    candidate = helper._candidate_from_events(events)
+
+    assert candidate.status == "candidate"
+    assert candidate.row_count == 1
+
+
 def test_enricher_and_summary_distinguish_out_of_scope_and_match() -> None:
     helper = _helper()
     in_scope = helper.EvaluationCase("1", 0, "q1", "SELECT 1", "in_scope", None)

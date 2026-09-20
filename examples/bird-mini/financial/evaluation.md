@@ -66,14 +66,17 @@ counted as Oda failures.
 ## Candidate evidence query
 
 One Agent run can perform recall, inspection, validation, and exploratory
-queries. The answer-query candidate is defined as the last successful,
-non-truncated `query_abox` call in `execute` mode. Validation-only calls are
-not candidates: the reference Agent preflights the first execution as a
-validation call.
+queries. The answer-query candidate is defined as the last successful
+`query_abox` call in `execute` mode whose evidence is complete. Validation-only
+calls are not candidates: the reference Agent preflights the first execution
+as a validation call. A `truncated` marker represents incomplete evidence only
+when it was introduced by a service response budget; an authored `LIMIT` at or
+below the effective row limit remains a complete Top-N result.
 
-A later truncated execution invalidates any earlier exploratory candidate
-until a later complete execution is observed. This prevents an earlier lookup
-from being compared as final evidence after an incomplete analytical read.
+A later response-budget-truncated execution invalidates any earlier
+exploratory candidate until a later complete execution is observed. This
+prevents an earlier lookup from being compared as final evidence after an
+incomplete analytical read.
 
 This is a deliberately narrow first version. It evaluates a single evidence
 query, not an unstructured prose answer or a result synthesized from several

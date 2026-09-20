@@ -24,6 +24,8 @@ import sqlalchemy as sa
 import sqlglot
 import yaml
 
+from oda.agent.tool_runner import requires_truncation_recovery
+
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FINANCIAL_DIR = Path(__file__).resolve().parent
@@ -352,7 +354,7 @@ def _candidate_from_events(events: Sequence[tuple[str, dict]]) -> CandidateResul
                 saw_execution_failure = True
             continue
         data = result.get("data") or {}
-        if data.get("truncated") is True:
+        if requires_truncation_recovery(arguments.get("sql"), data):
             saw_truncation = True
             candidate = None
             continue

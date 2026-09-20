@@ -84,6 +84,29 @@ def _query_preflight_fingerprint(arguments: dict) -> str | None:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def requires_truncation_recovery(sql: object, data: object) -> bool:
+    """Return whether an execute result was cut by a service response budget.
+
+    A backend may mark an explicitly bounded query as truncated after probing
+    for one more row.  That marker does not invalidate the query's intentional
+    top-N result when its authored limit fits within the effective row limit.
+    """
+    if not isinstance(data, dict) or data.get("truncated") is not True:
+        return False
+    metadata = data.get("metadata")
+    reasons = metadata.get("truncation_reasons") if isinstance(metadata, dict) else None
+    if not isinstance(reasons, list) or set(reasons) != {"row_limit"}:
+        return True
+    effective_limit = metadata.get("effective_limit")
+    explicit_limit = _TruncationController._explicit_limit(sql)
+    return not (
+        isinstance(effective_limit, int)
+        and not isinstance(effective_limit, bool)
+        and explicit_limit is not None
+        and explicit_limit <= effective_limit
+    )
+
+
 class _QueryPreflightController:
     """Require static validation before the Reference Agent reads the A-Box."""
 
@@ -123,20 +146,7 @@ class _TruncationController:
 
     @staticmethod
     def _needs_recovery(sql: object, data: object) -> bool:
-        if not isinstance(data, dict) or data.get("truncated") is not True:
-            return False
-        metadata = data.get("metadata")
-        reasons = metadata.get("truncation_reasons") if isinstance(metadata, dict) else None
-        if not isinstance(reasons, list) or set(reasons) != {"row_limit"}:
-            return True
-        effective_limit = metadata.get("effective_limit")
-        explicit_limit = _TruncationController._explicit_limit(sql)
-        return not (
-            isinstance(effective_limit, int)
-            and not isinstance(effective_limit, bool)
-            and explicit_limit is not None
-            and explicit_limit <= effective_limit
-        )
+        return requires_truncation_recovery(sql, data)
 
     @staticmethod
     def _explicit_limit(sql: object) -> int | None:
