@@ -743,6 +743,180 @@ def test_single_model_aggregate_does_not_require_an_analytical_path_plan(service
     ]
 
 
+def test_truncated_evidence_gets_a_complete_bounded_recovery_before_answer(service, monkeypatch) -> None:
+    """A final-budget truncated read receives a bounded recovery transaction."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 100"
+    bounded_sql = "SELECT COUNT(i.invoice_id) AS invoice_count FROM Invoice AS i LIMIT 1"
+    real_query = service.query
+
+    def truncated_query(sql, parameters, **kwargs):
+        result = real_query(sql, parameters, **kwargs)
+        if kwargs.get("mode") == "execute" and sql == exploratory_sql:
+            return {
+                **result,
+                "items": result["items"][:20],
+                "truncated": True,
+                "metadata": {
+                    **result["metadata"],
+                    "effective_limit": 20,
+                    "truncation_reasons": ["row_limit"],
+                },
+            }
+        return result
+
+    monkeypatch.setattr(service, "query", truncated_query)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) <= 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": exploratory_sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) <= 4:
+            assert body.get("tools")
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": bounded_sql, "parameters": {}}}]
+                ),
+            )
+        assert "tools" not in body
+        return httpx.Response(200, json=_content_response("The complete count is available."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        max_turns=2,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("How many invoices are there?") == "The complete count is available."
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == [
+        "validate", "execute", "validate", "execute",
+    ]
+
+
+def test_truncated_evidence_never_returns_an_unverified_final_answer(service, monkeypatch) -> None:
+    """An exhausted recovery budget reports incomplete evidence instead of an answer."""
+    exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 100"
+    real_query = service.query
+
+    def truncated_query(sql, parameters, **kwargs):
+        result = real_query(sql, parameters, **kwargs)
+        if kwargs.get("mode") == "execute" and sql == exploratory_sql:
+            return {
+                **result,
+                "items": result["items"][:20],
+                "truncated": True,
+                "metadata": {
+                    **result["metadata"],
+                    "effective_limit": 20,
+                    "truncation_reasons": ["row_limit"],
+                },
+            }
+        return result
+
+    monkeypatch.setattr(service, "query", truncated_query)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": exploratory_sql, "parameters": {}}}]
+                ),
+            )
+        assert json.loads(request.content).get("tools")
+        return httpx.Response(200, json=_content_response("There are 412 invoices."))
+
+    agent = DemoAgent(service, _chat_client(handler), max_turns=2)
+
+    assert agent.run("How many invoices are there?") == (
+        "The analysis could not be completed because the available evidence result was truncated."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
+
+
+def test_truncated_evidence_rejects_a_complete_but_unbounded_recovery(service, monkeypatch) -> None:
+    """A recovery read must be analytical, not merely a non-truncated row lookup."""
+    exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 100"
+    row_lookup_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+    real_query = service.query
+
+    def truncated_query(sql, parameters, **kwargs):
+        result = real_query(sql, parameters, **kwargs)
+        if kwargs.get("mode") == "execute" and sql == exploratory_sql:
+            return {
+                **result,
+                "items": result["items"][:20],
+                "truncated": True,
+                "metadata": {
+                    **result["metadata"],
+                    "effective_limit": 20,
+                    "truncation_reasons": ["row_limit"],
+                },
+            }
+        return result
+
+    monkeypatch.setattr(service, "query", truncated_query)
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        sql = exploratory_sql if calls <= 2 else row_lookup_sql
+        if calls <= 4:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        return httpx.Response(200, json=_content_response("Invoice 1 exists."))
+
+    agent = DemoAgent(service, _chat_client(handler), max_turns=2)
+
+    assert agent.run("How many invoices are there?") == (
+        "The analysis could not be completed because the available evidence result was truncated."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
+
+
+def test_truncation_recovery_distinguishes_authored_limit_from_response_budget() -> None:
+    """Only a service budget cap makes an authored bounded query incomplete."""
+    from oda.agent.tool_runner import _TruncationController
+
+    query = {
+        "sql": "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 1",
+        "mode": "execute",
+    }
+    authored_limit = _TruncationController()
+    authored_limit.observe(
+        "query_abox",
+        query,
+        {"ok": True, "data": {"truncated": True, "metadata": {"effective_limit": 1, "truncation_reasons": ["row_limit"]}}},
+    )
+    response_budget = _TruncationController()
+    response_budget.observe(
+        "query_abox",
+        query,
+        {"ok": True, "data": {"truncated": True, "metadata": {"effective_limit": 1, "truncation_reasons": ["response_bytes"]}}},
+    )
+
+    assert authored_limit.pending is False
+    assert response_budget.pending is True
+
+
 
 def test_prompt_does_not_expose_verify_tool() -> None:
     from oda.agent.prompts import SYSTEM_PROMPT

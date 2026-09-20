@@ -27,11 +27,16 @@ examples/*
 !examples/chinook/**
 !examples/berka/
 !examples/berka/**
+!examples/bird-mini/
+!examples/bird-mini/**
 examples/chinook/**/__pycache__/
 examples/chinook/**/*.py[oc]
 examples/berka/eval-report*.json
 examples/berka/**/__pycache__/
 examples/berka/**/*.py[oc]
+examples/bird-mini/financial/eval-results-report*.json
+examples/bird-mini/**/__pycache__/
+examples/bird-mini/**/*.py[oc]
 
 # editor swap files
 *.swp

@@ -28,6 +28,12 @@ from .prompts import TOOL_SPECS, WIND_DOWN_PROMPT
 logger = logging.getLogger(__name__)
 
 
+_TRUNCATION_RECOVERY_TURNS = 2
+_INCOMPLETE_EVIDENCE_RESPONSE = (
+    "The analysis could not be completed because the available evidence result was truncated."
+)
+
+
 _GROUNDING_TOOLS = frozenset(
     {
         "find_ontology_entities",
@@ -110,10 +116,41 @@ class _TruncationController:
         if name != "query_abox" or arguments.get("mode", "execute") != "execute" or not outcome.get("ok"):
             return
         data = outcome.get("data") or {}
-        if data.get("truncated") is True:
+        if self._needs_recovery(arguments.get("sql"), data):
             self.pending = True
         elif self.pending and self._is_bounded_analysis(arguments.get("sql")):
             self.pending = False
+
+    @staticmethod
+    def _needs_recovery(sql: object, data: object) -> bool:
+        if not isinstance(data, dict) or data.get("truncated") is not True:
+            return False
+        metadata = data.get("metadata")
+        reasons = metadata.get("truncation_reasons") if isinstance(metadata, dict) else None
+        if not isinstance(reasons, list) or set(reasons) != {"row_limit"}:
+            return True
+        effective_limit = metadata.get("effective_limit")
+        explicit_limit = _TruncationController._explicit_limit(sql)
+        return not (
+            isinstance(effective_limit, int)
+            and not isinstance(effective_limit, bool)
+            and explicit_limit is not None
+            and explicit_limit <= effective_limit
+        )
+
+    @staticmethod
+    def _explicit_limit(sql: object) -> int | None:
+        if not isinstance(sql, str):
+            return None
+        try:
+            statement = sqlglot.parse_one(sql, read="postgres")
+        except sqlglot_errors.SqlglotError:
+            return None
+        limit = statement.args.get("limit")
+        expression = limit.expression if isinstance(limit, sqlglot.exp.Limit) else None
+        if not isinstance(expression, sqlglot.exp.Literal) or not expression.is_int:
+            return None
+        return int(expression.this)
 
     @staticmethod
     def _is_bounded_analysis(sql: object) -> bool:
@@ -907,7 +944,9 @@ def _complete_turn(
             },
         )
 
-    for turn in range(max_turns):
+    final_regular_turn = max_turns - 1
+    final_recovery_turn = final_regular_turn + _TRUNCATION_RECOVERY_TURNS
+    for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS):
         if trace is not None:
             trace_messages, system_messages_omitted = _trace_messages(messages)
             trace(
@@ -932,7 +971,7 @@ def _complete_turn(
             return f"[chat error] {exc.message}"
         if not result.tool_calls:
             content = (result.content or "").strip()
-            if truncation_controller.pending and turn < max_turns - 1:
+            if truncation_controller.pending and turn < final_recovery_turn:
                 messages.append({
                     "role": "user",
                     "content": (
@@ -941,6 +980,11 @@ def _complete_turn(
                     ),
                 })
                 continue
+            if truncation_controller.pending:
+                if outcome is not None:
+                    outcome["kind"] = "incomplete_evidence"
+                finish_with_outcome("incomplete_evidence")
+                return _INCOMPLETE_EVIDENCE_RESPONSE
             if content.startswith("[clarify]"):
                 if outcome is not None:
                     outcome["kind"] = "clarify"
@@ -1080,7 +1124,14 @@ def _complete_turn(
                     ),
                 }
             )
-        if turn == max_turns - 1:
+        if turn >= final_regular_turn and truncation_controller.pending and turn < final_recovery_turn:
+            continue
+        if turn >= final_regular_turn:
+            if truncation_controller.pending:
+                if outcome is not None:
+                    outcome["kind"] = "incomplete_evidence"
+                finish_with_outcome("incomplete_evidence")
+                return _INCOMPLETE_EVIDENCE_RESPONSE
             messages.append({"role": "user", "content": WIND_DOWN_PROMPT})
             try:
                 final = chat.complete(messages, [])

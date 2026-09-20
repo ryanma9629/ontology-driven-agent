@@ -635,3 +635,32 @@ def test_demo_trace_sessions_preserve_context_within_a_session_and_isolate_sessi
     third_contents = [message["content"] for message in requests[2]["messages"]]
     assert "Analyze a different population." in third_contents
     assert "Find the customers." not in third_contents
+
+
+def test_record_enricher_adds_evaluation_only_fields() -> None:
+    helper = _eval_helper()
+    question = helper.TraceQuestion("q1", "one")
+    events = [
+        ("tool_finished", {"call_id": "call_1", "name": "query_abox", "result": {"ok": True}})
+    ]
+
+    record = helper._record(
+        question,
+        "answer",
+        "answer",
+        [],
+        events,
+        record_enricher=lambda received_question, received_events: {
+            "result_equivalence": {
+                "status": "match",
+                "question_id": received_question.id,
+                "event_count": len(received_events),
+            }
+        },
+    )
+
+    assert record["result_equivalence"] == {
+        "status": "match",
+        "question_id": "q1",
+        "event_count": 1,
+    }

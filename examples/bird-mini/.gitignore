@@ -1,0 +1,3 @@
+# Downloaded from the official BIRD Mini-Dev complete package by bootstrap.sh.
+assets/*
+!assets/.gitignore

@@ -1,0 +1,36 @@
+# Every financial entry in BIRD Mini-Dev, bound by its stable source position.
+# `in_scope` cases can be expressed by the current business T-Box.  The
+# remaining cases expose a semantic gap rather than an Agent failure.
+cases:
+  - {question_id: 89, source_index: 468, scope: out_of_scope, scope_reason: "The question does not distinguish a customer's home district from an account's servicing district."}
+  - {question_id: 92, source_index: 469, scope: in_scope}
+  - {question_id: 93, source_index: 470, scope: in_scope}
+  - {question_id: 94, source_index: 471, scope: out_of_scope, scope_reason: "The gold query does not bind the oldest customer to the returned account authorization."}
+  - {question_id: 95, source_index: 472, scope: out_of_scope, scope_reason: "The gold query does not implement the question's highest-salary criterion."}
+  - {question_id: 98, source_index: 473, scope: in_scope}
+  - {question_id: 99, source_index: 474, scope: in_scope}
+  - {question_id: 100, source_index: 475, scope: in_scope}
+  - {question_id: 112, source_index: 476, scope: out_of_scope, scope_reason: "The question asks where an account was opened while gold uses the customer's home district."}
+  - {question_id: 115, source_index: 477, scope: out_of_scope, scope_reason: "The question's branch location is not distinguished from the gold query's customer home district."}
+  - {question_id: 116, source_index: 478, scope: in_scope}
+  - {question_id: 117, source_index: 479, scope: in_scope}
+  - {question_id: 118, source_index: 480, scope: in_scope}
+  - {question_id: 125, source_index: 481, scope: in_scope}
+  - {question_id: 128, source_index: 482, scope: in_scope}
+  - {question_id: 136, source_index: 483, scope: in_scope}
+  - {question_id: 137, source_index: 484, scope: in_scope}
+  - {question_id: 138, source_index: 485, scope: in_scope}
+  - {question_id: 129, source_index: 486, scope: out_of_scope, scope_reason: "The gold query depends on the raw transaction code VYDAJ, which is intentionally not a public business property."}
+  - {question_id: 145, source_index: 487, scope: in_scope}
+  - {question_id: 149, source_index: 488, scope: out_of_scope, scope_reason: "The question calls an account authorization role an account type."}
+  - {question_id: 152, source_index: 489, scope: in_scope}
+  - {question_id: 159, source_index: 490, scope: in_scope}
+  - {question_id: 168, source_index: 491, scope: out_of_scope, scope_reason: "The question refers to the district where an account was opened while gold uses the customer home district."}
+  - {question_id: 169, source_index: 492, scope: in_scope}
+  - {question_id: 173, source_index: 493, scope: in_scope}
+  - {question_id: 186, source_index: 494, scope: in_scope}
+  - {question_id: 189, source_index: 495, scope: in_scope}
+  - {question_id: 192, source_index: 496, scope: in_scope}
+  - {question_id: 194, source_index: 497, scope: out_of_scope, scope_reason: "The requested age is a time-dependent derived value that the current T-Box does not expose."}
+  - {question_id: 119, source_index: 498, scope: in_scope}
+  - {question_id: 120, source_index: 499, scope: in_scope}

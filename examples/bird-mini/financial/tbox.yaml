@@ -1,0 +1,302 @@
+# BIRD Mini-Dev's financial domain is a historical, anonymized banking snapshot.
+# Loan performance is evidence from that snapshot, not a current credit decision.
+version: 4
+
+domains:
+  customer_accounts: "Customers, financial accounts, account authorities, and payment cards."
+  lending: "Historical loan contracts and their recorded performance states."
+  payments: "Standing payment instructions and posted account cash movements."
+  regional_context: "District demographic and economic indicators used for financial analysis."
+
+object_types:
+  District:
+    description: "A geographic district with population, economic, and historical crime indicators."
+    domain: regional_context
+    aliases: [region, locality, branch district]
+    source: public.district
+    key: {parts: [district_id]}
+    title: name
+    properties:
+      district_id: {type: int, description: "Stable district identity."}
+      name: {type: string, source: a2, description: "Recorded district name."}
+      region: {type: string, source: a3, description: "Broader geographic region containing the district."}
+      population: {type: int, source: "a4::bigint", description: "Recorded district population."}
+      municipalities_under_500_residents: {type: int, source: "a5::bigint", description: "Recorded count of municipalities with fewer than 500 residents."}
+      municipalities_500_to_1999_residents: {type: int, source: "a6::bigint", description: "Recorded count of municipalities with 500 to 1,999 residents."}
+      municipalities_2000_to_9999_residents: {type: int, source: "a7::bigint", description: "Recorded count of municipalities with 2,000 to 9,999 residents."}
+      municipalities_over_10000_residents: {type: int, source: a8, description: "Recorded count of municipalities with more than 10,000 residents."}
+      city_count: {type: int, source: a9, description: "Recorded number of cities in the district."}
+      urban_population_pct: {type: decimal, source: a10, description: "Recorded percentage of district residents living in urban areas."}
+      average_salary: {type: decimal, source: a11, description: "Recorded average salary in the district."}
+      unemployment_rate_1995: {type: decimal, source: a12, description: "Recorded district unemployment rate for 1995."}
+      unemployment_rate_1996: {type: decimal, source: a13, description: "Recorded district unemployment rate for 1996."}
+      entrepreneurs_per_1000_residents: {type: int, source: a14, description: "Recorded number of entrepreneurs per 1,000 residents."}
+      crime_count_1995: {type: int, source: a15, description: "Recorded number of crimes in 1995."}
+      crime_count_1996: {type: int, source: a16, description: "Recorded number of crimes in 1996."}
+
+  Client:
+    description: "An anonymized financial-services customer associated with a home district."
+    domain: customer_accounts
+    aliases: [customer, account holder]
+    source: public.client
+    key: {parts: [client_id]}
+    title: client_id
+    properties:
+      client_id: {type: int, description: "Stable anonymized client identity."}
+      gender:
+        type: enum
+        source: "CASE gender WHEN 'F' THEN 'female' WHEN 'M' THEN 'male' ELSE 'unspecified' END"
+        description: "Recorded customer gender category."
+        values:
+          female: {description: "Female category recorded in the source."}
+          male: {description: "Male category recorded in the source."}
+          unspecified: {description: "No recognized gender category was recorded."}
+      birth_date: {type: date, description: "Recorded customer date of birth."}
+      home_district_key: {type: int, source: district_id, visibility: internal, description: "Internal binding key for the customer's home district."}
+    links:
+      home_district:
+        target: District
+        description: "District recorded as the customer's home location."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: residents, description: "Customers recorded as residents of this district."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: home_district_key, target_property: district_id}
+
+  Account:
+    description: "A financial account that receives posted cash movements, payment instructions, and may be associated with loan contracts."
+    domain: customer_accounts
+    aliases: [bank account]
+    source: public.account
+    key: {parts: [account_id]}
+    title: account_id
+    properties:
+      account_id: {type: int, description: "Stable account identity."}
+      opened_on: {type: date, source: date, description: "Date the account was opened."}
+      statement_frequency:
+        type: enum
+        source: "CASE frequency WHEN 'POPLATEK MESICNE' THEN 'monthly' WHEN 'POPLATEK TYDNE' THEN 'weekly' WHEN 'POPLATEK PO OBRATU' THEN 'after_transaction' ELSE 'unspecified' END"
+        description: "Business-normalized statement issuance frequency."
+        values:
+          monthly: {description: "Monthly statement issuance."}
+          weekly: {description: "Weekly statement issuance."}
+          after_transaction: {description: "Statement issuance after each transaction."}
+          unspecified: {description: "No recognized statement frequency was recorded."}
+      servicing_district_key: {type: int, source: district_id, visibility: internal, description: "Internal binding key for the account's servicing district."}
+    links:
+      servicing_district:
+        target: District
+        description: "District of the branch where the account is recorded; distinct from a customer's home district."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: serviced_accounts, description: "Accounts recorded at a branch in this district."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: servicing_district_key, target_property: district_id}
+
+  AccountAuthorization:
+    description: "A customer's recorded authority to use an account."
+    domain: customer_accounts
+    aliases: [account authority, account holder role, disposition]
+    source: public.disp
+    key: {parts: [authorization_id]}
+    title: authorization_id
+    properties:
+      authorization_id: {type: int, source: disp_id, description: "Stable account-authorization identity."}
+      authorization_role:
+        type: enum
+        source: "CASE type WHEN 'OWNER' THEN 'owner' WHEN 'DISPONENT' THEN 'authorized_user' ELSE 'unspecified' END"
+        description: "Recorded authority of the customer on the account."
+        values:
+          owner: {description: "Customer recorded as the account owner."}
+          authorized_user: {description: "Customer recorded as authorized to use the account without being its owner."}
+          unspecified: {description: "No recognized authority role was recorded."}
+      client_key: {type: int, source: client_id, visibility: internal, description: "Internal binding key for the authorized customer."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the authorized account."}
+    links:
+      client:
+        target: Client
+        description: "Customer granted this authorization role."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: account_authorizations, description: "Account authorization roles held by this customer."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: client_key, target_property: client_id}
+      account:
+        target: Account
+        description: "Account to which this authorization applies."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: account_authorizations, description: "Customer authorization roles recorded on this account."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+  PaymentCard:
+    description: "A payment card issued under an account authorization."
+    domain: customer_accounts
+    aliases: [card, credit card]
+    source: public.card
+    key: {parts: [card_id]}
+    title: card_id
+    properties:
+      card_id: {type: int, description: "Stable payment-card identity."}
+      card_product:
+        type: enum
+        source: "CASE type WHEN 'classic' THEN 'classic' WHEN 'junior' THEN 'junior' WHEN 'gold' THEN 'gold' ELSE 'unspecified' END"
+        description: "Recorded payment-card product tier."
+        values:
+          classic: {description: "Classic payment-card product."}
+          junior: {description: "Junior payment-card product."}
+          gold: {description: "Gold payment-card product."}
+          unspecified: {description: "No recognized card product was recorded."}
+      issued_on: {type: date, source: issued, description: "Date the card was issued."}
+      authorization_key: {type: int, source: disp_id, visibility: internal, description: "Internal binding key for the related account authorization."}
+    links:
+      account_authorization:
+        target: AccountAuthorization
+        description: "Authorization under which the payment card was issued."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: payment_cards, description: "Payment cards issued under this authorization."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: authorization_key, target_property: authorization_id}
+
+  Loan:
+    description: "A historical loan contract recorded for an account, with its observed repayment state in the source snapshot."
+    domain: lending
+    aliases: [loan contract, credit]
+    source: public.loan
+    key: {parts: [loan_id]}
+    title: loan_id
+    properties:
+      loan_id: {type: int, description: "Stable loan-contract identity."}
+      approved_on: {type: date, source: date, description: "Recorded loan approval date."}
+      principal_amount: {type: decimal, source: amount, description: "Recorded approved loan principal."}
+      term_months: {type: int, source: duration, description: "Recorded loan duration in months."}
+      scheduled_monthly_payment: {type: decimal, source: payments, description: "Recorded scheduled monthly payment amount."}
+      recorded_performance_status:
+        type: enum
+        source: "CASE status WHEN 'A' THEN 'closed_paid_in_full' WHEN 'B' THEN 'closed_with_recorded_nonpayment' WHEN 'C' THEN 'active_current' WHEN 'D' THEN 'active_with_recorded_debt' ELSE 'unspecified' END"
+        description: "Historical repayment state recorded in the source snapshot; it is not a current credit assessment."
+        values:
+          closed_paid_in_full: {description: "Contract recorded as completed without problems."}
+          closed_with_recorded_nonpayment: {description: "Contract recorded as completed with nonpayment."}
+          active_current: {description: "Contract recorded as active and current at observation time."}
+          active_with_recorded_debt: {description: "Contract recorded as active with customer debt at observation time."}
+          unspecified: {description: "No recognized historical performance state was recorded."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the account associated with the loan."}
+    links:
+      account:
+        target: Account
+        description: "Account associated with this historical loan contract."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_one}
+        inverse: {name: loan_contract, description: "Historical loan contract associated with this account, when recorded."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+  PaymentOrder:
+    description: "A standing outbound payment instruction from an account to an external recipient."
+    domain: payments
+    aliases: [standing order, payment instruction]
+    source: public.order
+    key: {parts: [payment_order_id]}
+    title: payment_order_id
+    properties:
+      payment_order_id: {type: int, source: order_id, description: "Stable payment-instruction identity."}
+      recipient_bank_code: {type: string, source: bank_to, description: "Recorded bank code of the external payment recipient."}
+      recipient_account_number: {type: int, source: account_to, description: "Recorded account number of the external payment recipient."}
+      scheduled_amount: {type: decimal, source: amount, description: "Recorded amount to debit under the instruction."}
+      payment_purpose:
+        type: enum
+        source: "CASE trim(COALESCE(k_symbol, '')) WHEN 'POJISTNE' THEN 'insurance_payment' WHEN 'LEASING' THEN 'leasing_payment' WHEN 'SIPO' THEN 'household_payment' WHEN 'UVER' THEN 'loan_payment' ELSE 'unspecified' END"
+        description: "Business-normalized purpose recorded for the payment instruction."
+        values:
+          insurance_payment: {description: "Insurance payment."}
+          leasing_payment: {description: "Leasing payment."}
+          household_payment: {description: "Household payment."}
+          loan_payment: {description: "Loan payment."}
+          unspecified: {description: "No recognized payment purpose was recorded."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the paying account."}
+    links:
+      account:
+        target: Account
+        description: "Account from which this standing payment is debited."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: payment_orders, description: "Standing payment instructions on this account."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+  AccountTransaction:
+    description: "A posted cash movement on an account, including the balance recorded after posting."
+    domain: payments
+    aliases: [transaction, account activity, cash movement]
+    source: public.trans
+    key: {parts: [transaction_id]}
+    title: transaction_id
+    properties:
+      transaction_id: {type: int, source: trans_id, description: "Stable posted-transaction identity."}
+      posted_on: {type: date, source: date, description: "Date the transaction was posted."}
+      cash_flow_direction:
+        type: enum
+        source: "CASE type WHEN 'PRIJEM' THEN 'credit' WHEN 'VYDAJ' THEN 'debit' ELSE 'unspecified' END"
+        description: "Whether the account balance was credited or debited by the posting."
+        values:
+          credit: {description: "Credit posting into the account."}
+          debit: {description: "Debit posting out of the account."}
+          unspecified: {description: "No recognized cash-flow direction was recorded."}
+      transaction_channel:
+        type: enum
+        source: "CASE trim(COALESCE(operation, '')) WHEN 'VYBER KARTOU' THEN 'card_cash_withdrawal' WHEN 'VKLAD' THEN 'cash_deposit' WHEN 'PREVOD Z UCTU' THEN 'bank_transfer_in' WHEN 'VYBER' THEN 'cash_withdrawal' WHEN 'PREVOD NA UCET' THEN 'bank_transfer_out' ELSE 'unspecified' END"
+        description: "Business-normalized channel used for the posted cash movement."
+        values:
+          card_cash_withdrawal: {description: "Cash withdrawal made with a payment card."}
+          cash_deposit: {description: "Cash deposited into the account."}
+          bank_transfer_in: {description: "Transfer received from another bank account."}
+          cash_withdrawal: {description: "Cash withdrawn from the account."}
+          bank_transfer_out: {description: "Transfer sent to another bank account."}
+          unspecified: {description: "No recognized transaction channel was recorded."}
+      amount: {type: decimal, description: "Recorded transaction amount."}
+      balance_after: {type: decimal, source: balance, description: "Account balance recorded after the transaction."}
+      payment_purpose:
+        type: enum
+        source: "CASE trim(COALESCE(k_symbol, '')) WHEN 'POJISTNE' THEN 'insurance_payment' WHEN 'SLUZBY' THEN 'bank_service_payment' WHEN 'UROK' THEN 'interest_credit' WHEN 'SANKC. UROK' THEN 'penalty_interest' WHEN 'SIPO' THEN 'household_payment' WHEN 'DUCHOD' THEN 'pension' WHEN 'UVER' THEN 'loan_payment' ELSE 'unspecified' END"
+        description: "Business-normalized purpose recorded for the posted cash movement."
+        values:
+          insurance_payment: {description: "Insurance payment."}
+          bank_service_payment: {description: "Payment for bank services."}
+          interest_credit: {description: "Interest credited to the account."}
+          penalty_interest: {description: "Penalty interest posting."}
+          household_payment: {description: "Household payment."}
+          pension: {description: "Pension payment."}
+          loan_payment: {description: "Loan payment."}
+          unspecified: {description: "No recognized payment purpose was recorded."}
+      counterparty_bank_code: {type: string, source: bank, description: "Recorded bank code of the transaction counterparty."}
+      counterparty_account_number: {type: int, source: account, description: "Recorded account number of the transaction counterparty."}
+      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the account posting the transaction."}
+    links:
+      account:
+        target: Account
+        description: "Account on which this transaction was posted."
+        multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
+        inverse: {name: transactions, description: "Transactions posted on this account."}
+        binding:
+          direct:
+            pairs:
+              - {source_property: account_key, target_property: account_id}
+
+rules:
+  historically_recorded_problem_loan:
+    code: BIRD-FIN-R001
+    name: "Historically recorded problem loan"
+    purpose: "Give historical loan-performance questions one precise meaning for recorded nonpayment or debt."
+    definition: "A loan is a historically recorded problem loan when its recorded performance status is closed_with_recorded_nonpayment or active_with_recorded_debt. The state was observed in the financial snapshot and does not establish a current credit status or authorize a servicing action."
+    aliases: [historical problem loan, historical nonpayment, historical debt]
+    domains: [lending]
