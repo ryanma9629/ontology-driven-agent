@@ -132,6 +132,9 @@ The regression matrix fixes four in-scope financial representatives: question
 and question 186 for truncated-evidence handling. Its synthetic trace tests
 keep `match`, `wrong_result`, `no_candidate_query`, and
 `unscorable_truncated` distinct without exposing a gold result to an Agent.
+When `ODA_BIRD_MINI_DSN` and the ignored local BIRD assets are available, the
+test suite also source-aligns and gold-preflights those four pinned cases
+against `bird_mini`.
 
 ## Proposed implementation seam
 

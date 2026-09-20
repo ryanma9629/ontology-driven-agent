@@ -160,9 +160,20 @@ class _TruncationController:
             statement = sqlglot.parse_one(sql, read="postgres")
         except sqlglot_errors.SqlglotError:
             return False
+        if not isinstance(statement, sqlglot.exp.Select):
+            return False
+        has_scalar_aggregate = any(
+            aggregate.find_ancestor(sqlglot.exp.Select) is statement
+            and aggregate.find_ancestor(sqlglot.exp.Window) is None
+            for aggregate in statement.find_all(sqlglot.exp.AggFunc)
+        )
+        # A non-grouped aggregate has exactly one result row.  Requiring a
+        # syntactic LIMIT here rejects ordinary count/percentage recoveries
+        # despite their result being intrinsically bounded.
+        if has_scalar_aggregate and statement.args.get("group") is None:
+            return True
         return statement.args.get("limit") is not None and (
-            any(isinstance(expression, sqlglot.exp.AggFunc) for expression in statement.walk())
-            or statement.find(sqlglot.exp.Order) is not None
+            has_scalar_aggregate or statement.find(sqlglot.exp.Order) is not None
         )
 
 
@@ -944,6 +955,12 @@ def _complete_turn(
             },
         )
 
+    def finish_incomplete_evidence() -> str:
+        if outcome is not None:
+            outcome["kind"] = "incomplete_evidence"
+        finish_with_outcome("incomplete_evidence")
+        return _INCOMPLETE_EVIDENCE_RESPONSE
+
     final_regular_turn = max_turns - 1
     final_recovery_turn = final_regular_turn + _TRUNCATION_RECOVERY_TURNS
     for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS):
@@ -981,10 +998,7 @@ def _complete_turn(
                 })
                 continue
             if truncation_controller.pending:
-                if outcome is not None:
-                    outcome["kind"] = "incomplete_evidence"
-                finish_with_outcome("incomplete_evidence")
-                return _INCOMPLETE_EVIDENCE_RESPONSE
+                return finish_incomplete_evidence()
             if content.startswith("[clarify]"):
                 if outcome is not None:
                     outcome["kind"] = "clarify"
@@ -1128,10 +1142,7 @@ def _complete_turn(
             continue
         if turn >= final_regular_turn:
             if truncation_controller.pending:
-                if outcome is not None:
-                    outcome["kind"] = "incomplete_evidence"
-                finish_with_outcome("incomplete_evidence")
-                return _INCOMPLETE_EVIDENCE_RESPONSE
+                return finish_incomplete_evidence()
             messages.append({"role": "user", "content": WIND_DOWN_PROMPT})
             try:
                 final = chat.complete(messages, [])

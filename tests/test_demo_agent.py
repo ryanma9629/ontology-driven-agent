@@ -57,6 +57,28 @@ def _content_response(text: str) -> dict:
     return {"choices": [{"message": {"content": text, "tool_calls": None}}]}
 
 
+def _force_response_budget_truncation(service, monkeypatch, sql: str) -> None:
+    """Make one execute response look like a service row-budget cap."""
+    real_query = service.query
+
+    def truncated_query(query, parameters, **kwargs):
+        result = real_query(query, parameters, **kwargs)
+        if kwargs.get("mode") == "execute" and query == sql:
+            return {
+                **result,
+                "items": result["items"][:20],
+                "truncated": True,
+                "metadata": {
+                    **result["metadata"],
+                    "effective_limit": 20,
+                    "truncation_reasons": ["row_limit"],
+                },
+            }
+        return result
+
+    monkeypatch.setattr(service, "query", truncated_query)
+
+
 def test_public_tool_specs_registered() -> None:
     names = {t["function"]["name"] for t in TOOL_SPECS}
     assert names == {
@@ -748,25 +770,8 @@ def test_truncated_evidence_gets_a_complete_bounded_recovery_before_answer(servi
     events: list[tuple[str, dict]] = []
     requests: list[dict] = []
     exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 100"
-    bounded_sql = "SELECT COUNT(i.invoice_id) AS invoice_count FROM Invoice AS i LIMIT 1"
-    real_query = service.query
-
-    def truncated_query(sql, parameters, **kwargs):
-        result = real_query(sql, parameters, **kwargs)
-        if kwargs.get("mode") == "execute" and sql == exploratory_sql:
-            return {
-                **result,
-                "items": result["items"][:20],
-                "truncated": True,
-                "metadata": {
-                    **result["metadata"],
-                    "effective_limit": 20,
-                    "truncation_reasons": ["row_limit"],
-                },
-            }
-        return result
-
-    monkeypatch.setattr(service, "query", truncated_query)
+    bounded_sql = "SELECT COUNT(i.invoice_id) AS invoice_count FROM Invoice AS i"
+    _force_response_budget_truncation(service, monkeypatch, exploratory_sql)
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -806,24 +811,7 @@ def test_truncated_evidence_gets_a_complete_bounded_recovery_before_answer(servi
 def test_truncated_evidence_never_returns_an_unverified_final_answer(service, monkeypatch) -> None:
     """An exhausted recovery budget reports incomplete evidence instead of an answer."""
     exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 100"
-    real_query = service.query
-
-    def truncated_query(sql, parameters, **kwargs):
-        result = real_query(sql, parameters, **kwargs)
-        if kwargs.get("mode") == "execute" and sql == exploratory_sql:
-            return {
-                **result,
-                "items": result["items"][:20],
-                "truncated": True,
-                "metadata": {
-                    **result["metadata"],
-                    "effective_limit": 20,
-                    "truncation_reasons": ["row_limit"],
-                },
-            }
-        return result
-
-    monkeypatch.setattr(service, "query", truncated_query)
+    _force_response_budget_truncation(service, monkeypatch, exploratory_sql)
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -851,24 +839,7 @@ def test_truncated_evidence_rejects_a_complete_but_unbounded_recovery(service, m
     """A recovery read must be analytical, not merely a non-truncated row lookup."""
     exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 100"
     row_lookup_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
-    real_query = service.query
-
-    def truncated_query(sql, parameters, **kwargs):
-        result = real_query(sql, parameters, **kwargs)
-        if kwargs.get("mode") == "execute" and sql == exploratory_sql:
-            return {
-                **result,
-                "items": result["items"][:20],
-                "truncated": True,
-                "metadata": {
-                    **result["metadata"],
-                    "effective_limit": 20,
-                    "truncation_reasons": ["row_limit"],
-                },
-            }
-        return result
-
-    monkeypatch.setattr(service, "query", truncated_query)
+    _force_response_budget_truncation(service, monkeypatch, exploratory_sql)
     calls = 0
 
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -915,6 +886,12 @@ def test_truncation_recovery_distinguishes_authored_limit_from_response_budget()
 
     assert authored_limit.pending is False
     assert response_budget.pending is True
+    assert not _TruncationController._is_bounded_analysis(
+        "SELECT grouped.count FROM ("
+        "SELECT i.customer_id AS customer_id, COUNT(*) AS count "
+        "FROM Invoice AS i GROUP BY i.customer_id"
+        ") AS grouped"
+    )
 
 
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -244,4 +246,40 @@ def test_financial_regression_matrix_keeps_result_statuses_distinct() -> None:
         "no_candidate_query": 1,
         "unscorable_truncated": 1,
         "wrong_result": 1,
+    }
+
+
+def test_financial_regression_cases_preflight_pinned_bird_assets() -> None:
+    """The four regression representatives remain aligned to BIRD's sources."""
+    dsn = os.environ.get("ODA_BIRD_MINI_DSN")
+    assets = Path("examples/bird-mini/assets")
+    if not dsn or not (assets / "mini_dev_postgresql.json").is_file():
+        pytest.skip("requires local BIRD Mini-Dev assets and ODA_BIRD_MINI_DSN")
+
+    helper = _helper()
+    case_ids = set(helper.FINANCIAL_REGRESSION_CASE_IDS.values())
+    cases = [
+        case for case in helper.load_financial_cases()
+        if case.question_id in case_ids
+    ]
+
+    assert {case.question_id for case in cases} == case_ids
+    assert all(case.scope == "in_scope" for case in cases)
+    assert "female average salary" in next(
+        case.question for case in cases if case.question_id == "92"
+    ).lower()
+    assert "percentage" in next(
+        case.question for case in cases if case.question_id == "117"
+    ).lower()
+    assert "top nine" in next(
+        case.question for case in cases if case.question_id == "128"
+    ).lower()
+    assert "percentage" in next(
+        case.question for case in cases if case.question_id == "186"
+    ).lower()
+
+    results = helper.preflight_gold_cases(cases, dsn)
+
+    assert {case_id: result.status for case_id, result in results.items()} == {
+        case.question_id: "valid" for case in cases
     }
