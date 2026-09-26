@@ -430,6 +430,7 @@ def test_root_measure_recipe_counts_an_invoice_once_per_related_group(service) -
 def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(service) -> None:
     """The Reference Agent must plan a cross-Model aggregate before executing it."""
     requests: list[dict] = []
+    events: list[tuple[str, dict]] = []
     sql = """
         SELECT customer.country AS country,
                SUM(invoice.total) AS sales
@@ -456,6 +457,17 @@ def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(se
             )
             assert blocked["ok"] is False
             assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+            assert blocked["error"]["repair"]["analytical_recovery"] == {
+                "models": ["Customer", "Invoice"],
+                "shape": "ranking",
+                "required_tools": ["find_entity_paths", "get_modeled_sql_recipe"],
+            }
+            directives = [
+                message["content"]
+                for message in body["messages"]
+                if message["role"] == "user"
+            ]
+            assert any("Analytical recovery is required" in directive for directive in directives)
             return httpx.Response(
                 200,
                 json=_tool_call_response(
@@ -511,7 +523,11 @@ def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(se
         ]
         return httpx.Response(200, json=_content_response("United States has the highest sales."))
 
-    agent = DemoAgent(service, _chat_client(handler))
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
 
     assert agent.run("Which customer countries have the highest sales?") == "United States has the highest sales."
     assert agent.last_outcome == "answer"
@@ -522,6 +538,158 @@ def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(se
         ("query_abox", True),
         ("query_abox", True),
     ]
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["name"] for payload in started] == [
+        "query_abox",
+        "find_entity_paths",
+        "get_modeled_sql_recipe",
+        "query_abox",
+        "query_abox",
+    ]
+    planning_tools = {"find_entity_paths", "get_modeled_sql_recipe"}
+    requested_planning_tools = [
+        (call["id"], call["name"])
+        for kind, payload in events
+        if kind == "llm_tool_calls"
+        for call in payload["calls"]
+        if call["name"] in planning_tools
+    ]
+    started_planning_tools = [
+        (payload["call_id"], payload["name"])
+        for payload in started
+        if payload["name"] in planning_tools
+    ]
+    assert started_planning_tools == requested_planning_tools
+
+
+def test_analytical_plan_recovery_does_not_accept_prose_without_evidence(service) -> None:
+    """A prose-only response cannot bypass an unresolved analytical recovery."""
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country,
+               SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                ),
+            )
+        assert any(
+            message["role"] == "user" and "Analytical recovery is required" in message["content"]
+            for message in body["messages"]
+        )
+        return httpx.Response(200, json=_content_response("United States has the highest sales."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "The analysis could not be completed because the required analytical recovery did not complete."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
+
+
+def test_analytical_plan_recovery_rejects_unrelated_planning_evidence(service) -> None:
+    """Planning a different public route cannot unlock prose for the rejected route."""
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country,
+               SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Artist", "concept_b": "Album"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Artist",
+                    "link_path": ["albums"],
+                    "evidence_plan": {
+                        "root_grain": "Artist",
+                        "final_projection_aliases": ["artist_name", "album_count"],
+                        "filters": [],
+                        "result_shape": "bounded_rows",
+                    },
+                },
+            }]))
+        return httpx.Response(200, json=_content_response("United States has the highest sales."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "The analysis could not be completed because the required analytical recovery did not complete."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
+
+
+def test_analytical_plan_recovery_requires_a_valid_evidence_plan(service) -> None:
+    """A matching recipe without a final evidence contract cannot unlock prose."""
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country,
+               SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                },
+            }]))
+        return httpx.Response(200, json=_content_response("United States has the highest sales."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "The analysis could not be completed because the required analytical recovery did not complete."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
 
 
 def test_analytical_plan_failure_blocks_route_changes_until_regrounding(service) -> None:
@@ -576,7 +744,10 @@ def test_analytical_plan_failure_blocks_route_changes_until_regrounding(service)
 
     agent = DemoAgent(service, _chat_client(handler))
 
-    assert agent.run("Which countries lead customer activity?") == "Recovery is required before another analysis."
+    assert agent.run("Which countries lead customer activity?") == (
+        "The analysis could not be completed because the required analytical recovery did not complete."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
     assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
         ("query_abox", False),
         ("query_abox", False),
@@ -623,7 +794,10 @@ def test_analytical_plan_failure_blocks_later_calls_in_the_same_response(service
 
     agent = DemoAgent(service, _chat_client(handler))
 
-    assert agent.run("Which countries lead customer activity?") == "Recovery is required before another analysis."
+    assert agent.run("Which countries lead customer activity?") == (
+        "The analysis could not be completed because the required analytical recovery did not complete."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
     assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
         ("query_abox", False),
         ("query_abox", False),
@@ -837,7 +1011,10 @@ def test_analytical_plan_does_not_unlock_an_unrelated_model_route(service) -> No
 
     agent = DemoAgent(service, _chat_client(handler))
 
-    assert agent.run("Which artists have the most albums?") == "Need the Artist-to-Album route."
+    assert agent.run("Which artists have the most albums?") == (
+        "The analysis could not be completed because the required analytical recovery did not complete."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
     assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
         ("find_entity_paths", True),
         ("get_modeled_sql_recipe", True),

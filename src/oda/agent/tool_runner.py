@@ -32,6 +32,9 @@ _TRUNCATION_RECOVERY_TURNS = 2
 _INCOMPLETE_EVIDENCE_RESPONSE = (
     "The analysis could not be completed because the available evidence result was truncated."
 )
+_INCOMPLETE_ANALYTICAL_RECOVERY_RESPONSE = (
+    "The analysis could not be completed because the required analytical recovery did not complete."
+)
 
 
 _GROUNDING_TOOLS = frozenset(
@@ -471,6 +474,25 @@ class _AnalyticalPlanController:
             return True
         return statement.find(sqlglot.exp.Extract) is not None
 
+    @staticmethod
+    def _analytical_shape(sql: object) -> str:
+        """Return the public planning shape inferred from one rejected statement."""
+        if not isinstance(sql, str):
+            return "aggregate"
+        try:
+            statement = sqlglot.parse_one(sql, read="postgres")
+        except sqlglot_errors.SqlglotError:
+            return "aggregate"
+        if any(isinstance(expression, sqlglot.exp.Div) for expression in statement.walk()):
+            return "ratio"
+        if statement.find(sqlglot.exp.Order) is not None and statement.find(sqlglot.exp.Limit) is not None:
+            return "ranking"
+        if statement.find(sqlglot.exp.Extract) is not None:
+            return "time_comparison"
+        if statement.find(sqlglot.exp.Group) is not None:
+            return "segmentation"
+        return "aggregate"
+
 
 def is_cross_model_analytical_query(sql: object) -> bool:
     """Whether Modeled SQL needs a public analytical route and recipe."""
@@ -490,8 +512,12 @@ class _AnalyticalRecovery:
 class _AnalyticalPlanRecovery:
     """Grounding required after an analytical query was rejected before planning."""
 
+    route: _AnalyticalRoute
+    models: tuple[str, ...]
+    shape: str
     path_found: bool = False
     recipe_found: bool = False
+    directive_delivered: bool = False
 
 
 class _RepairController:
@@ -506,14 +532,8 @@ class _RepairController:
     def guard(self, name: str, arguments: dict) -> dict | None:
         if name != "query_abox":
             return None
-        if (
-            self._analytical_plan_recovery is not None
-            and is_cross_model_analytical_query(arguments.get("sql"))
-            and not (
-                self._analytical_plan_recovery.path_found
-                and self._analytical_plan_recovery.recipe_found
-            )
-        ):
+        recovery_task = self.analytical_plan_recovery_task()
+        if recovery_task is not None and is_cross_model_analytical_query(arguments.get("sql")):
             return {
                 "ok": False,
                 "error": {
@@ -523,6 +543,7 @@ class _RepairController:
                     "repair": {
                         "circuit": "open",
                         "next_step": "Call find_entity_paths and get_modeled_sql_recipe before another analytical query.",
+                        "analytical_recovery": recovery_task,
                     },
                 },
             }
@@ -567,7 +588,7 @@ class _RepairController:
     def observe(self, name: str, arguments: dict, outcome: dict) -> None:
         """Attach bounded repair guidance and open/clear the query circuit."""
         if outcome.get("ok"):
-            self._record_analytical_plan_recovery(name, arguments)
+            self._record_analytical_plan_recovery(name, arguments, outcome.get("data"))
             if name == "find_entity_paths":
                 self._record_recovery_paths(outcome.get("data"))
             elif name == "get_modeled_sql_recipe":
@@ -592,7 +613,7 @@ class _RepairController:
         if not isinstance(repair_class, str) or repair_class not in _REPAIR_DIRECTIVES:
             return
         if name == "query_abox" and repair_class == "analytical_plan_required":
-            self._open_analytical_plan_recovery()
+            self.open_analytical_plan_recovery(arguments)
         if name == "query_abox" and repair_class in ANALYTICAL_QUERY_RECOVERY_CLASSES:
             self._open_recovery(arguments)
 
@@ -612,6 +633,10 @@ class _RepairController:
             "attempt": attempt,
             "circuit": "open" if opens_circuit and name == "query_abox" else "closed",
         }
+        if repair_class == "analytical_plan_required":
+            task = self.analytical_plan_recovery_task()
+            if task is not None:
+                error["repair"]["analytical_recovery"] = task
 
     def _recovery_for(self, arguments: dict) -> _AnalyticalRecovery | None:
         route = _AnalyticalPlanController._analytical_query_route(arguments.get("sql"))
@@ -632,20 +657,71 @@ class _RepairController:
             return
         self._analytical_recoveries.append(_AnalyticalRecovery(route))
 
-    def _open_analytical_plan_recovery(self) -> None:
-        self._analytical_plan_recovery = _AnalyticalPlanRecovery()
+    def open_analytical_plan_recovery(self, arguments: dict) -> None:
+        """Record the public planning task for an unplanned analytical query."""
+        if self._analytical_plan_recovery is not None:
+            return
+        route = _AnalyticalPlanController._analytical_query_route(arguments.get("sql"))
+        if route is None:
+            return
+        self._analytical_plan_recovery = _AnalyticalPlanRecovery(
+            route=route,
+            models=tuple(sorted(route.models)),
+            shape=_AnalyticalPlanController._analytical_shape(arguments.get("sql")),
+        )
 
-    def _record_analytical_plan_recovery(self, name: str, arguments: dict) -> None:
+    def analytical_plan_recovery_task(self) -> dict | None:
+        """Return the public task the Agent must complete before analytical evidence."""
+        recovery = self._analytical_plan_recovery
+        if recovery is None or (recovery.path_found and recovery.recipe_found):
+            return None
+        return {
+            "models": list(recovery.models),
+            "shape": recovery.shape,
+            "required_tools": ["find_entity_paths", "get_modeled_sql_recipe"],
+        }
+
+    def next_analytical_plan_recovery_directive(self) -> str | None:
+        """Render concise Agent guidance without exposing mappings or private SQL state."""
+        task = self.analytical_plan_recovery_task()
+        recovery = self._analytical_plan_recovery
+        if task is None or recovery is None or recovery.directive_delivered:
+            return None
+        recovery.directive_delivered = True
+        models = ", ".join(task["models"])
+        return (
+            "Analytical recovery is required before an evidence-based answer. "
+            f"The public Models are {models}; the requested analytical shape is {task['shape']}. "
+            "Call find_entity_paths, then get_modeled_sql_recipe before query_abox. "
+            "Choose the business root, exact public Link path, compatible recipe, filters, and final projection plan "
+            "from the returned public ontology data. Do not call query_abox or answer from this rejected analysis yet."
+        )
+
+    def _record_analytical_plan_recovery(
+        self, name: str, arguments: dict, data: object
+    ) -> None:
         recovery = self._analytical_plan_recovery
         if recovery is None:
             return
         if name == "find_entity_paths":
-            recovery.path_found = True
+            paths = _AnalyticalPlanController._routes_from_paths(data)
+            recovery.path_found = recovery.path_found or any(
+                _AnalyticalPlanController._matches(recovery.route, path) for path in paths
+            )
         elif (
             name == "get_modeled_sql_recipe"
+            and recovery.path_found
             and arguments.get("recipe") in _AnalyticalPlanController._ANALYTICAL_RECIPES
         ):
-            recovery.recipe_found = True
+            route = _AnalyticalPlanController._recipe_route(arguments, data)
+            plan = _AnalyticalPlanController._evidence_plan(
+                arguments.get("evidence_plan"), route, data
+            )
+            recovery.recipe_found = (
+                route is not None
+                and plan is not None
+                and _AnalyticalPlanController._matches(recovery.route, route)
+            )
         if recovery.path_found and recovery.recipe_found:
             self._analytical_plan_recovery = None
 
@@ -1020,9 +1096,18 @@ def _complete_turn(
         finish_with_outcome("incomplete_evidence")
         return _INCOMPLETE_EVIDENCE_RESPONSE
 
+    def finish_incomplete_analytical_recovery() -> str:
+        if outcome is not None:
+            outcome["kind"] = "incomplete_evidence"
+        finish_with_outcome("incomplete_evidence")
+        return _INCOMPLETE_ANALYTICAL_RECOVERY_RESPONSE
+
     final_regular_turn = max_turns - 1
     final_recovery_turn = final_regular_turn + _TRUNCATION_RECOVERY_TURNS
     for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS):
+        analytical_recovery_directive = repair_controller.next_analytical_plan_recovery_directive()
+        if analytical_recovery_directive is not None:
+            messages.append({"role": "user", "content": analytical_recovery_directive})
         if trace is not None:
             trace_messages, system_messages_omitted = _trace_messages(messages)
             trace(
@@ -1047,6 +1132,8 @@ def _complete_turn(
             return f"[chat error] {exc.message}"
         if not result.tool_calls:
             content = (result.content or "").strip()
+            if repair_controller.analytical_plan_recovery_task() is not None:
+                return finish_incomplete_analytical_recovery()
             if truncation_controller.pending and turn < final_recovery_turn:
                 messages.append({
                     "role": "user",
@@ -1121,7 +1208,7 @@ def _complete_turn(
                     and (plan_outcome.get("error", {}).get("details") or {}).get("repair_class")
                     == "analytical_plan_required"
                 ):
-                    repair_controller._open_analytical_plan_recovery()  # noqa: SLF001 - controller-local dispatch state
+                    repair_controller.open_analytical_plan_recovery(arguments)
                 guarded.append((call_id, name, arguments, plan_outcome))
                 continue
             runnable.append((call_id, name, routed_arguments))
@@ -1206,6 +1293,8 @@ def _complete_turn(
         if turn >= final_regular_turn and truncation_controller.pending and turn < final_recovery_turn:
             continue
         if turn >= final_regular_turn:
+            if repair_controller.analytical_plan_recovery_task() is not None:
+                return finish_incomplete_analytical_recovery()
             if truncation_controller.pending:
                 return finish_incomplete_evidence()
             messages.append({"role": "user", "content": WIND_DOWN_PROMPT})
