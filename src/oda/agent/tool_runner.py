@@ -222,7 +222,7 @@ class _AnalyticalPlanController:
         self._evidence_plans: set[_EvidencePlan] = set()
 
     def guard(self, name: str, arguments: dict) -> dict | None:
-        if name != "query_abox" or arguments.get("mode", "execute") != "execute":
+        if name != "query_abox" or arguments.get("mode", "execute") not in {"validate", "execute"}:
             return None
         route = self._analytical_query_route(arguments.get("sql"))
         if route is None or any(

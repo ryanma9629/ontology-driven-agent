@@ -498,7 +498,10 @@ def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(se
             return httpx.Response(
                 200,
                 json=_tool_call_response(
-                    [{"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}}]
+                    [{
+                        "name": "query_abox",
+                        "arguments": {"sql": sql, "parameters": {}, "mode": "validate"},
+                    }]
                 ),
             )
         if len(requests) == 5:
@@ -560,6 +563,74 @@ def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(se
         if payload["name"] in planning_tools
     ]
     assert started_planning_tools == requested_planning_tools
+
+
+def test_invalid_explicit_analytical_validation_never_reaches_query_service(service) -> None:
+    """A final projection outside the evidence plan is rejected before validation."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country,
+               customer.customer_id AS diagnostic_customer_id,
+               SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country, customer.customer_id
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": {
+                        "root_grain": "Customer",
+                        "final_projection_aliases": ["country", "sales"],
+                        "filters": [],
+                        "result_shape": "bounded_rows",
+                    },
+                },
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": sql, "parameters": {}, "mode": "validate"},
+            }]))
+        blocked = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+        return httpx.Response(200, json=_content_response("The query needs a narrower projection."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "The analysis could not be completed because the required analytical recovery did not complete."
+    )
+    assert agent.last_outcome == "incomplete_evidence"
+    guarded_query = [
+        payload
+        for kind, payload in events
+        if kind == "tool_finished" and payload["name"] == "query_abox"
+    ]
+    assert len(guarded_query) == 1
+    assert guarded_query[0]["service_events"] == []
 
 
 def test_analytical_plan_recovery_does_not_accept_prose_without_evidence(service) -> None:
