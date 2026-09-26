@@ -134,6 +134,69 @@ class _QueryPreflightController:
             self._validated_queries.add(fingerprint)
 
 
+class _FinalPreflightExecutionController:
+    """Reserve one final-turn opportunity to execute exact validated evidence."""
+
+    def __init__(self) -> None:
+        self._pending_fingerprint: str | None = None
+        self._execution_claimed = False
+
+    def observe(self, name: str, arguments: dict, outcome: dict) -> None:
+        if (
+            name != "query_abox"
+            or arguments.get("mode") != "validate"
+            or not outcome.get("ok")
+            or not is_cross_model_analytical_query(arguments.get("sql"))
+        ):
+            return
+        self._pending_fingerprint = _query_preflight_fingerprint(arguments)
+
+    @property
+    def pending(self) -> bool:
+        return self._pending_fingerprint is not None
+
+    def clear(self) -> None:
+        self._pending_fingerprint = None
+        self._execution_claimed = False
+
+    def directive(self) -> str:
+        return (
+            "Execute the exact preflighted Modeled SQL now with query_abox. "
+            "Keep the SQL, parameters, and expected_schema_ver unchanged. "
+            "Do not explore, plan, validate again, or alter the request."
+        )
+
+    def guard(self, name: str, arguments: dict) -> dict | None:
+        if not self.pending:
+            return None
+        if (
+            name == "query_abox"
+            and arguments.get("mode") == "execute"
+            and _query_preflight_fingerprint(arguments) == self._pending_fingerprint
+            and not self._execution_claimed
+        ):
+            self._execution_claimed = True
+            return None
+        return {
+            "ok": False,
+            "error": {
+                "code": "repair_guard",
+                "message": "only the exact preflighted query may execute during the final evidence turn",
+                "details": {"repair_class": "strategy_reset_required"},
+                "repair": {
+                    "circuit": "open",
+                    "next_step": "Execute the exact preflighted query without changing it.",
+                },
+            },
+        }
+
+    def finish_extension_batch(self) -> bool:
+        if self._execution_claimed:
+            self.clear()
+            return True
+        return False
+
+
 class _TruncationController:
     """Require complete bounded analytical evidence after a truncated read."""
 
@@ -1203,6 +1266,7 @@ def _complete_turn(
     successful_query = False
     repair_controller = _RepairController(getattr(service, "semantic_catalog", None))
     preflight_controller = _QueryPreflightController()
+    final_preflight_execution_controller = _FinalPreflightExecutionController()
     truncation_controller = _TruncationController()
     analytical_plan_controller = _AnalyticalPlanController(
         getattr(service, "semantic_catalog", None)
@@ -1240,7 +1304,23 @@ def _complete_turn(
 
     final_regular_turn = max_turns - 1
     final_recovery_turn = final_regular_turn + _TRUNCATION_RECOVERY_TURNS
-    for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS):
+
+    def finish_turn_budget() -> str:
+        messages.append({"role": "user", "content": WIND_DOWN_PROMPT})
+        try:
+            final = chat.complete(messages, [])
+        except OdaError as exc:
+            if outcome is not None:
+                outcome["kind"] = "chat_error"
+            finish_with_outcome("chat_error")
+            return f"[chat error] {exc.message}"
+        kind = "answer_after_turn_budget" if successful_query else "wound_down"
+        if outcome is not None:
+            outcome["kind"] = kind
+        finish_with_outcome(kind)
+        return final.content or "[no answer produced]"
+
+    for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS + 1):
         analytical_recovery_directive = repair_controller.next_analytical_plan_recovery_directive()
         if analytical_recovery_directive is not None:
             messages.append({"role": "user", "content": analytical_recovery_directive})
@@ -1268,6 +1348,9 @@ def _complete_turn(
             return f"[chat error] {exc.message}"
         if not result.tool_calls:
             content = (result.content or "").strip()
+            if final_preflight_execution_controller.pending:
+                final_preflight_execution_controller.clear()
+                return finish_turn_budget()
             if repair_controller.analytical_plan_recovery_task() is not None:
                 return finish_incomplete_analytical_recovery()
             if truncation_controller.pending and turn < final_recovery_turn:
@@ -1333,6 +1416,12 @@ def _complete_turn(
         runnable: list[tuple[str, str, dict]] = []
         for call_id, name, arguments in parsed:
             routed_arguments = preflight_controller.route(name, arguments)
+            final_preflight_outcome = final_preflight_execution_controller.guard(
+                name, routed_arguments
+            )
+            if final_preflight_outcome is not None:
+                guarded.append((call_id, name, routed_arguments, final_preflight_outcome))
+                continue
             guarded_outcome = repair_controller.guard(name, routed_arguments)
             if guarded_outcome is not None:
                 guarded.append((call_id, name, routed_arguments, guarded_outcome))
@@ -1348,6 +1437,9 @@ def _complete_turn(
                 guarded.append((call_id, name, arguments, plan_outcome))
                 continue
             runnable.append((call_id, name, routed_arguments))
+
+        if final_preflight_execution_controller.finish_extension_batch():
+            final_recovery_turn += 1
 
         if len(runnable) == 1:
             outcomes = [
@@ -1385,6 +1477,8 @@ def _complete_turn(
 
         for call_id, name, arguments, tool_outcome in outcomes:
             preflight_controller.observe(name, arguments, tool_outcome)
+            if turn == final_regular_turn:
+                final_preflight_execution_controller.observe(name, arguments, tool_outcome)
             truncation_controller.observe(name, arguments, tool_outcome)
             analytical_plan_controller.observe(name, arguments, tool_outcome)
             repair_controller.observe(name, arguments, tool_outcome)
@@ -1392,6 +1486,9 @@ def _complete_turn(
                 name == "query_abox"
                 and arguments.get("mode", "execute") == "execute"
                 and tool_outcome.get("ok") is True
+                and not requires_truncation_recovery(
+                    arguments.get("sql"), tool_outcome.get("data")
+                )
             ):
                 successful_query = True
             if not tool_outcome.get("ok"):
@@ -1426,25 +1523,23 @@ def _complete_turn(
                     ),
                 }
             )
-        if turn >= final_regular_turn and truncation_controller.pending and turn < final_recovery_turn:
-            continue
         if turn >= final_regular_turn:
+            if (
+                turn == final_regular_turn
+                and final_preflight_execution_controller.pending
+                and not successful_query
+            ):
+                messages.append(
+                    {"role": "user", "content": final_preflight_execution_controller.directive()}
+                )
+                continue
+            if truncation_controller.pending and turn < final_recovery_turn:
+                continue
             if repair_controller.analytical_plan_recovery_task() is not None:
                 return finish_incomplete_analytical_recovery()
             if truncation_controller.pending:
                 return finish_incomplete_evidence()
-            messages.append({"role": "user", "content": WIND_DOWN_PROMPT})
-            try:
-                final = chat.complete(messages, [])
-            except OdaError as exc:
-                if outcome is not None:
-                    outcome["kind"] = "chat_error"
-                finish_with_outcome("chat_error")
-                return f"[chat error] {exc.message}"
-            if outcome is not None:
-                outcome["kind"] = "answer_after_turn_budget" if successful_query else "wound_down"
-            finish_with_outcome("answer_after_turn_budget" if successful_query else "wound_down")
-            return final.content or "[no answer produced]"
+            return finish_turn_budget()
     if outcome is not None:
         outcome["kind"] = "exhausted"
     finish_with_outcome("exhausted")

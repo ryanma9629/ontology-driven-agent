@@ -2335,6 +2335,462 @@ def test_matching_static_preflight_permits_one_abox_execution(service) -> None:
     assert len(finished[1]["service_events"]) == 1
 
 
+def test_final_turn_preflight_allows_one_matching_execute_extension(service) -> None:
+    """A final-turn analytical preflight gets one exact evidence execution turn."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+    evidence_plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["country", "sales"],
+        "filters": [],
+        "result_shape": "bounded_rows",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": evidence_plan,
+                },
+            }]))
+        if len(requests) == 4:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": sql, "parameters": {}, "mode": "validate"},
+            }]))
+        if len(requests) == 5:
+            assert any(
+                message["role"] == "user" and "Execute the exact preflighted" in message["content"]
+                for message in body["messages"]
+            )
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        return httpx.Response(200, json=_content_response("United States has the highest sales."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        max_turns=4,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "United States has the highest sales."
+    )
+    assert agent.last_outcome == "answer_after_turn_budget"
+    query_modes = [
+        payload["arguments"].get("mode", "execute")
+        for kind, payload in events
+        if kind == "tool_started"
+        and payload["name"] == "query_abox"
+        and payload["arguments"]["sql"] == sql
+    ]
+    assert query_modes[-2:] == ["validate", "execute"]
+
+
+def test_final_turn_preflight_refusal_winds_down_without_execution(service) -> None:
+    """Prose in the reserved turn is discarded in favor of an evidence-aware wind-down."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+    evidence_plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["country", "sales"],
+        "filters": [],
+        "result_shape": "bounded_rows",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": evidence_plan,
+                },
+            }]))
+        if len(requests) == 4:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": sql, "parameters": {}, "mode": "validate"},
+            }]))
+        if len(requests) == 5:
+            assert any(
+                message["role"] == "user" and "Execute the exact preflighted" in message["content"]
+                for message in body["messages"]
+            )
+            return httpx.Response(200, json=_content_response("United States has the highest sales."))
+        assert not body.get("tools")
+        return httpx.Response(200, json=_content_response("The evidence query did not complete."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        max_turns=4,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "The evidence query did not complete."
+    )
+    assert agent.last_outcome == "wound_down"
+    assert len(requests) == 6
+    query_events = [payload for kind, payload in events if kind == "tool_finished" and payload["name"] == "query_abox"]
+    assert all(payload["service_events"] == [] for payload in query_events)
+
+
+def test_final_turn_preflight_does_not_extend_nonanalytical_query(service) -> None:
+    """Simple final-turn preflights retain the ordinary turn budget."""
+    requests: list[dict] = []
+    events: list[tuple[str, dict]] = []
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        assert not any(
+            message["role"] == "user" and "Execute the exact preflighted" in message["content"]
+            for message in body["messages"]
+        )
+        return httpx.Response(200, json=_content_response("The query did not complete."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        max_turns=1,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Show one invoice.") == "The query did not complete."
+    assert agent.last_outcome == "wound_down"
+    assert len(requests) == 2
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate"]
+
+
+def test_final_turn_extension_rejects_extra_or_changed_calls(service) -> None:
+    """The extension dispatches only one exact execution from a tool-call batch."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+    changed_sql = sql.replace("LIMIT 10", "LIMIT 5")
+    evidence_plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["country", "sales"],
+        "filters": [],
+        "result_shape": "bounded_rows",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": evidence_plan,
+                },
+            }]))
+        if len(requests) == 4:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": sql, "parameters": {}, "mode": "validate"},
+            }]))
+        if len(requests) == 5:
+            return httpx.Response(200, json=_tool_call_response([
+                {"name": "query_abox", "arguments": {"sql": sql, "parameters": {}}},
+                {"name": "query_abox", "arguments": {"sql": changed_sql, "parameters": {}}},
+                {
+                    "name": "query_abox",
+                    "arguments": {"sql": sql, "parameters": {"minimum": 10}},
+                },
+                {
+                    "name": "query_abox",
+                    "arguments": {
+                        "sql": sql,
+                        "parameters": {},
+                        "expected_schema_ver": "different-snapshot",
+                    },
+                },
+                {"name": "get_ontology_entity", "arguments": {"concept": "Invoice"}},
+            ]))
+        assert not body.get("tools")
+        return httpx.Response(200, json=_content_response("United States has the highest sales."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        max_turns=4,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "United States has the highest sales."
+    )
+    assert agent.last_outcome == "answer_after_turn_budget"
+    rejected = [
+        payload
+        for kind, payload in events
+        if kind == "tool_finished"
+        and payload["result"].get("error", {}).get("code") == "repair_guard"
+    ]
+    assert len(rejected) == 4
+    assert all(payload["service_events"] == [] for payload in rejected)
+    dispatched = [
+        payload
+        for kind, payload in events
+        if kind == "tool_finished"
+        and payload["name"] == "query_abox"
+        and payload["service_events"]
+    ]
+    assert len(dispatched) == 1
+    assert dispatched[0]["name"] == "query_abox"
+
+
+def test_final_preflight_extension_preserves_two_truncation_recovery_turns(
+    service, monkeypatch
+) -> None:
+    """An extension execution does not consume either truncation recovery turn."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    sql = """
+        SELECT customer.country AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 100
+    """
+    recovery_sql = "SELECT COUNT(invoice.invoice_id) AS invoice_count FROM Invoice AS invoice"
+    evidence_plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["country", "sales"],
+        "filters": [],
+        "result_shape": "bounded_rows",
+    }
+    _force_response_budget_truncation(service, monkeypatch, sql)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": evidence_plan,
+                },
+            }]))
+        if len(requests) == 4:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": sql, "parameters": {}, "mode": "validate"},
+            }]))
+        if len(requests) == 5:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        if len(requests) in {6, 7}:
+            assert body.get("tools")
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": recovery_sql, "parameters": {}},
+            }]))
+        assert not body.get("tools")
+        return httpx.Response(200, json=_content_response("The complete count is available."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        max_turns=4,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "The complete count is available."
+    )
+    assert agent.last_outcome == "answer_after_turn_budget"
+    started = [payload for kind, payload in events if kind == "tool_started"]
+    query_modes = [
+        payload["arguments"].get("mode", "execute")
+        for payload in started
+        if payload["name"] == "query_abox"
+    ]
+    assert query_modes[-4:] == ["validate", "execute", "validate", "execute"]
+    assert len(requests) == 8
+
+
+def test_final_preflight_extension_precedes_existing_truncation_recovery(
+    service, monkeypatch
+) -> None:
+    """A prior truncation cannot block the final preflighted evidence query."""
+    events: list[tuple[str, dict]] = []
+    requests: list[dict] = []
+    exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i ORDER BY i.invoice_id LIMIT 100"
+    analytical_sql = """
+        SELECT customer.country AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+    evidence_plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["country", "sales"],
+        "filters": [],
+        "result_shape": "bounded_rows",
+    }
+    _force_response_budget_truncation(service, monkeypatch, exploratory_sql)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) <= 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": exploratory_sql, "parameters": {}},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json={"choices": [{"message": {
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "path",
+                        "type": "function",
+                        "function": {
+                            "name": "find_entity_paths",
+                            "arguments": json.dumps({
+                                "concept_a": "Customer", "concept_b": "Invoice",
+                            }),
+                        },
+                    },
+                    {
+                        "id": "recipe",
+                        "type": "function",
+                        "function": {
+                            "name": "get_modeled_sql_recipe",
+                            "arguments": json.dumps({
+                                "recipe": "multi_model_aggregate",
+                                "root_model": "Customer",
+                                "link_path": ["invoices"],
+                                "evidence_plan": evidence_plan,
+                            }),
+                        },
+                    },
+                ],
+            }}]})
+        if len(requests) == 4:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"sql": analytical_sql, "parameters": {}, "mode": "validate"},
+            }]))
+        if len(requests) == 5:
+            assert any(
+                message["role"] == "user" and "Execute the exact preflighted" in message["content"]
+                for message in body["messages"]
+            )
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": analytical_sql, "parameters": {}},
+            }]))
+        assert not body.get("tools")
+        return httpx.Response(200, json=_content_response("The complete ranking is available."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        max_turns=4,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Which customer countries have the highest sales?") == (
+        "The complete ranking is available."
+    )
+    assert agent.last_outcome == "answer_after_turn_budget"
+    query_modes = [
+        payload["arguments"].get("mode", "execute")
+        for kind, payload in events
+        if kind == "tool_started" and payload["name"] == "query_abox"
+    ]
+    assert query_modes == ["validate", "execute", "validate", "execute"]
+
+
 def test_changed_query_parameters_require_a_new_static_preflight(service) -> None:
     """A preflight is not permission to execute a different parameterized query."""
     events: list[tuple[str, dict]] = []
