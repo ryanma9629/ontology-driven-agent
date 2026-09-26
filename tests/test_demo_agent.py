@@ -720,6 +720,236 @@ def test_analytical_plan_recovery_rejects_unrelated_planning_evidence(service) -
     assert agent.last_outcome == "incomplete_evidence"
 
 
+def test_analytical_plan_recovery_accepts_an_equivalent_re_rooted_public_path(service) -> None:
+    """A valid inverse traversal of the same Link graph completes plan recovery."""
+    requests: list[dict] = []
+    events: list[tuple[str, dict]] = []
+    rejected_sql = """
+        SELECT customer.country AS country,
+               SUM(invoice_line.quantity) AS units
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        JOIN InvoiceLine AS invoice_line ON invoice.lines = invoice_line
+        GROUP BY customer.country
+        ORDER BY units DESC
+        LIMIT 10
+    """
+    recovered_sql = """
+        SELECT customer.country AS country,
+               SUM(invoice_line.quantity) AS units
+        FROM InvoiceLine AS invoice_line
+        JOIN Invoice AS invoice ON invoice_line.invoice = invoice
+        JOIN Customer AS customer ON invoice.customer = customer
+        GROUP BY customer.country
+        ORDER BY units DESC
+        LIMIT 10
+    """
+    evidence_plan = {
+        "root_grain": "InvoiceLine",
+        "final_projection_aliases": ["country", "units"],
+        "filters": [],
+        "result_shape": "bounded_rows",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": rejected_sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "InvoiceLine", "concept_b": "Customer"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "InvoiceLine",
+                    "link_path": ["invoice", "customer"],
+                    "evidence_plan": evidence_plan,
+                },
+            }]))
+        if len(requests) in {4, 5}:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": recovered_sql, "parameters": {}},
+            }]))
+        return httpx.Response(200, json=_content_response("The recovered route is valid."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("Which customer countries have the most purchased units?") == (
+        "The recovered route is valid."
+    )
+    assert agent.last_outcome == "answer"
+    recovered_query_starts = [
+        payload
+        for kind, payload in events
+        if kind == "tool_started"
+        and payload["name"] == "query_abox"
+        and payload["arguments"]["sql"] == recovered_sql
+    ]
+    assert [payload["arguments"]["mode"] for payload in recovered_query_starts] == [
+        "validate",
+        "execute",
+    ]
+
+
+def test_analytical_plan_recovery_rejects_a_different_link_with_the_same_models() -> None:
+    """Recovery cannot equate business Links merely because their Models coincide."""
+    from oda.abox.modeled_sql.catalog import Navigation, SemanticCatalog
+    from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _RepairController
+
+    catalog = SemanticCatalog(
+        snapshot_hash="test",
+        models=(),
+        navigations=(
+            Navigation(
+                "purchases", "Customer", "Invoice", "Purchase invoices", (), False, None, None
+            ),
+            Navigation(
+                "refunds", "Customer", "Invoice", "Refund invoices", (), False, None, None
+            ),
+        ),
+        join_templates=(),
+    )
+    purchases = _AnalyticalRoute(
+        "Customer", frozenset({"Customer", "Invoice"}), (("Customer", "purchases", "Invoice"),)
+    )
+    refunds = _AnalyticalRoute(
+        "Customer", frozenset({"Customer", "Invoice"}), (("Customer", "refunds", "Invoice"),)
+    )
+
+    controller = _RepairController(catalog)
+
+    assert not _AnalyticalPlanController._matches(purchases, refunds)
+    assert not controller._matches_recovery_route(purchases, refunds)  # noqa: SLF001 - exercise recovery gate
+
+
+def test_analytical_plan_recovery_accepts_bird_financial_re_rooted_link_graph() -> None:
+    """BIRD #100's branched Client route can recover through Account."""
+    from oda.abox.modeled_sql.catalog import compile_semantic_catalog
+    from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _RepairController
+
+    catalog = compile_semantic_catalog(
+        load_tbox("examples/bird-mini/financial/tbox.yaml"), "bird-financial-test"
+    )
+    client_route = _AnalyticalRoute(
+        "Client",
+        frozenset({"Account", "AccountAuthorization", "Client", "District"}),
+        (
+            ("Client", "home_district", "District"),
+            ("Client", "account_authorizations", "AccountAuthorization"),
+            ("AccountAuthorization", "account", "Account"),
+        ),
+    )
+    account_route = _AnalyticalRoute(
+        "Account",
+        frozenset({"Account", "AccountAuthorization", "Client", "District"}),
+        (
+            ("Account", "account_authorizations", "AccountAuthorization"),
+            ("AccountAuthorization", "client", "Client"),
+            ("Client", "home_district", "District"),
+        ),
+    )
+    missing_link_route = _AnalyticalRoute(
+        "Client",
+        client_route.models,
+        client_route.hops[:-1],
+    )
+    extra_link_route = _AnalyticalRoute(
+        "Account",
+        account_route.models,
+        account_route.hops
+        + (("District", "residents", "Client"),),
+    )
+
+    controller = _RepairController(catalog)
+
+    assert not _AnalyticalPlanController._matches(client_route, account_route)
+    assert controller._matches_recovery_route(client_route, account_route)  # noqa: SLF001 - exercise recovery gate
+    assert not controller._matches_recovery_route(client_route, missing_link_route)  # noqa: SLF001 - exercise relationship subset rejection
+    assert not controller._matches_recovery_route(client_route, extra_link_route)  # noqa: SLF001 - exercise relationship superset rejection
+
+
+def test_analytical_plan_recovery_requires_the_recipe_route_to_be_discovered() -> None:
+    """An equivalent recipe route cannot substitute for the returned public path."""
+    from oda.abox.modeled_sql.catalog import compile_semantic_catalog
+    from oda.agent.tool_runner import _AnalyticalPlanRecovery, _AnalyticalRoute, _RepairController
+
+    catalog = compile_semantic_catalog(
+        load_tbox("examples/bird-mini/financial/tbox.yaml"), "bird-financial-test"
+    )
+    rejected_route = _AnalyticalRoute(
+        "Client",
+        frozenset({"Account", "AccountAuthorization", "Client", "District"}),
+        (
+            ("Client", "home_district", "District"),
+            ("Client", "account_authorizations", "AccountAuthorization"),
+            ("AccountAuthorization", "account", "Account"),
+        ),
+    )
+    discovered_route = _AnalyticalRoute(
+        "Account",
+        rejected_route.models,
+        (
+            ("Account", "account_authorizations", "AccountAuthorization"),
+            ("AccountAuthorization", "client", "Client"),
+            ("Client", "home_district", "District"),
+        ),
+    )
+    undiscovered_route = _AnalyticalRoute(
+        "District",
+        rejected_route.models,
+        (
+            ("District", "residents", "Client"),
+            ("Client", "account_authorizations", "AccountAuthorization"),
+            ("AccountAuthorization", "account", "Account"),
+        ),
+    )
+    controller = _RepairController(catalog)
+    controller._analytical_plan_recovery = _AnalyticalPlanRecovery(  # noqa: SLF001 - seed pending recovery
+        route=rejected_route,
+        models=tuple(sorted(rejected_route.models)),
+        shape="aggregate",
+    )
+
+    controller.observe(
+        "find_entity_paths",
+        {"concept_a": "Account", "concept_b": "District"},
+        {"ok": True, "data": {"paths": [{"hops": [
+            {"from": source, "link": link, "to": target}
+            for source, link, target in discovered_route.hops
+        ]}]}},
+    )
+    controller.observe(
+        "get_modeled_sql_recipe",
+        {
+            "recipe": "multi_model_aggregate",
+            "root_model": "District",
+            "link_path": [hop[1] for hop in undiscovered_route.hops],
+            "evidence_plan": {
+                "root_grain": "District",
+                "final_projection_aliases": ["district_name", "account_count"],
+                "filters": [],
+                "result_shape": "bounded_rows",
+            },
+        },
+        {"ok": True, "data": {"path_context": {"hops": [
+            {"from": source, "link": link, "to": target}
+            for source, link, target in undiscovered_route.hops
+        ]}}},
+    )
+
+    assert controller.analytical_plan_recovery_task() is not None
+
+
 def test_analytical_plan_recovery_requires_a_valid_evidence_plan(service) -> None:
     """A matching recipe without a final evidence contract cannot unlock prose."""
     requests: list[dict] = []

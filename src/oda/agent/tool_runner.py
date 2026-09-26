@@ -6,13 +6,14 @@ import concurrent.futures
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from pydantic import ValidationError
 import sqlglot
 from sqlglot import errors as sqlglot_errors
 
+from ..abox.modeled_sql.catalog import SemanticCatalog
 from ..application.service import OdaService
 from ..errors import OdaError, error_payload, repair_hint
 from ..query_diagnostics import (
@@ -518,12 +519,14 @@ class _AnalyticalPlanRecovery:
     path_found: bool = False
     recipe_found: bool = False
     directive_delivered: bool = False
+    recovered_routes: set[_AnalyticalRoute] = field(default_factory=set)
 
 
 class _RepairController:
     """Keep repair guidance and retry limits local to one agent turn."""
 
-    def __init__(self) -> None:
+    def __init__(self, catalog: SemanticCatalog | None = None) -> None:
+        self._catalog = catalog
         self._streaks: dict[tuple[str, str, str], int] = {}
         self._open_classes_by_route: dict[str, set[str]] = {}
         self._analytical_recoveries: list[_AnalyticalRecovery] = []
@@ -705,9 +708,10 @@ class _RepairController:
             return
         if name == "find_entity_paths":
             paths = _AnalyticalPlanController._routes_from_paths(data)
-            recovery.path_found = recovery.path_found or any(
-                _AnalyticalPlanController._matches(recovery.route, path) for path in paths
+            recovery.recovered_routes.update(
+                path for path in paths if self._matches_recovery_route(recovery.route, path)
             )
+            recovery.path_found = bool(recovery.recovered_routes)
         elif (
             name == "get_modeled_sql_recipe"
             and recovery.path_found
@@ -720,10 +724,52 @@ class _RepairController:
             recovery.recipe_found = (
                 route is not None
                 and plan is not None
-                and _AnalyticalPlanController._matches(recovery.route, route)
+                and route in recovery.recovered_routes
             )
         if recovery.path_found and recovery.recipe_found:
             self._analytical_plan_recovery = None
+
+    def _matches_recovery_route(
+        self, rejected: _AnalyticalRoute, recovered: _AnalyticalRoute
+    ) -> bool:
+        """Match recovery evidence by declared Link identity, not traversal orientation.
+
+        This guard exists only for completing an ``analytical_plan_required``
+        recovery. Final Modeled SQL remains bound to its exact discovered route
+        and evidence plan by ``_AnalyticalPlanController``.
+        """
+        if rejected.models != recovered.models:
+            return False
+        if self._catalog is None:
+            return _AnalyticalPlanController._matches(rejected, recovered)
+        rejected_graph = self._semantic_link_graph(rejected)
+        recovered_graph = self._semantic_link_graph(recovered)
+        return rejected_graph is not None and rejected_graph == recovered_graph
+
+    def _semantic_link_graph(
+        self, route: _AnalyticalRoute
+    ) -> tuple[tuple[str, str, str], ...] | None:
+        """Return private, direction-independent identities for every Link hop."""
+        assert self._catalog is not None
+        relationships: list[tuple[str, str, str]] = []
+        for source, link, target in route.hops:
+            try:
+                navigation = self._catalog.navigation(source, link)
+            except OdaError:
+                return None
+            if navigation.target_model != target:
+                return None
+            if navigation.is_inverse:
+                if navigation.inverse_name is None:
+                    return None
+                relationships.append(
+                    (navigation.target_model, navigation.inverse_name, navigation.source_model)
+                )
+            else:
+                relationships.append(
+                    (navigation.source_model, navigation.name, navigation.target_model)
+                )
+        return tuple(sorted(relationships))
 
     def _record_recovery_paths(self, data: object) -> None:
         routes = _AnalyticalPlanController._routes_from_paths(data)
@@ -1067,7 +1113,7 @@ def _complete_turn(
         max_parallel_tools = DEFAULT_CONFIG.agent.max_parallel_tools
     failed_tools: list[dict[str, Any]] = []
     successful_query = False
-    repair_controller = _RepairController()
+    repair_controller = _RepairController(getattr(service, "semantic_catalog", None))
     preflight_controller = _QueryPreflightController()
     truncation_controller = _TruncationController()
     analytical_plan_controller = _AnalyticalPlanController()
