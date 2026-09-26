@@ -12,6 +12,7 @@ from typing import Any, Callable, Optional
 from pydantic import ValidationError
 import sqlglot
 from sqlglot import errors as sqlglot_errors
+from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from ..abox.modeled_sql.catalog import SemanticCatalog
 from ..application.service import OdaService
@@ -218,7 +219,8 @@ class _AnalyticalPlanController:
         {"grouped_aggregate", "ranked_aggregate", "multi_model_aggregate", "segmented_aggregate"}
     )
 
-    def __init__(self) -> None:
+    def __init__(self, catalog: SemanticCatalog | None = None) -> None:
+        self._catalog = catalog
         self._discovered_routes: set[_AnalyticalRoute] = set()
         self._evidence_plans: set[_EvidencePlan] = set()
 
@@ -415,8 +417,7 @@ class _AnalyticalPlanController:
                             terms.add((column.name, comparison, rendered[1:]))
         return terms
 
-    @staticmethod
-    def _analytical_query_route(sql: object) -> _AnalyticalRoute | None:
+    def _analytical_query_route(self, sql: object) -> _AnalyticalRoute | None:
         if not isinstance(sql, str) or not sql.strip():
             return None
         try:
@@ -435,14 +436,13 @@ class _AnalyticalPlanController:
             if table.name not in cte_names
         ]
         models = frozenset(table.name for table in tables)
-        if len(models) < 2 or not _AnalyticalPlanController._is_analytical(statement):
+        if len(models) < 2 or not self._is_analytical(statement):
             return None
-        hops = _AnalyticalPlanController._canonical_hops(statement, tables)
+        hops = self._canonical_hops(statement, tables)
         return _AnalyticalRoute(tables[0].name, models, hops)
 
-    @staticmethod
     def _canonical_hops(
-        statement: sqlglot.exp.Expression, tables: list[sqlglot.exp.Table]
+        self, statement: sqlglot.exp.Expression, tables: list[sqlglot.exp.Table]
     ) -> tuple[tuple[str, str, str], ...]:
         aliases = {
             table.alias_or_name: table.name
@@ -455,15 +455,84 @@ class _AnalyticalPlanController:
             if predicate is None:
                 continue
             for equality in predicate.find_all(sqlglot.exp.EQ):
-                left, right = equality.left, equality.right
-                if not isinstance(left, sqlglot.exp.Column) or not isinstance(right, sqlglot.exp.Column):
+                hop = self._link_hop(equality, aliases)
+                if hop is not None:
+                    hops.append(hop)
+                    break
+
+        model_names = {table.name for table in tables}
+        for scope in traverse_scope(statement):
+            if not isinstance(scope.expression.parent, sqlglot.exp.Exists):
+                continue
+            where = scope.expression.args.get("where")
+            if not isinstance(where, sqlglot.exp.Where):
+                continue
+            local_aliases = _AnalyticalPlanController._scope_model_aliases(scope, model_names)
+            visible_aliases = _AnalyticalPlanController._visible_model_aliases(scope, model_names)
+            for equality in where.find_all(sqlglot.exp.EQ):
+                if equality.find_ancestor(sqlglot.exp.Select) is not scope.expression:
                     continue
-                source, relation = (left, right) if left.table else (right, left)
-                if source.table not in aliases or relation.table or relation.name not in aliases:
+                operands = self._link_operands(equality)
+                if operands is None:
                     continue
-                hops.append((aliases[source.table], source.name, aliases[relation.name]))
-                break
-        return tuple(hops)
+                source, relation = operands
+                if (source.table in local_aliases) == (relation.name in local_aliases):
+                    continue
+                hop = self._link_hop(equality, visible_aliases)
+                if hop is not None:
+                    hops.append(hop)
+        return tuple(dict.fromkeys(hops))
+
+    @staticmethod
+    def _link_operands(
+        equality: sqlglot.exp.EQ,
+    ) -> tuple[sqlglot.exp.Column, sqlglot.exp.Column] | None:
+        left, right = equality.left, equality.right
+        if not isinstance(left, sqlglot.exp.Column) or not isinstance(right, sqlglot.exp.Column):
+            return None
+        source, relation = (left, right) if left.table else (right, left)
+        return source, relation
+
+    def _link_hop(
+        self, equality: sqlglot.exp.EQ, aliases: dict[str, str]
+    ) -> tuple[str, str, str] | None:
+        operands = _AnalyticalPlanController._link_operands(equality)
+        if operands is None:
+            return None
+        source, relation = operands
+        if source.table not in aliases or relation.table or relation.name not in aliases:
+            return None
+        source_model, target_model = aliases[source.table], aliases[relation.name]
+        if self._catalog is None:
+            return None
+        try:
+            navigation = self._catalog.navigation(source_model, source.name)
+        except OdaError:
+            return None
+        if navigation.target_model != target_model:
+            return None
+        return source_model, navigation.name, target_model
+
+    @staticmethod
+    def _scope_model_aliases(scope: Scope, model_names: set[str]) -> dict[str, str]:
+        return {
+            alias: source.name
+            for alias, source in scope.sources.items()
+            if isinstance(source, sqlglot.exp.Table)
+            and source.name in model_names
+        }
+
+    @staticmethod
+    def _visible_model_aliases(scope: Scope, model_names: set[str]) -> dict[str, str]:
+        aliases: dict[str, str] = {}
+        current: Scope | None = scope
+        while current is not None:
+            for alias, model in _AnalyticalPlanController._scope_model_aliases(
+                current, model_names
+            ).items():
+                aliases.setdefault(alias, model)
+            current = current.parent
+        return aliases
 
     @staticmethod
     def _is_analytical(statement: sqlglot.exp.Expression) -> bool:
@@ -497,7 +566,23 @@ class _AnalyticalPlanController:
 
 def is_cross_model_analytical_query(sql: object) -> bool:
     """Whether Modeled SQL needs a public analytical route and recipe."""
-    return _AnalyticalPlanController._analytical_query_route(sql) is not None
+    if not isinstance(sql, str) or not sql.strip():
+        return False
+    try:
+        statement = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot_errors.SqlglotError:
+        return False
+    cte_names = {
+        cte.alias_or_name
+        for cte in statement.find_all(sqlglot.exp.CTE)
+        if cte.alias_or_name
+    }
+    models = {
+        table.name
+        for table in statement.find_all(sqlglot.exp.Table)
+        if table.name not in cte_names
+    }
+    return len(models) >= 2 and _AnalyticalPlanController._is_analytical(statement)
 
 
 @dataclass
@@ -642,7 +727,7 @@ class _RepairController:
                 error["repair"]["analytical_recovery"] = task
 
     def _recovery_for(self, arguments: dict) -> _AnalyticalRecovery | None:
-        route = _AnalyticalPlanController._analytical_query_route(arguments.get("sql"))
+        route = self._analytical_query_route(arguments.get("sql"))
         if route is None:
             return None
         return next(
@@ -655,7 +740,7 @@ class _RepairController:
         )
 
     def _open_recovery(self, arguments: dict) -> None:
-        route = _AnalyticalPlanController._analytical_query_route(arguments.get("sql"))
+        route = self._analytical_query_route(arguments.get("sql"))
         if route is None or self._recovery_for(arguments) is not None:
             return
         self._analytical_recoveries.append(_AnalyticalRecovery(route))
@@ -664,7 +749,7 @@ class _RepairController:
         """Record the public planning task for an unplanned analytical query."""
         if self._analytical_plan_recovery is not None:
             return
-        route = _AnalyticalPlanController._analytical_query_route(arguments.get("sql"))
+        route = self._analytical_query_route(arguments.get("sql"))
         if route is None:
             return
         self._analytical_plan_recovery = _AnalyticalPlanRecovery(
@@ -672,6 +757,9 @@ class _RepairController:
             models=tuple(sorted(route.models)),
             shape=_AnalyticalPlanController._analytical_shape(arguments.get("sql")),
         )
+
+    def _analytical_query_route(self, sql: object) -> _AnalyticalRoute | None:
+        return _AnalyticalPlanController(self._catalog)._analytical_query_route(sql)
 
     def analytical_plan_recovery_task(self) -> dict | None:
         """Return the public task the Agent must complete before analytical evidence."""
@@ -1116,7 +1204,9 @@ def _complete_turn(
     repair_controller = _RepairController(getattr(service, "semantic_catalog", None))
     preflight_controller = _QueryPreflightController()
     truncation_controller = _TruncationController()
-    analytical_plan_controller = _AnalyticalPlanController()
+    analytical_plan_controller = _AnalyticalPlanController(
+        getattr(service, "semantic_catalog", None)
+    )
 
     def finish_with_outcome(kind: str) -> None:
         if trace is None or not failed_tools:

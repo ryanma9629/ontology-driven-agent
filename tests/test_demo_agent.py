@@ -15,6 +15,7 @@ import pytest
 
 from oda.agent import ChatClient, DemoAgent, TOOL_SPECS
 from oda.application.service import OdaService
+from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.tbox.loader import load_tbox
 
 
@@ -28,6 +29,11 @@ def _chat_client(handler) -> ChatClient:
 @pytest.fixture(scope="module")
 def service(engine):
     return OdaService(load_tbox("examples/chinook/tbox.yaml"), engine)
+
+
+@pytest.fixture(scope="module")
+def berka_catalog():
+    return compile_semantic_catalog(load_tbox("examples/berka/tbox.yaml"), "test")
 
 
 def _tool_call_response(tool_calls, call_id="call_1") -> dict:
@@ -1323,11 +1329,11 @@ def test_analytical_plan_does_not_unlock_an_unrelated_model_route(service) -> No
     ]
 
 
-def test_analytical_plan_accepts_a_declared_link_regardless_of_sql_table_order() -> None:
+def test_analytical_plan_accepts_a_declared_link_regardless_of_sql_table_order(service) -> None:
     """A Link source may appear on either side of the SQL JOIN."""
     from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _EvidencePlan
 
-    controller = _AnalyticalPlanController()
+    controller = _AnalyticalPlanController(service.semantic_catalog)
     route = _AnalyticalRoute(
         "Customer",
         frozenset({"Customer", "Invoice"}),
@@ -1348,7 +1354,186 @@ def test_analytical_plan_accepts_a_declared_link_regardless_of_sql_table_order()
     assert controller.guard("query_abox", {"sql": sql}) is None
 
 
-def test_analytical_plan_rejects_an_extra_diagnostic_projection() -> None:
+@pytest.mark.parametrize("quantifier", ["EXISTS", "NOT EXISTS"])
+def test_analytical_route_includes_a_correlated_subquery_link(
+    berka_catalog, quantifier: str
+) -> None:
+    """A public Link in a correlated subquery completes the analytical route."""
+    from oda.agent.tool_runner import _AnalyticalPlanController
+
+    sql = f"""
+        SELECT COUNT(*) AS client_count
+        FROM Client AS client
+        WHERE {quantifier} (
+            SELECT 1
+            FROM AccountAuthorization AS account_authorization
+            WHERE client.account_authorizations = account_authorization
+        )
+    """
+
+    route = _AnalyticalPlanController(berka_catalog)._analytical_query_route(sql)
+
+    assert route is not None
+    assert route.models == frozenset({"Client", "AccountAuthorization"})
+    assert route.hops == (("Client", "account_authorizations", "AccountAuthorization"),)
+
+
+def test_analytical_route_combines_join_and_correlated_links_without_scalar_filters(
+    berka_catalog,
+) -> None:
+    """Only public Links, not scalar predicates, become a complete route graph."""
+    from oda.agent.tool_runner import _AnalyticalPlanController
+
+    sql = """
+        SELECT COUNT(*) AS client_count
+        FROM Client AS client
+        JOIN District AS district ON client.home_district = district
+        WHERE client.birth_date < CAST(:born_before AS DATE)
+          AND EXISTS (
+              SELECT 1
+              FROM AccountAuthorization AS account_authorization
+              WHERE client.account_authorizations = account_authorization
+                AND client.account_authorizations = account_authorization
+                AND account_authorization.authorization_id > :authorization_id
+          )
+    """
+
+    route = _AnalyticalPlanController(berka_catalog)._analytical_query_route(sql)
+
+    assert route is not None
+    assert route.models == frozenset({"Client", "District", "AccountAuthorization"})
+    assert route.hops == (
+        ("Client", "home_district", "District"),
+        ("Client", "account_authorizations", "AccountAuthorization"),
+    )
+
+
+@pytest.mark.parametrize("property_name", ["birth_date", "client_id"])
+def test_analytical_route_ignores_scalar_alias_equalities(
+    berka_catalog, property_name: str
+) -> None:
+    """A Model alias does not turn a scalar property into a public Link."""
+    from oda.agent.tool_runner import _AnalyticalPlanController
+
+    sql = f"""
+        SELECT COUNT(*) AS client_count
+        FROM Client AS client
+        WHERE EXISTS (
+            SELECT 1
+            FROM AccountAuthorization AS account_authorization
+            WHERE client.{property_name} = account_authorization
+        )
+    """
+
+    route = _AnalyticalPlanController(berka_catalog)._analytical_query_route(sql)
+
+    assert route is not None
+    assert route.hops == ()
+
+
+def test_analytical_route_resolves_nested_correlated_aliases_by_scope(berka_catalog) -> None:
+    """A nested correlation may use its parent alias but no unrelated scope."""
+    from oda.agent.tool_runner import _AnalyticalPlanController
+
+    sql = """
+        SELECT COUNT(*) AS client_count
+        FROM Client AS client
+        WHERE EXISTS (
+            SELECT 1
+            FROM AccountAuthorization AS account_authorization
+            WHERE client.account_authorizations = account_authorization
+              AND EXISTS (
+                  SELECT 1
+                  FROM Account AS account
+                  WHERE account_authorization.account = account
+              )
+        )
+    """
+
+    route = _AnalyticalPlanController(berka_catalog)._analytical_query_route(sql)
+
+    assert route is not None
+    assert route.models == frozenset({"Client", "AccountAuthorization", "Account"})
+    assert route.hops == (
+        ("AccountAuthorization", "account", "Account"),
+        ("Client", "account_authorizations", "AccountAuthorization"),
+    )
+
+
+def test_correlated_exists_route_allows_public_analytical_recovery(service) -> None:
+    """A complete correlated route can be recovered through the normal public tools."""
+    requests: list[dict] = []
+    events: list[tuple[str, dict]] = []
+    rejected_sql = """
+        SELECT COUNT(*) AS customer_count
+        FROM Customer AS customer
+        WHERE EXISTS (
+            SELECT 1
+            FROM Invoice AS invoice
+            WHERE customer.invoices = invoice
+        )
+    """
+    recovered_sql = """
+        SELECT COUNT(DISTINCT customer.customer_id) AS customer_count
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+    """
+    evidence_plan = {
+        "root_grain": "Customer",
+        "final_projection_aliases": ["customer_count"],
+        "filters": [],
+        "result_shape": "scalar",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": rejected_sql, "parameters": {}},
+            }]))
+        if len(requests) == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths",
+                "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if len(requests) == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe",
+                "arguments": {
+                    "recipe": "multi_model_aggregate",
+                    "root_model": "Customer",
+                    "link_path": ["invoices"],
+                    "evidence_plan": evidence_plan,
+                },
+            }]))
+        if len(requests) in {4, 5}:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": recovered_sql, "parameters": {}},
+            }]))
+        return httpx.Response(200, json=_content_response("The correlated route recovered."))
+
+    agent = DemoAgent(
+        service,
+        _chat_client(handler),
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert agent.run("How many customers have an invoice?") == "The correlated route recovered."
+    assert agent.last_outcome == "answer"
+    recovered_query_starts = [
+        payload
+        for kind, payload in events
+        if kind == "tool_started"
+        and payload["name"] == "query_abox"
+        and payload["arguments"]["sql"] == recovered_sql
+    ]
+    assert [payload["arguments"]["mode"] for payload in recovered_query_starts] == [
+        "validate",
+        "execute",
+    ]
+
+
+def test_analytical_plan_rejects_an_extra_diagnostic_projection(service) -> None:
     """Only the plan's final output contract may reach executed evidence."""
     from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _EvidencePlan
 
@@ -1357,7 +1542,7 @@ def test_analytical_plan_rejects_an_extra_diagnostic_projection() -> None:
         frozenset({"Customer", "Invoice"}),
         (("Customer", "invoices", "Invoice"),),
     )
-    controller = _AnalyticalPlanController()
+    controller = _AnalyticalPlanController(service.semantic_catalog)
     controller._evidence_plans.add(  # noqa: SLF001 - regression-test the execution guard state
         _EvidencePlan(route, ("country", "sales"), (), "bounded_rows")
     )
@@ -1377,11 +1562,11 @@ def test_analytical_plan_rejects_an_extra_diagnostic_projection() -> None:
     assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
 
 
-def test_cross_model_ratio_ranking_and_time_queries_require_an_analytical_plan() -> None:
+def test_cross_model_ratio_ranking_and_time_queries_require_an_analytical_plan(service) -> None:
     """Every supported analytical shape is gated before A-Box preflight or execution."""
     from oda.agent.tool_runner import _AnalyticalPlanController
 
-    controller = _AnalyticalPlanController()
+    controller = _AnalyticalPlanController(service.semantic_catalog)
     statements = [
         """
             SELECT customer.country AS country, invoice.total / 100 AS ratio
@@ -2081,7 +2266,7 @@ def test_recovery_grounding_is_bound_to_the_failed_analytical_route() -> None:
     assert blocked["error"]["details"]["repair_class"] == "strategy_reset_required"
 
 
-def test_scalar_percentage_evidence_plan_accepts_an_aliased_ratio() -> None:
+def test_scalar_percentage_evidence_plan_accepts_an_aliased_ratio(service) -> None:
     """A scalar percentage is an aggregate even when its top-level expression is an alias."""
     from oda.agent.tool_runner import _AnalyticalPlanController, _AnalyticalRoute, _EvidencePlan
 
@@ -2090,7 +2275,7 @@ def test_scalar_percentage_evidence_plan_accepts_an_aliased_ratio() -> None:
         frozenset({"Customer", "Invoice"}),
         (("Customer", "invoices", "Invoice"),),
     )
-    controller = _AnalyticalPlanController()
+    controller = _AnalyticalPlanController(service.semantic_catalog)
     controller._evidence_plans.add(  # noqa: SLF001 - exercise the execution-plan contract
         _EvidencePlan(route, ("percentage",), (), "scalar")
     )
