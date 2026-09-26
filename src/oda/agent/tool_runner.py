@@ -486,6 +486,14 @@ class _AnalyticalRecovery:
     recipe_found: bool = False
 
 
+@dataclass
+class _AnalyticalPlanRecovery:
+    """Grounding required after an analytical query was rejected before planning."""
+
+    path_found: bool = False
+    recipe_found: bool = False
+
+
 class _RepairController:
     """Keep repair guidance and retry limits local to one agent turn."""
 
@@ -493,10 +501,31 @@ class _RepairController:
         self._streaks: dict[tuple[str, str, str], int] = {}
         self._open_classes_by_route: dict[str, set[str]] = {}
         self._analytical_recoveries: list[_AnalyticalRecovery] = []
+        self._analytical_plan_recovery: _AnalyticalPlanRecovery | None = None
 
     def guard(self, name: str, arguments: dict) -> dict | None:
         if name != "query_abox":
             return None
+        if (
+            self._analytical_plan_recovery is not None
+            and is_cross_model_analytical_query(arguments.get("sql"))
+            and not (
+                self._analytical_plan_recovery.path_found
+                and self._analytical_plan_recovery.recipe_found
+            )
+        ):
+            return {
+                "ok": False,
+                "error": {
+                    "code": "repair_guard",
+                    "message": "analytical planning requires a public Link path and aggregate recipe",
+                    "details": {"repair_class": "strategy_reset_required"},
+                    "repair": {
+                        "circuit": "open",
+                        "next_step": "Call find_entity_paths and get_modeled_sql_recipe before another analytical query.",
+                    },
+                },
+            }
         recovery = self._recovery_for(arguments)
         if recovery is not None and not (recovery.path_found and recovery.recipe_found):
             return {
@@ -538,6 +567,7 @@ class _RepairController:
     def observe(self, name: str, arguments: dict, outcome: dict) -> None:
         """Attach bounded repair guidance and open/clear the query circuit."""
         if outcome.get("ok"):
+            self._record_analytical_plan_recovery(name, arguments)
             if name == "find_entity_paths":
                 self._record_recovery_paths(outcome.get("data"))
             elif name == "get_modeled_sql_recipe":
@@ -561,6 +591,8 @@ class _RepairController:
         repair_class = details.get("repair_class") if isinstance(details, dict) else None
         if not isinstance(repair_class, str) or repair_class not in _REPAIR_DIRECTIVES:
             return
+        if name == "query_abox" and repair_class == "analytical_plan_required":
+            self._analytical_plan_recovery = _AnalyticalPlanRecovery()
         if name == "query_abox" and repair_class in ANALYTICAL_QUERY_RECOVERY_CLASSES:
             self._open_recovery(arguments)
 
@@ -599,6 +631,20 @@ class _RepairController:
         if route is None or self._recovery_for(arguments) is not None:
             return
         self._analytical_recoveries.append(_AnalyticalRecovery(route))
+
+    def _record_analytical_plan_recovery(self, name: str, arguments: dict) -> None:
+        recovery = self._analytical_plan_recovery
+        if recovery is None:
+            return
+        if name == "find_entity_paths":
+            recovery.path_found = True
+        elif (
+            name == "get_modeled_sql_recipe"
+            and arguments.get("recipe") in _AnalyticalPlanController._ANALYTICAL_RECIPES
+        ):
+            recovery.recipe_found = True
+        if recovery.path_found and recovery.recipe_found:
+            self._analytical_plan_recovery = None
 
     def _record_recovery_paths(self, data: object) -> None:
         routes = _AnalyticalPlanController._routes_from_paths(data)
@@ -1060,16 +1106,16 @@ def _complete_turn(
         guarded: list[tuple[str, str, dict, dict]] = []
         runnable: list[tuple[str, str, dict]] = []
         for call_id, name, arguments in parsed:
+            routed_arguments = preflight_controller.route(name, arguments)
+            guarded_outcome = repair_controller.guard(name, routed_arguments)
+            if guarded_outcome is not None:
+                guarded.append((call_id, name, routed_arguments, guarded_outcome))
+                continue
             plan_outcome = analytical_plan_controller.guard(name, arguments)
             if plan_outcome is not None:
                 guarded.append((call_id, name, arguments, plan_outcome))
                 continue
-            routed_arguments = preflight_controller.route(name, arguments)
-            guarded_outcome = repair_controller.guard(name, routed_arguments)
-            if guarded_outcome is None:
-                runnable.append((call_id, name, routed_arguments))
-            else:
-                guarded.append((call_id, name, routed_arguments, guarded_outcome))
+            runnable.append((call_id, name, routed_arguments))
 
         if len(runnable) == 1:
             outcomes = [

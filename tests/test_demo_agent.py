@@ -524,6 +524,65 @@ def test_multi_model_aggregate_requires_path_and_recipe_before_final_evidence(se
     ]
 
 
+def test_analytical_plan_failure_blocks_route_changes_until_regrounding(service) -> None:
+    """A plan failure must block another analytical route until it is re-grounded."""
+    requests: list[dict] = []
+    first_sql = """
+        SELECT customer.country AS country,
+               SUM(invoice_line.quantity) AS units
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        JOIN InvoiceLine AS invoice_line ON invoice.invoice_lines = invoice_line
+        GROUP BY customer.country
+        ORDER BY units DESC
+        LIMIT 10
+    """
+    second_sql = """
+        SELECT customer.country AS country,
+               SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": first_sql, "parameters": {}}}]
+                ),
+            )
+        if len(requests) == 2:
+            first_failure = json.loads(
+                [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+            )
+            assert first_failure["error"]["details"]["repair_class"] == "analytical_plan_required"
+            return httpx.Response(
+                200,
+                json=_tool_call_response(
+                    [{"name": "query_abox", "arguments": {"sql": second_sql, "parameters": {}}}]
+                ),
+            )
+        second_failure = json.loads(
+            [message for message in body["messages"] if message["role"] == "tool"][-1]["content"]
+        )
+        assert second_failure["error"]["code"] == "repair_guard"
+        return httpx.Response(200, json=_content_response("Recovery is required before another analysis."))
+
+    agent = DemoAgent(service, _chat_client(handler))
+
+    assert agent.run("Which countries lead customer activity?") == "Recovery is required before another analysis."
+    assert [(attempt["tool"], attempt["ok"]) for attempt in agent.last_attempts] == [
+        ("query_abox", False),
+        ("query_abox", False),
+    ]
+
+
 def test_cross_model_scalar_percentage_uses_planned_final_evidence(service) -> None:
     """A scalar percentage follows public planning through preflight and execution."""
     events: list[tuple[str, dict]] = []
