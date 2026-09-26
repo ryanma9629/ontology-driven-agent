@@ -592,7 +592,7 @@ class _RepairController:
         if not isinstance(repair_class, str) or repair_class not in _REPAIR_DIRECTIVES:
             return
         if name == "query_abox" and repair_class == "analytical_plan_required":
-            self._analytical_plan_recovery = _AnalyticalPlanRecovery()
+            self._open_analytical_plan_recovery()
         if name == "query_abox" and repair_class in ANALYTICAL_QUERY_RECOVERY_CLASSES:
             self._open_recovery(arguments)
 
@@ -631,6 +631,9 @@ class _RepairController:
         if route is None or self._recovery_for(arguments) is not None:
             return
         self._analytical_recoveries.append(_AnalyticalRecovery(route))
+
+    def _open_analytical_plan_recovery(self) -> None:
+        self._analytical_plan_recovery = _AnalyticalPlanRecovery()
 
     def _record_analytical_plan_recovery(self, name: str, arguments: dict) -> None:
         recovery = self._analytical_plan_recovery
@@ -1113,6 +1116,12 @@ def _complete_turn(
                 continue
             plan_outcome = analytical_plan_controller.guard(name, arguments)
             if plan_outcome is not None:
+                if (
+                    name == "query_abox"
+                    and (plan_outcome.get("error", {}).get("details") or {}).get("repair_class")
+                    == "analytical_plan_required"
+                ):
+                    repair_controller._open_analytical_plan_recovery()  # noqa: SLF001 - controller-local dispatch state
                 guarded.append((call_id, name, arguments, plan_outcome))
                 continue
             runnable.append((call_id, name, routed_arguments))
