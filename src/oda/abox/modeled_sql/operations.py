@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
+import threading
+import time
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
@@ -11,7 +14,7 @@ from pydantic_core import to_jsonable_python
 
 from ...context.digest import build_digest
 from ...errors import OdaError
-from ...runtime.config import OdaConfig
+from ...runtime.config import OdaConfig, QueryConfig
 from ..backends.base import ABoxBackend, ABoxQueryDiagnostics, CompiledABoxQuery
 from .catalog import SemanticCatalog
 from .execute import ExecutedModeledQuery
@@ -36,20 +39,30 @@ class ModeledQueryOperations:
         self._snapshot_hash = snapshot_hash
         self._emit = emit
         self._exploration_token = object()
+        self._preflights: dict[str, tuple[float, str, str, QueryConfig, ValidatedModeledQuery, CompiledABoxQuery, bool, bool]] = {}
+        self._preflight_lock = threading.Lock()
 
     def query(
         self,
-        sql: str,
+        sql: str | None,
         parameters: dict[str, Any] | None = None,
         *,
         digest: bool = True,
         include_refs: bool = False,
         mode: Literal["execute", "validate"] = "execute",
         expected_schema_ver: str | None = None,
+        preflight_id: str | None = None,
+        principal: str = "service",
     ) -> dict:
         """Execute or statically validate one catalog-pinned Modeled SQL statement."""
         if mode not in ("execute", "validate"):
             raise OdaError("validation_error", "query mode must be execute or validate")
+        if preflight_id is not None:
+            if mode != "execute" or sql is not None or parameters is not None or expected_schema_ver is not None:
+                raise OdaError("preflight_authorization_rejected", "Execute a preflight_id without SQL, parameters, or schema preconditions.", "Run a new static preflight.")
+            return self.execute_preflight(preflight_id, principal=principal)
+        if sql is None:
+            raise OdaError("validation_error", "Modeled SQL is required")
         if expected_schema_ver is not None and expected_schema_ver != self._snapshot_hash:
             raise OdaError(
                 "schema_version_mismatch",
@@ -63,6 +76,13 @@ class ModeledQueryOperations:
             )
         validated, compiled = self._compile(sql, parameters)
         if mode == "validate":
+            token = secrets.token_urlsafe(32)
+            with self._preflight_lock:
+                now = time.monotonic()
+                self._preflights = {key: value for key, value in self._preflights.items() if value[0] > now}
+                if len(self._preflights) >= 512:
+                    self._preflights.pop(next(iter(self._preflights)))
+                self._preflights[token] = (now + 120, principal, self._snapshot_hash, self._config.query.model_copy(deep=True), validated, compiled, digest, include_refs)
             return {
                 "mode": "validate",
                 "valid": True,
@@ -70,6 +90,7 @@ class ModeledQueryOperations:
                 "schema_ver": self._snapshot_hash,
                 "columns": self._columns(validated),
                 "effective_limit": compiled.effective_limit,
+                "preflight_id": token,
             }
 
         canonical_sql = validated.ast.sql(dialect="", pretty=False)
@@ -85,6 +106,18 @@ class ModeledQueryOperations:
             digest=digest,
             include_refs=include_refs,
         )
+
+    def execute_preflight(self, preflight_id: str, *, principal: str = "service") -> dict:
+        with self._preflight_lock:
+            entry = self._preflights.get(preflight_id)
+        if entry is None or entry[0] <= time.monotonic() or entry[1] != principal or entry[2] != self._snapshot_hash or entry[3] != self._config.query:
+            raise OdaError("preflight_authorization_rejected", "Preflight authorization is invalid or expired.", "Run a new static preflight.", {"failure_stage": "preflight_authorization"})
+        _, _, _, budget, validated, compiled, digest, include_refs = entry
+        canonical_sql = validated.ast.sql(dialect="", pretty=False)
+        physical_sql = self._physical_diagnostics(compiled)
+        result = self._backend.execute(compiled, validated.bound_parameters, budget)
+        self._record_execution(canonical_sql, physical_sql, result)
+        return self._response(canonical_sql, validated.bound_parameters, validated, compiled, result, digest=digest, include_refs=include_refs)
 
     def _execute_exploration(
         self,

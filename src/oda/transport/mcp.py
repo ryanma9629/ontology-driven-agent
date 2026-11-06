@@ -125,12 +125,13 @@ def create_mcp(
     @mcp.tool(description=tool_description("query_abox"))
     @guard
     def query_abox(
-        sql: str,
+        sql: str | None = None,
         parameters: Optional[dict] = None,
         digest: bool = True,
         include_refs: bool = False,
         mode: Literal["execute", "validate"] = "execute",
         expected_schema_ver: str | None = None,
+        preflight_id: str | None = None,
     ) -> QueryToolResult:
         """Fetch A-Box instances with read-only Modeled SQL and named parameters.
 
@@ -141,13 +142,14 @@ def create_mcp(
         return invoke_tool(
             "query_abox",
             {"sql": sql, "parameters": parameters, "digest": digest, "include_refs": include_refs,
-             "mode": mode, "expected_schema_ver": expected_schema_ver},
+             "mode": mode, "expected_schema_ver": expected_schema_ver, "preflight_id": preflight_id},
             lambda arguments: service.query(
                 arguments["sql"], arguments.get("parameters", {}),
                 digest=arguments.get("digest", True),
                 include_refs=arguments.get("include_refs", False),
                 mode=arguments.get("mode", "execute"),
                 expected_schema_ver=arguments.get("expected_schema_ver"),
+                **({"preflight_id": arguments["preflight_id"]} if arguments.get("preflight_id") else {}),
             ),
         )
 

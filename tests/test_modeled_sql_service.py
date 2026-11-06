@@ -78,7 +78,11 @@ def test_transports_share_validation_envelope_and_mcp_output_schema(service, mon
         demo = _run_tool(service, "query_abox", arguments)
         result = asyncio.run(mcp.call_tool("query_abox", arguments))
         assert isinstance(result, tuple), "MCP query must provide structured output"
-        assert rest == demo == result[1] == json.loads(result[0][0].text)
+        responses = [rest, demo, result[1], json.loads(result[0][0].text)]
+        if all(response.get("ok") for response in responses):
+            tokens = [response["data"].pop("preflight_id") for response in responses]
+            assert all(isinstance(token, str) and token for token in tokens)
+        assert responses[0] == responses[1] == responses[2] == responses[3]
     tool = next(t for t in asyncio.run(mcp.list_tools()) if t.name == "query_abox")
     contract = next(t for t in json.loads(render_tool_contracts_json())["tools"] if t["name"] == "query_abox")
     assert tool.outputSchema == contract["output_schema"]

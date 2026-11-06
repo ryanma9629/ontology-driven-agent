@@ -68,8 +68,8 @@ class ModeledSqlRecipeRequest(ToolRequest):
 
 
 class QueryRequest(ToolRequest):
-    sql: str = Field(min_length=1)
-    parameters: dict[str, Any] = Field(default_factory=dict)
+    sql: str | None = Field(default=None, min_length=1)
+    parameters: dict[str, Any] | None = None
     digest: bool = True
     include_refs: bool = False
     mode: Literal["execute", "validate"] = Field(
@@ -78,6 +78,7 @@ class QueryRequest(ToolRequest):
     expected_schema_ver: str | None = Field(
         default=None, description="Optional T-Box version precondition; not a database snapshot."
     )
+    preflight_id: str | None = None
 
 
 class FeedbackRequest(BaseModel):
@@ -255,6 +256,8 @@ def create_app(registry: TenantRegistry) -> FastAPI:
     @app.post("/tools/query_abox", response_model=QueryToolResult)
     @guard
     def query_abox(request: Request, req: QueryRequest) -> dict:
+        resolved = registry.resolve_identity(_api_key(request))
+        actor = resolved[1] if resolved is not None else None
         return invoke_tool(
             request,
             "query_abox",
@@ -265,6 +268,8 @@ def create_app(registry: TenantRegistry) -> FastAPI:
                 include_refs=req.include_refs,
                 mode=req.mode,
                 expected_schema_ver=req.expected_schema_ver,
+                preflight_id=req.preflight_id,
+                _actor=actor,
             ),
         )
 

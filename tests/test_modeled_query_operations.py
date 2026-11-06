@@ -81,6 +81,8 @@ def test_operations_validate_without_database_io(harness, monkeypatch) -> None:
         include_refs=True,
     )
 
+    preflight_id = result.pop("preflight_id")
+    assert isinstance(preflight_id, str) and preflight_id
     assert result == {
         "mode": "validate",
         "valid": True,
@@ -89,6 +91,68 @@ def test_operations_validate_without_database_io(harness, monkeypatch) -> None:
         "columns": [{"name": "name", "type": "string"}],
         "effective_limit": 2,
     }
+
+
+def test_preflight_executes_the_validated_query_and_rejects_another_principal(harness) -> None:
+    operations = harness.operations()
+    validated = operations.query(
+        "SELECT c.name AS name FROM Customer AS c WHERE c.customer_id = :id LIMIT 2",
+        {"id": 1}, mode="validate", principal="caller:a",
+    )
+    token = validated["preflight_id"]
+    with pytest.raises(OdaError) as rejected:
+        operations.query(None, preflight_id=token, principal="caller:b")
+    assert rejected.value.code == "preflight_authorization_rejected"
+    result = operations.query(None, preflight_id=token, principal="caller:a")
+    assert result["items"] == [{"name": "Ada"}]
+    assert result["metadata"]["schema_ver"] == harness.snapshot_hash
+
+
+def test_preflight_rejects_changed_execution_arguments(harness) -> None:
+    operations = harness.operations()
+    token = operations.query("SELECT c.name AS name FROM Customer AS c", mode="validate")["preflight_id"]
+    with pytest.raises(OdaError) as rejected:
+        operations.query("SELECT c.name AS name FROM Customer AS c", preflight_id=token)
+    assert rejected.value.code == "preflight_authorization_rejected"
+
+
+def test_preflight_rejects_expired_or_changed_budget(harness, monkeypatch) -> None:
+    import oda.abox.modeled_sql.operations as module
+
+    clock = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    config = DEFAULT_CONFIG.model_copy(deep=True)
+    operations = harness.operations(config)
+    token = operations.query("SELECT c.name AS name FROM Customer AS c", mode="validate")["preflight_id"]
+    config.query.max_response_bytes -= 1
+    with pytest.raises(OdaError) as changed:
+        operations.query(None, preflight_id=token)
+    assert changed.value.code == "preflight_authorization_rejected"
+    config.query.max_response_bytes += 1
+    clock[0] = 221.0
+    with pytest.raises(OdaError) as expired:
+        operations.query(None, preflight_id=token)
+    assert expired.value.code == "preflight_authorization_rejected"
+
+
+def test_preflight_can_retry_after_backend_failure(harness, monkeypatch) -> None:
+    operations = harness.operations()
+    token = operations.query("SELECT c.name AS name FROM Customer AS c", mode="validate")["preflight_id"]
+    original_execute = harness.backend.execute
+    calls = 0
+
+    def fail_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OdaError("db_error", "temporary database failure")
+        return original_execute(*args, **kwargs)
+
+    monkeypatch.setattr(harness.backend, "execute", fail_once)
+    with pytest.raises(OdaError) as failed:
+        operations.query(None, preflight_id=token)
+    assert failed.value.code == "db_error"
+    assert operations.query(None, preflight_id=token)["items"] == [{"name": "Ada"}]
 
 
 @pytest.mark.parametrize("mode", ["execute", "validate"])

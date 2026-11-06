@@ -21,6 +21,7 @@ class QueryValidationResult(BaseModel):
     schema_ver: str
     columns: list[QueryColumn]
     effective_limit: int = Field(ge=0)
+    preflight_id: str
 
 
 class QueryMetadata(BaseModel):

@@ -47,9 +47,9 @@ def test_contract_input_schema_comes_from_the_rest_request_model() -> None:
 
     query = next(contract for contract in TOOL_CONTRACTS if contract.name == "query_abox")
     query_schema = contract_input_schema(query)
-    assert query_schema["required"] == ["sql"]
+    assert "sql" not in query_schema.get("required", [])
     assert set(query_schema["properties"]) == {
-        "sql", "parameters", "digest", "include_refs", "mode", "expected_schema_ver",
+        "sql", "parameters", "digest", "include_refs", "mode", "expected_schema_ver", "preflight_id",
     }
 
     recipe = next(contract for contract in TOOL_CONTRACTS if contract.name == "get_modeled_sql_recipe")

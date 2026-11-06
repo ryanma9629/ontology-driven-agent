@@ -398,13 +398,15 @@ class OdaService:
 
     def query(
         self,
-        sql: str,
+        sql: str | None,
         parameters: dict[str, Any] | None = None,
         *,
         digest: bool = True,
         include_refs: bool = False,
         mode: Literal["execute", "validate"] = "execute",
         expected_schema_ver: str | None = None,
+        preflight_id: str | None = None,
+        _actor: ActionActor | None = None,
     ) -> dict:
         """Execute or statically validate one catalog-pinned Modeled SQL statement."""
         return self._queries.query(
@@ -414,6 +416,8 @@ class OdaService:
             include_refs=include_refs,
             mode=mode,
             expected_schema_ver=expected_schema_ver,
+            preflight_id=preflight_id,
+            principal=(_actor or self.action_identity).principal_id,
         )
 
     # -- actions --------------------------------------------------------
