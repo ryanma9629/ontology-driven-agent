@@ -53,6 +53,11 @@ def berka_catalog():
     return compile_semantic_catalog(load_tbox("examples/berka/tbox.yaml"), "test")
 
 
+@pytest.fixture(scope="module")
+def chinook_catalog():
+    return compile_semantic_catalog(load_tbox("examples/chinook/tbox.yaml"), "test")
+
+
 def _tool_call_response(tool_calls, call_id="call_1") -> dict:
     return {
         "choices": [
@@ -4459,6 +4464,117 @@ def test_bird_119_row_lookup_finishes_after_rejected_count(
     agent.run(question)
 
     assert [payload for kind, payload in events if kind == "final_evidence_query"] == expected_markers
+
+
+@pytest.mark.parametrize("submit_marker", [True, False])
+def test_chinook_completed_row_query_can_be_selected_after_rejected_exploration(
+    chinook_catalog, submit_marker: bool,
+) -> None:
+    from contextlib import nullcontext
+
+    rows_sql = (
+        "SELECT customer.customer_id AS customer_id FROM Customer AS customer "
+        "WHERE NOT EXISTS (SELECT 1 FROM Invoice AS invoice "
+        "WHERE customer.invoices = invoice) LIMIT 100"
+    )
+    exploratory_sql = (
+        "SELECT COUNT(*) AS customer_count FROM Customer AS customer "
+        "JOIN Invoice AS invoice ON customer.invoices = invoice"
+    )
+    events: list[tuple[str, dict]] = []
+
+    class Service:
+        semantic_catalog = chinook_catalog
+
+        def trace_listener(self, callback):
+            return nullcontext()
+
+        def query(self, query, parameters=None, **kwargs):
+            if kwargs.get("mode") == "validate":
+                return {"preflight_id": "no-purchase-query"}
+            return {"items": [], "truncated": False}
+
+    calls = [
+        ("preflight", "query_abox", {"sql": rows_sql, "mode": "validate"}),
+        ("evidence", "query_abox", {"preflight_id": "no-purchase-query"}),
+        ("exploration", "query_abox", {"sql": exploratory_sql}),
+    ]
+    if submit_marker:
+        calls.append(("marker", "submit_final_evidence", {"call_id": "evidence"}))
+    index = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal index
+        if index == 3:
+            body = json.loads(request.content)
+            assert any(
+                message["role"] == "user"
+                and "prior complete query" in message["content"]
+                and "evidence" in message["content"]
+                for message in body["messages"]
+            )
+        if index == len(calls):
+            return httpx.Response(200, json=_content_response("No customers lack purchases."))
+        call_id, name, arguments = calls[index]
+        index += 1
+        return httpx.Response(200, json=_tool_call_response([{
+            "name": name, "arguments": arguments,
+        }], call_id=call_id))
+
+    agent = StrictDemoAgent(
+        Service(), _chat_client(handler), max_turns=5,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+    answer = agent.run("Which customers have never purchased any tracks?")
+    if submit_marker:
+        assert answer == "No customers lack purchases."
+        assert [payload for kind, payload in events if kind == "final_evidence_query"] == [
+            {"call_id": "evidence"}
+        ]
+    else:
+        assert agent.last_outcome == "incomplete_evidence"
+        assert not any(kind == "final_evidence_query" for kind, _ in events)
+
+
+def test_chinook_employee_customer_count_accepts_discovered_inverse_link(
+    chinook_catalog,
+) -> None:
+    from oda.agent.tool_runner import _AnalyticalPlanController
+
+    sql = (
+        "SELECT employee.employee_id AS employee_id, "
+        "employee.full_name AS employee_name, "
+        "COUNT(customer.customer_id) AS customer_count "
+        "FROM Employee AS employee LEFT JOIN Customer AS customer "
+        "ON customer.support_rep = employee "
+        "GROUP BY employee.employee_id, employee.full_name "
+        "ORDER BY customer_count DESC LIMIT 100"
+    )
+    hops = [{"from": "Employee", "link": "customers", "to": "Customer"}]
+    controller = _AnalyticalPlanController(chinook_catalog)
+    controller.observe("find_entity_paths", {}, {
+        "ok": True, "data": {"paths": [{"hops": hops}]},
+    })
+    controller.observe("get_modeled_sql_recipe", {
+        "recipe": "multi_model_aggregate", "root_model": "Employee", "link_path": ["customers"],
+        "evidence_plan": {
+            "root_grain": "Employee",
+            "final_projection_aliases": ["employee_id", "employee_name", "customer_count"],
+            "filters": [], "result_shape": "bounded_rows",
+        },
+    }, {"ok": True, "data": {"path_context": {"hops": hops}}})
+
+    assert controller.guard("query_abox", {"sql": sql, "mode": "validate"}) is None
+    wrong_root_sql = sql.replace(
+        "FROM Employee AS employee LEFT JOIN Customer AS customer "
+        "ON customer.support_rep = employee",
+        "FROM Customer AS customer JOIN Employee AS employee "
+        "ON customer.support_rep = employee",
+    )
+    assert controller.guard("query_abox", {"sql": wrong_root_sql, "mode": "validate"}) is not None
+    assert controller.guard(
+        "query_abox", {"sql": sql.replace("AS employee_name", "AS name"), "mode": "validate"}
+    ) is not None
 
 
 @pytest.mark.parametrize(("row_list_requested", "rejected_sql", "successful_sql"), [

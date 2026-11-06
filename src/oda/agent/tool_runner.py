@@ -373,6 +373,31 @@ class _AnalyticalRoute:
     hops: tuple[tuple[str, str, str], ...]
 
 
+def _semantic_link_graph(
+    route: _AnalyticalRoute, catalog: SemanticCatalog
+) -> tuple[tuple[str, str, str], ...] | None:
+    """Identify declared Links independently of their public traversal direction."""
+    relationships: list[tuple[str, str, str]] = []
+    for source, link, target in route.hops:
+        try:
+            navigation = catalog.navigation(source, link)
+        except OdaError:
+            return None
+        if navigation.target_model != target:
+            return None
+        if navigation.is_inverse:
+            if navigation.inverse_name is None:
+                return None
+            relationships.append(
+                (navigation.target_model, navigation.inverse_name, navigation.source_model)
+            )
+        else:
+            relationships.append(
+                (navigation.source_model, navigation.name, navigation.target_model)
+            )
+    return tuple(sorted(relationships))
+
+
 @dataclass(frozen=True)
 class _EvidencePlan:
     """The final-output contract declared before authoring analytical SQL."""
@@ -405,13 +430,17 @@ class _AnalyticalPlanController:
             return None
         route = self._analytical_query_route(arguments.get("sql"))
         if route is None or any(
-            self._matches(route, plan.route) and self._matches_output(arguments.get("sql"), plan)
+            self._matches_planned_route(route, plan.route)
+            and self._matches_output(arguments.get("sql"), plan)
             for plan in self._evidence_plans
         ):
             return None
         if self._row_list_requested:
             row_route = self._row_lookup_route(arguments.get("sql"))
-            if row_route is not None and row_route in self._row_lookup_routes:
+            if row_route is not None and any(
+                self._matches_planned_route(row_route, discovered)
+                for discovered in self._row_lookup_routes
+            ):
                 return None
         details = {"repair_class": "analytical_plan_required"}
         return {
@@ -528,6 +557,17 @@ class _AnalyticalPlanController:
             query.models == plan.models
             and query.hops == plan.hops
         )
+
+    def _matches_planned_route(
+        self, query: _AnalyticalRoute, plan: _AnalyticalRoute
+    ) -> bool:
+        if query.root_model != plan.root_model or query.models != plan.models:
+            return False
+        if self._catalog is None:
+            return self._matches(query, plan)
+        query_graph = _semantic_link_graph(query, self._catalog)
+        plan_graph = _semantic_link_graph(plan, self._catalog)
+        return query_graph is not None and query_graph == plan_graph
 
     @staticmethod
     def _evidence_plan(
@@ -1142,34 +1182,9 @@ class _RepairController:
             return False
         if self._catalog is None:
             return _AnalyticalPlanController._matches(rejected, recovered)
-        rejected_graph = self._semantic_link_graph(rejected)
-        recovered_graph = self._semantic_link_graph(recovered)
+        rejected_graph = _semantic_link_graph(rejected, self._catalog)
+        recovered_graph = _semantic_link_graph(recovered, self._catalog)
         return rejected_graph is not None and rejected_graph == recovered_graph
-
-    def _semantic_link_graph(
-        self, route: _AnalyticalRoute
-    ) -> tuple[tuple[str, str, str], ...] | None:
-        """Return private, direction-independent identities for every Link hop."""
-        assert self._catalog is not None
-        relationships: list[tuple[str, str, str]] = []
-        for source, link, target in route.hops:
-            try:
-                navigation = self._catalog.navigation(source, link)
-            except OdaError:
-                return None
-            if navigation.target_model != target:
-                return None
-            if navigation.is_inverse:
-                if navigation.inverse_name is None:
-                    return None
-                relationships.append(
-                    (navigation.target_model, navigation.inverse_name, navigation.source_model)
-                )
-            else:
-                relationships.append(
-                    (navigation.source_model, navigation.name, navigation.target_model)
-                )
-        return tuple(sorted(relationships))
 
     def _record_recovery_paths(self, data: object) -> None:
         routes = _AnalyticalPlanController._routes_from_paths(data)
@@ -1575,14 +1590,17 @@ def _complete_turn(
             )
         return _MISSING_FINAL_EVIDENCE_RESPONSE
 
-    def final_evidence_directive() -> str:
-        eligible_ids = sorted(
+    def eligible_final_evidence_ids() -> list[str]:
+        return sorted(
             call_id for call_id in complete_evidence_ids
             if not (
                 row_list_requested
                 and _scalar_aggregate_query(complete_evidence_sql.get(call_id))
             )
         )
+
+    def final_evidence_directive() -> str:
+        eligible_ids = eligible_final_evidence_ids()
         if not eligible_ids:
             return (
                 "No successful row-list query is eligible as final evidence. "
@@ -1623,8 +1641,18 @@ def _complete_turn(
         return final.content or "[no answer produced]"
 
     for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS + 5):
-        analytical_recovery_directive = repair_controller.next_analytical_plan_recovery_directive()
+        analytical_recovery_directive = (
+            repair_controller.next_analytical_plan_recovery_directive()
+            if selected_final_evidence is None else None
+        )
         if analytical_recovery_directive is not None:
+            if eligible_final_evidence_ids():
+                analytical_recovery_directive = (
+                    "A prior complete query_abox execution is available. If it fully answers "
+                    "the original question, select it as final evidence now. "
+                    f"{final_evidence_directive()} Otherwise, continue recovery: "
+                    + analytical_recovery_directive
+                )
             messages.append({"role": "user", "content": analytical_recovery_directive})
         if trace is not None:
             trace_messages, system_messages_omitted = _trace_messages(messages)
@@ -1653,7 +1681,10 @@ def _complete_turn(
             if final_preflight_execution_controller.pending:
                 final_preflight_execution_controller.clear()
                 return finish_turn_budget()
-            if repair_controller.analytical_plan_recovery_task() is not None:
+            if (
+                selected_final_evidence is None
+                and repair_controller.analytical_plan_recovery_task() is not None
+            ):
                 return finish_incomplete_analytical_recovery()
             if truncation_controller.pending and turn < final_recovery_turn:
                 messages.append({
@@ -1930,7 +1961,10 @@ def _complete_turn(
                 continue
             if truncation_controller.pending and turn < final_recovery_turn:
                 continue
-            if repair_controller.analytical_plan_recovery_task() is not None:
+            if (
+                selected_final_evidence is None
+                and repair_controller.analytical_plan_recovery_task() is not None
+            ):
                 return finish_incomplete_analytical_recovery()
             if truncation_controller.pending:
                 return finish_incomplete_evidence()
