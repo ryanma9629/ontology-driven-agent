@@ -107,6 +107,16 @@ and principal. It records preparation, approval, execution and outcome without
 becoming another authored T-Box concept.
 _Avoid_: action, job, workflow
 
+**Calling principal**:
+The application or service that connects to the Ontology Service. It is distinct
+from any employee on whose behalf it requests an Action.
+_Avoid_: end user, requester
+
+**Requesting user**:
+The employee on whose behalf a Calling principal requests an Action. The
+employee's identity is distinct from the Calling principal's identity.
+_Avoid_: Agent, service principal
+
 **Action Inspection**:
 Read-only evidence captured while preparing a write Action. It determines
 whether the intended operation is currently allowed and may describe a public
@@ -156,3 +166,29 @@ Optional client-side guidance that helps an external Agent decide when and how
 to use the Oda tool contract. A Skill complements the machine-readable MCP or
 REST schema; it is not a server endpoint, a T-Box concept, or user memory.
 _Avoid_: server prompt, tool schema, ontology rule
+
+## BIRD Mini-Dev financial example
+
+**Account Authorization**:
+A recorded authority that gives one anonymized customer an owner or authorized-user role on one financial account. It is distinct from both the Customer and the Account.
+_Avoid_: account holder, customer account
+
+**Historical loan performance**:
+The repayment state recorded for a loan in the financial dataset's historical snapshot. It is evidence for analysis, not a present credit assessment or servicing decision.
+_Avoid_: current credit status, loan decision
+
+**Gold result**:
+The canonical rows returned by one validated BIRD gold SQL statement against a pinned benchmark A-Box. It is an evaluation oracle, not context supplied to an Agent.
+_Avoid_: gold SQL, expected answer
+
+**Result-equivalence evaluation**:
+An evaluation that compares the normalized rows produced by an Agent's candidate evidence query with a Gold result. It assesses answer data rather than SQL text or prose quality.
+_Avoid_: SQL-string match, answer grading
+
+**Final evidence query**:
+The Agent-designated, successfully executed Modeled SQL query whose complete result is submitted for comparison with a Gold result. Exploratory queries are not final evidence.
+_Avoid_: last query, most recent query
+
+**Preflight authorization**:
+A service-issued reference to one validated Modeled SQL query, its bound parameters, and the T-Box snapshot under which it was checked. It authorizes a bounded execution of that exact query.
+_Avoid_: SQL echo, Agent-side validation flag

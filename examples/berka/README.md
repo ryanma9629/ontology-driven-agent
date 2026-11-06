@@ -83,9 +83,14 @@ Object Type is invented and those raw counterpart identifiers are not exposed
 as business Properties. Transaction channels and payment purposes are
 normalized into business enums rather than exposing their original Czech codes.
 An account's servicing district is intentionally distinct from a client's home
-district. `DistrictEconomicSnapshot` represents the two annual regional
-economic observations and exposes crime rates per 1,000 residents rather than
-requiring raw yearly crime-count comparisons. The T-Box includes the experimental
+district and denotes the branch district recorded for the account. `Client.gender`
+is derived from the source's anonymized birth-number encoding; the raw birth
+number and a derived birth date are not exposed. `District` exposes urban
+population share and entrepreneurs per 1,000 residents as socioeconomic context.
+`DistrictEconomicSnapshot` represents the two annual regional economic
+observations and exposes crime rates per 1,000 residents rather than requiring
+raw yearly crime-count comparisons. Payment orders are standing debit
+instructions. The T-Box includes the experimental
 `historically_recorded_problem_loan` Rule to clarify historical loan performance;
 it does not execute the rule or
 authorize any loan-servicing action.

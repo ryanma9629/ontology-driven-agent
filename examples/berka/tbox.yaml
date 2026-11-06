@@ -11,7 +11,7 @@ domains:
 
 object_types:
   District:
-    description: "A geographic district with demographic and economic indicators."
+    description: "A geographic district with demographic and economic indicators. 地区：人口、城镇化率、平均工资、每千人企业家数，以及按年记录的经济与犯罪观测。"
     domain: regional_context
     aliases: [region, locality]
     source: berka.district
@@ -19,13 +19,19 @@ object_types:
     title: name
     properties:
       district_id: {type: int, description: "Stable district identity."}
-      name: {type: string, description: "District name."}
-      region: {type: string, description: "Broader geographic region containing the district."}
-      population: {type: int, description: "Recorded district population."}
-      average_salary: {type: int, description: "Recorded average salary in the district."}
+      name: {type: string, aliases: [district name], description: "District name."}
+      region: {type: string, aliases: [area, region name], description: "Broader geographic region containing the district."}
+      population: {type: int, aliases: [residents, population size], description: "Recorded district population."}
+      urban_population_pct: {type: decimal, aliases: [urban share], description: "Recorded percentage of district residents living in urban areas."}
+      average_salary: {type: int, aliases: [average wage, salary level], description: "Recorded average salary in the district."}
+      entrepreneurs_per_1000_residents:
+        type: int
+        source: entrepreneurs_per_1000
+        description: "Recorded number of entrepreneurs per 1,000 district residents."
+        aliases: [entrepreneur density]
 
   DistrictEconomicSnapshot:
-    description: "One annual observation of a district's economic and crime indicators."
+    description: "One annual observation of a district's economic and crime indicators. 地区年度经济观测：失业率、犯罪件数、每千人犯罪率；目前只有 1995 与 1996 两个观测年。"
     domain: regional_context
     aliases: [district economic snapshot, annual regional indicator]
     source: berka.district_economic_snapshot
@@ -33,12 +39,13 @@ object_types:
     title: observed_year
     properties:
       district_id: {type: int, description: "Stable identity of the observed district."}
-      observed_year: {type: int, description: "Calendar year of this recorded economic observation."}
-      unemployment_rate: {type: decimal, description: "Recorded district unemployment rate for the observed year."}
-      crime_count: {type: int, description: "Recorded number of crimes for the observed year."}
+      observed_year: {type: int, aliases: [year, observation year], description: "Calendar year of this recorded economic observation."}
+      unemployment_rate: {type: decimal, aliases: [unemployment], description: "Recorded district unemployment rate for the observed year."}
+      crime_count: {type: int, aliases: [crimes, number of crimes], description: "Recorded number of crimes for the observed year."}
       crime_rate_per_1000_residents:
         type: decimal
         description: "Recorded crime count normalized per 1,000 district residents."
+        aliases: [crime rate]
     links:
       district:
         target: District
@@ -51,7 +58,7 @@ object_types:
               - {source_property: district_id, target_property: district_id}
 
   Client:
-    description: "An anonymized financial-services customer associated with a home district."
+    description: "An anonymized financial-services customer associated with a home district. 客户：匿名客户，含性别与所属地区。"
     domain: customer_accounts
     aliases: [customer, account holder]
     source: berka.client
@@ -59,6 +66,14 @@ object_types:
     title: client_id
     properties:
       client_id: {type: int, description: "Stable anonymized client identity."}
+      gender:
+        type: enum
+        source: "CASE WHEN substring(birth_number, 3, 2)::integer >= 50 THEN 'female' ELSE 'male' END"
+        description: "Recorded sex category encoded in the anonymized birth number; the birth number itself is not exposed."
+        aliases: [sex]
+        values:
+          female: {aliases: [woman, female client], description: "Female category recorded in the source."}
+          male: {aliases: [man, male client], description: "Male category recorded in the source."}
       district_key: {type: int, source: district_id, visibility: internal, description: "Internal binding key for the client's home district."}
     links:
       home_district:
@@ -72,7 +87,7 @@ object_types:
               - {source_property: district_key, target_property: district_id}
 
   Account:
-    description: "A financial account that receives posted cash movements and standing payment instructions, and may hold one historical loan contract."
+    description: "A financial account that receives posted cash movements and standing payment instructions, and may hold one historical loan contract. 账户：开户日期、对账单频率、所属服务地区；可关联多张支付卡、多条定期付款指令，以及至多一笔历史贷款合同。"
     domain: customer_accounts
     aliases: [bank account]
     source: berka.account
@@ -84,25 +99,26 @@ object_types:
         type: enum
         source: "CASE statement_frequency WHEN 'POPLATEK MESICNE' THEN 'monthly' WHEN 'POPLATEK TYDNE' THEN 'weekly' WHEN 'POPLATEK PO OBRATU' THEN 'after_transaction' END"
         description: "Business-normalized statement issuance frequency."
+        aliases: [statement frequency, statement cycle]
         values:
-          monthly: {description: "Monthly statement issuance."}
-          weekly: {description: "Weekly statement issuance."}
-          after_transaction: {description: "Statement issuance after a transaction."}
-      opened_on: {type: date, description: "Date the account was opened."}
+          monthly: {aliases: [monthly statement], description: "Monthly statement issuance."}
+          weekly: {aliases: [weekly statement], description: "Weekly statement issuance."}
+          after_transaction: {aliases: [statement after transaction, on demand statement], description: "Statement issuance after a transaction."}
+      opened_on: {type: date, aliases: [open date, account opened], description: "Date the account was opened."}
       district_key: {type: int, source: district_id, visibility: internal, description: "Internal binding key for the account's district."}
     links:
       servicing_district:
         target: District
-        description: "District associated with the account's servicing branch or account record; distinct from a client's home district."
+        description: "District of the branch where the account is recorded; distinct from a client's home district."
         multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
-        inverse: {name: serviced_accounts, description: "Accounts associated with this district's servicing branch or account record."}
+        inverse: {name: serviced_accounts, description: "Accounts recorded at a branch in this district."}
         binding:
           direct:
             pairs:
               - {source_property: district_key, target_property: district_id}
 
   AccountAuthorization:
-    description: "A customer's recorded authorization role on an account."
+    description: "A customer's recorded authorization role on an account. 账户授权：客户在账户上的角色（OWNER 所有人 / DISPONENT 被授权使用人）。"
     domain: customer_accounts
     aliases: [account holder role, account authorization]
     source: berka.account_authorization
@@ -110,7 +126,7 @@ object_types:
     title: authorization_id
     properties:
       authorization_id: {type: int, description: "Stable authorization identity."}
-      authorization_role: {type: enum, description: "Recorded role of the client on the account.", values: {OWNER: {description: "Client owns the account."}, DISPONENT: {description: "Client is authorized to use the account."}}}
+      authorization_role: {type: enum, description: "Recorded role of the client on the account.", values: {OWNER: {aliases: [account owner, holder], description: "Client owns the account."}, DISPONENT: {aliases: [authorized user, co-holder, deputy], description: "Client is authorized to use the account."}}}
       client_key: {type: int, source: client_id, visibility: internal, description: "Internal binding key for the authorized client."}
       account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the authorized account."}
     links:
@@ -134,7 +150,7 @@ object_types:
               - {source_property: account_key, target_property: account_id}
 
   PaymentCard:
-    description: "A payment card issued under an account authorization."
+    description: "A payment card issued under an account authorization. 支付卡：卡类型（classic 普通 / junior 青年 / gold 金卡）与发卡日期。"
     domain: customer_accounts
     aliases: [card]
     source: berka.payment_card
@@ -142,8 +158,8 @@ object_types:
     title: card_id
     properties:
       card_id: {type: int, description: "Stable payment-card identity."}
-      card_type: {type: enum, description: "Recorded card product type.", values: {classic: {description: "Classic card."}, junior: {description: "Junior card."}, gold: {description: "Gold card."}}}
-      issued_on: {type: date, description: "Date the card was issued."}
+      card_type: {type: enum, description: "Recorded card product type.", values: {classic: {aliases: [standard card], description: "Classic card."}, junior: {aliases: [youth card], description: "Junior card."}, gold: {aliases: [premium card], description: "Gold card."}}}
+      issued_on: {type: date, aliases: [issue date, card issued], description: "Date the card was issued."}
       authorization_key: {type: int, source: authorization_id, visibility: internal, description: "Internal binding key for the related account authorization."}
     links:
       account_authorization:
@@ -157,7 +173,7 @@ object_types:
               - {source_property: authorization_key, target_property: authorization_id}
 
   Loan:
-    description: "A historical loan contract recorded against an account."
+    description: "A historical loan contract recorded against an account. 贷款合同：放款日期、金额、期限、月供，以及快照记录的历史还款表现；它是历史记录，不是当前信用状态。"
     domain: lending
     aliases: [loan contract, credit]
     source: berka.loan
@@ -165,20 +181,45 @@ object_types:
     title: loan_id
     properties:
       loan_id: {type: int, description: "Stable loan identity."}
-      originated_on: {type: date, description: "Recorded loan origination date."}
-      amount: {type: int, description: "Original recorded loan amount."}
-      duration_months: {type: int, description: "Recorded contractual loan duration in months."}
-      monthly_payment: {type: decimal, description: "Recorded monthly payment amount."}
+      originated_on: {type: date, aliases: [origination date, disbursement date, loan date], description: "Recorded loan origination date."}
+      amount: {type: int, aliases: [loan amount, principal], description: "Original recorded loan amount."}
+      amount_band:
+        type: enum
+        source: "CASE WHEN amount < 50000 THEN 'under_50k' WHEN amount < 100000 THEN '50k_to_100k' WHEN amount < 200000 THEN '100k_to_200k' WHEN amount < 500000 THEN '200k_to_500k' ELSE '500k_and_above' END"
+        description: "Fixed reporting band for the recorded loan amount, derived from the snapshot distribution; use it for segment comparisons instead of re-deriving cut points. Amounts are recorded in the source currency unit."
+        values:
+          under_50k: {aliases: [small loan], description: "Below 50,000; 126 contracts in the snapshot."}
+          50k_to_100k: {aliases: [medium loan], description: "50,000 up to 100,000; 179 contracts in the snapshot."}
+          100k_to_200k: {aliases: [medium large loan], description: "100,000 up to 200,000; 192 contracts in the snapshot."}
+          200k_to_500k: {aliases: [large loan], description: "200,000 up to 500,000; 180 contracts in the snapshot."}
+          500k_and_above: {aliases: [very large loan], description: "500,000 and above; only 5 contracts in the snapshot, so this band is below the minimum group size of BERKA-R003 and supports counts only."}
+      duration_months: {type: int, aliases: [term, duration, maturity months], description: "Recorded contractual loan duration in months."}
+      monthly_payment: {type: decimal, aliases: [installment, monthly installment], description: "Recorded monthly payment amount."}
       recorded_performance_status:
         type: enum
         source: "CASE status WHEN 'A' THEN 'completed_without_recorded_problem' WHEN 'B' THEN 'completed_with_recorded_nonpayment' WHEN 'C' THEN 'active_without_recorded_problem' WHEN 'D' THEN 'active_with_recorded_debt' END"
         description: "Historical loan performance state recorded in the PKDD snapshot; it is not a current credit status."
         values:
-          completed_without_recorded_problem: {description: "Contract completed with no recorded payment problem."}
-          completed_with_recorded_nonpayment: {description: "Contract completed with recorded nonpayment."}
-          active_without_recorded_problem: {description: "Contract was active with no recorded payment problem at the snapshot."}
-          active_with_recorded_debt: {description: "Contract was active with recorded debt at the snapshot."}
-      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the account holding the loan."}
+          completed_without_recorded_problem: {aliases: [completed clean, finished without problem], description: "Contract completed with no recorded payment problem."}
+          completed_with_recorded_nonpayment: {aliases: [completed with nonpayment, finished with nonpayment], description: "Contract completed with recorded nonpayment."}
+          active_without_recorded_problem: {aliases: [active clean, running without problem], description: "Contract was active with no recorded payment problem at the snapshot."}
+          active_with_recorded_debt: {aliases: [active with debt, running with debt], description: "Contract was active with recorded debt at the snapshot."}
+      loan_lifecycle_stage:
+        type: enum
+        source: "CASE status WHEN 'A' THEN 'completed' WHEN 'B' THEN 'completed' WHEN 'C' THEN 'active' WHEN 'D' THEN 'active' END"
+        description: "Lifecycle stage of the contract at snapshot time, independent of whether a payment problem was recorded. Use this dimension for questions that restrict to completed or to still-running contracts."
+        values:
+          completed: {aliases: [completed contract, closed], description: "The contract had ended at the snapshot time."}
+          active: {aliases: [active contract, running], description: "The contract was still running at the snapshot time."}
+      recorded_payment_problem:
+        type: enum
+        source: "CASE status WHEN 'A' THEN 'none' WHEN 'B' THEN 'nonpayment' WHEN 'C' THEN 'none' WHEN 'D' THEN 'outstanding_debt' END"
+        description: "Whether the snapshot recorded a payment problem on the contract, independent of its lifecycle stage. Use this dimension for problem-loan counting; leave both it and loan_lifecycle_stage unset only when the recorded status is unknown."
+        values:
+          none: {aliases: [no recorded problem, clean contract], description: "No payment problem was recorded for the contract."}
+          nonpayment: {aliases: [recorded nonpayment], description: "Nonpayment was recorded before the contract ended."}
+          outstanding_debt: {aliases: [recorded debt, outstanding debt], description: "Debt was still recorded against a contract that was still running."}
+      account_id: {type: int, source: account_id, description: "Identity of the account that holds this contract; use it to group or aggregate loans per account without navigating the account link."}
     links:
       account:
         target: Account
@@ -188,10 +229,10 @@ object_types:
         binding:
           direct:
             pairs:
-              - {source_property: account_key, target_property: account_id}
+              - {source_property: account_id, target_property: account_id}
 
   PaymentOrder:
-    description: "A standing payment instruction from an account, classified by its recorded business purpose."
+    description: "A standing debit instruction from an account, classified by its recorded business purpose. 定期付款指令：账户上的固定扣款指令（保险、家庭、租赁、还贷四个用途），与交易流水不是同一个总体。"
     domain: payments
     aliases: [standing order, payment instruction]
     source: berka.payment_order
@@ -199,31 +240,31 @@ object_types:
     title: payment_order_id
     properties:
       payment_order_id: {type: int, description: "Stable payment-order identity."}
-      amount: {type: decimal, description: "Scheduled payment amount."}
+      amount: {type: decimal, aliases: [scheduled amount, debit amount, instruction amount], description: "Scheduled debit amount."}
       payment_purpose:
         type: enum
         source: "CASE trim(COALESCE(purpose_code, '')) WHEN 'POJISTNE' THEN 'insurance_payment' WHEN 'SIPO' THEN 'household_payment' WHEN 'LEASING' THEN 'leasing_payment' WHEN 'UVER' THEN 'loan_payment' ELSE 'unspecified' END"
-        description: "Business-normalized purpose of the standing payment instruction."
+        description: "Business-normalized purpose of the standing payment instruction. This is the instruction population, not the posted-transaction population: only insurance, household, leasing, and loan payment are recorded on an instruction. Never add instruction totals to transaction totals (BERKA-R005)."
         values:
-          insurance_payment: {description: "Insurance payment."}
-          household_payment: {description: "Household payment."}
-          leasing_payment: {description: "Leasing payment."}
-          loan_payment: {description: "Loan payment."}
-          unspecified: {description: "No business purpose was recorded."}
-      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the paying account."}
+          insurance_payment: {aliases: [insurance, insurance premium], description: "Insurance payment."}
+          household_payment: {aliases: [household, utility payment], description: "Household payment."}
+          leasing_payment: {aliases: [leasing, lease payment], description: "Leasing payment; recorded on instructions only."}
+          loan_payment: {aliases: [loan installment, loan repayment], description: "Loan payment."}
+          unspecified: {aliases: [unknown purpose, blank purpose], description: "No business purpose was recorded."}
+      account_id: {type: int, source: account_id, description: "Identity of the paying account; use it to group or aggregate instructions per account without navigating the account link."}
     links:
       account:
         target: Account
-        description: "Account from which this payment is scheduled."
+        description: "Account from which this debit is scheduled."
         multiplicity: {targets_per_source: exactly_one, sources_per_target: zero_or_many}
         inverse: {name: payment_orders, description: "Scheduled payment instructions from this account."}
         binding:
           direct:
             pairs:
-              - {source_property: account_key, target_property: account_id}
+              - {source_property: account_id, target_property: account_id}
 
   AccountTransaction:
-    description: "A posted cash movement on a financial account, classified by direction, channel, and purpose."
+    description: "A posted cash movement on a financial account, classified by direction, channel, and purpose. 交易流水：账户上已记账的收支，含方向（贷记/借记）、渠道（柜面、ATM、转账、卡取现）、用途与记账后余额。"
     domain: payments
     aliases: [transaction, account activity]
     source: berka.account_transaction
@@ -231,42 +272,42 @@ object_types:
     title: transaction_id
     properties:
       transaction_id: {type: int, description: "Stable transaction identity."}
-      posted_on: {type: date, description: "Date the transaction was posted."}
+      posted_on: {type: date, aliases: [posting date, transaction date, value date], description: "Date the transaction was posted."}
       cash_flow_direction:
         type: enum
         source: "CASE direction WHEN 'PRIJEM' THEN 'credit' WHEN 'VYDAJ' THEN 'debit' ELSE 'unspecified' END"
         description: "Whether the account balance was credited or debited by the posting."
         values:
-          credit: {description: "Credit posting into the account."}
-          debit: {description: "Debit posting out of the account."}
-          unspecified: {description: "No cash-flow direction was recorded."}
+          credit: {aliases: [inflow, deposit direction], description: "Credit posting into the account."}
+          debit: {aliases: [outflow, withdrawal direction], description: "Debit posting out of the account."}
+          unspecified: {aliases: [unknown direction], description: "No cash-flow direction was recorded."}
       transaction_channel:
         type: enum
         source: "CASE operation WHEN 'VYBER KARTOU' THEN 'card_cash_withdrawal' WHEN 'VKLAD' THEN 'cash_deposit' WHEN 'PREVOD Z UCTU' THEN 'bank_transfer_in' WHEN 'VYBER' THEN 'cash_withdrawal' WHEN 'PREVOD NA UCET' THEN 'bank_transfer_out' ELSE 'unspecified' END"
         description: "Business-normalized channel used for the posted cash movement."
         values:
-          card_cash_withdrawal: {description: "Cash withdrawal made with a payment card."}
-          cash_deposit: {description: "Cash deposited into the account."}
-          bank_transfer_in: {description: "Transfer received from another bank account."}
-          cash_withdrawal: {description: "Cash withdrawn from the account."}
-          bank_transfer_out: {description: "Transfer sent to another bank account."}
-          unspecified: {description: "No transaction channel was recorded."}
-      amount: {type: decimal, description: "Recorded transaction amount."}
-      balance: {type: decimal, description: "Account balance recorded after the transaction."}
+          card_cash_withdrawal: {aliases: [card withdrawal, ATM withdrawal], description: "Cash withdrawal made with a payment card."}
+          cash_deposit: {aliases: [counter deposit, deposited cash], description: "Cash deposited into the account."}
+          bank_transfer_in: {aliases: [incoming transfer, credit transfer], description: "Transfer received from another bank account."}
+          cash_withdrawal: {aliases: [cash out, counter withdrawal], description: "Cash withdrawn from the account."}
+          bank_transfer_out: {aliases: [outgoing transfer, debit transfer], description: "Transfer sent to another bank account."}
+          unspecified: {aliases: [unknown channel], description: "No transaction channel was recorded."}
+      amount: {type: decimal, aliases: [transaction amount, posted amount], description: "Recorded transaction amount."}
+      balance: {type: decimal, aliases: [running balance, account balance, balance after posting], description: "Account balance recorded after the transaction."}
       payment_purpose:
         type: enum
         source: "CASE trim(COALESCE(purpose_code, '')) WHEN 'POJISTNE' THEN 'insurance_payment' WHEN 'SLUZBY' THEN 'bank_service_payment' WHEN 'UROK' THEN 'interest_credit' WHEN 'SANKC. UROK' THEN 'penalty_interest' WHEN 'SIPO' THEN 'household_payment' WHEN 'DUCHOD' THEN 'pension' WHEN 'UVER' THEN 'loan_payment' ELSE 'unspecified' END"
-        description: "Business-normalized purpose recorded for the posted cash movement."
+        description: "Business-normalized purpose recorded for the posted cash movement. This is the transaction population, not the standing-instruction population: leasing never appears here, while bank service, interest credit, penalty interest, and pension appear only here. The unspecified remainder is large, so it stays in every distribution (BERKA-R005)."
         values:
-          insurance_payment: {description: "Insurance payment."}
-          bank_service_payment: {description: "Payment for bank services."}
-          interest_credit: {description: "Interest credited to the account."}
-          penalty_interest: {description: "Penalty interest posting."}
-          household_payment: {description: "Household payment."}
-          pension: {description: "Pension payment."}
-          loan_payment: {description: "Loan payment."}
-          unspecified: {description: "No business purpose was recorded."}
-      account_key: {type: int, source: account_id, visibility: internal, description: "Internal binding key for the account posting the transaction."}
+          insurance_payment: {aliases: [insurance, insurance premium], description: "Insurance payment."}
+          bank_service_payment: {aliases: [bank fee, service charge], description: "Payment for bank services."}
+          interest_credit: {aliases: [interest, credited interest], description: "Interest credited to the account."}
+          penalty_interest: {aliases: [penalty, sanction interest], description: "Penalty interest posting."}
+          household_payment: {aliases: [household, utility payment], description: "Household payment."}
+          pension: {aliases: [pension credit, retirement payment], description: "Pension payment."}
+          loan_payment: {aliases: [loan installment, loan repayment], description: "Loan payment."}
+          unspecified: {aliases: [unknown purpose, blank purpose], description: "No business purpose was recorded; this is the largest category."}
+      account_id: {type: int, source: account_id, description: "Identity of the account the posting was recorded on; use it to group or aggregate transactions per account without navigating the account link."}
     links:
       account:
         target: Account
@@ -276,7 +317,7 @@ object_types:
         binding:
           direct:
             pairs:
-              - {source_property: account_key, target_property: account_id}
+              - {source_property: account_id, target_property: account_id}
 
 rules:
   historically_recorded_problem_loan:
@@ -286,3 +327,31 @@ rules:
     definition: "A loan is a historically recorded problem loan when its recorded performance status is completed_with_recorded_nonpayment or active_with_recorded_debt. The state was observed in the PKDD snapshot and does not establish a current credit status or authorize a servicing action."
     aliases: [historical problem loan, historical nonpayment, historical debt]
     domains: [lending]
+  historical_problem_loan_rate:
+    code: BERKA-R002
+    name: "Historically recorded problem loan rate"
+    purpose: "Give every loan problem-rate question one numerator, one denominator, and one reporting precision."
+    definition: "Numerator: the loans whose recorded payment problem is nonpayment or outstanding debt, i.e. the historically recorded problem loans of BERKA-R001. Denominator: the loan population in scope of the question - every recorded loan by default, and exactly the same restricted population whenever the question restricts by lifecycle stage, amount band, duration, origination year, district, or any other segment. The denominator is always a count of loan contracts, never a count of accounts, clients, or transactions, and a restricted denominator must never be paired with an unrestricted numerator. Report the rate as a percentage rounded to one decimal place and always report the denominator size next to it, because a rate cannot be interpreted without its denominator under BERKA-R003."
+    aliases: [problem loan rate, historical nonpayment rate, recorded problem rate, historical default rate]
+    domains: [lending]
+  minimum_group_sample_size:
+    code: BERKA-R003
+    name: "Minimum group sample size for comparative statements"
+    purpose: "Stop rates, averages, and rankings that rest on too few records."
+    definition: "Any group used for a percentage, an average, or a trend statement must contain at least 30 counting units: loan contracts for loan questions, accounts for account questions, and transactions for transaction questions. A group below 30 counting units is reported as a count only, is labelled as too small to support a rate or a comparison, and must not be ranked against other groups or turned into a conclusion about that segment. When any group inside a comparison falls below 30, say so explicitly before stating the comparison result. District-level comparisons need this check first, because several districts hold very few contracts."
+    aliases: [sample size floor, minimum denominator, small sample warning]
+    domains: [lending, customer_accounts, payments, regional_context]
+  berka_snapshot_evidence_scope:
+    code: BERKA-R004
+    name: "Evidence scope of the Berka snapshot"
+    purpose: "Bound what any answer may legitimately claim from this dataset."
+    definition: "This is one anonymized historical snapshot. Posted transactions cover 1993-01-01 to 1998-12-31 only. District economic and crime indicators exist for the calendar years 1995 and 1996 only, so a district trend compares at most two recorded observations. Loan outcomes are historical records about contracts that were completed or still running at snapshot time; they are not a current credit status and not a repayment history. The snapshot holds no repayment schedule, no repayment dates, no collections or restructuring record, no collateral, no counterparty identity for transfers, no client income, and no employment record. Loan ownership is reachable only through the authorization role recorded on the loan's account. When a question needs a fact outside this scope, name the missing evidence instead of substituting a proxy, and answer forward-looking or credit-decision questions as a description of recorded outcomes only."
+    aliases: [evidence scope, data limits, snapshot boundary, missing evidence]
+    domains: [lending, customer_accounts, payments, regional_context]
+  payment_purpose_scope:
+    code: BERKA-R005
+    name: "Scope of payment purpose"
+    purpose: "Keep standing-instruction purposes and posted-transaction purposes from being mixed into one total."
+    definition: "Payment purpose exists on two separate populations and the two totals are never combined. On a payment order it classifies a standing debit instruction, and only four purposes are recorded there: insurance, household, leasing, and loan payment, plus an unspecified remainder. On a posted account transaction it classifies a single cash movement, and seven purposes are recorded there: insurance, bank service, interest credit, penalty interest, household, pension, and loan payment, plus an unspecified remainder. Leasing is never recorded on a transaction, and bank service, interest credit, penalty interest, and pension are never recorded on an instruction. A question about standing instructions is answered from payment orders only, a question about posted movements is answered from transactions only, and any comparison spanning both must say which population each number comes from. The unspecified remainder is a recorded category and dominates posted transactions, so it stays in every distribution and is never dropped or silently merged into another purpose."
+    aliases: [payment purpose scope, standing order purpose, transaction purpose]
+    domains: [payments]
