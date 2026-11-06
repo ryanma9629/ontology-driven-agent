@@ -55,7 +55,7 @@ uv run oda demo --tbox examples/bird-mini/financial/tbox.yaml \
 
 The financial evaluator uses all 32 BIRD `financial` questions. It executes
 gold SQL through a read-only connection, then compares its result with the
-last complete `query_abox` execution observed in each Oda Agent trace. It
+complete `query_abox` execution explicitly marked as final evidence by the Agent. It
 never supplies gold SQL, BIRD evidence, or expected rows to the Agent.
 
 ```bash

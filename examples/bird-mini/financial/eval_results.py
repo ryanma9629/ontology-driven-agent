@@ -33,7 +33,8 @@ DEFAULT_MANIFEST_PATH = FINANCIAL_DIR / "eval_manifest.yaml"
 DEFAULT_QUESTIONS_PATH = REPO_ROOT / "examples/bird-mini/assets/mini_dev_postgresql.json"
 DEFAULT_GOLD_PATH = REPO_ROOT / "examples/bird-mini/assets/mini_dev_postgresql_gold.sql"
 DEFAULT_TBOX_PATH = "examples/bird-mini/financial/tbox.yaml"
-DEFAULT_REPORT_PATH = FINANCIAL_DIR / "eval-results-report.json"
+DEFAULT_REPORT_PATH = FINANCIAL_DIR / "eval-results-report-v2.json"
+CANDIDATE_SELECTION_VERSION = "explicit_final_evidence_v2"
 DEFAULT_TIMEOUT_MS = 5_000
 DEFAULT_MAX_ROWS = 100
 DEFAULT_MAX_BYTES = 1_000_000
@@ -90,6 +91,9 @@ class CandidateResult:
     fingerprint: str | None = None
     row_count: int | None = None
     modeled_sql: str | None = None
+    final_call_id: str | None = None
+    error_code: str | None = None
+    complete_execute_count: int = 0
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -328,66 +332,82 @@ def preflight_gold_cases(
 
 def _candidate_from_events(events: Sequence[tuple[str, dict]]) -> CandidateResult:
     starts: dict[str, dict] = {}
-    saw_validation_failure = False
-    saw_execution_failure = False
-    saw_truncation = False
-    candidate: CandidateResult | None = None
+    finishes: dict[str, dict] = {}
+    markers: list[str] = []
+    complete_execute_count = 0
     for kind, payload in events:
         call_id = payload.get("call_id")
         if kind == "tool_started" and isinstance(call_id, str):
             starts[call_id] = payload
             continue
+        if kind == "final_evidence_query":
+            markers.append(call_id if isinstance(call_id, str) else "")
+            continue
         if kind != "tool_finished" or not isinstance(call_id, str):
             continue
+        finishes[call_id] = payload
         start = starts.get(call_id) or {}
         if payload.get("name") != "query_abox" and start.get("name") != "query_abox":
             continue
         arguments = start.get("arguments") or {}
-        if arguments.get("mode") != "execute":
-            continue
         result = payload.get("result") or {}
-        if result.get("ok") is not True:
-            error_code = ((result.get("error") or {}).get("code") or "").lower()
-            if "validation" in error_code or "compile" in error_code:
-                saw_validation_failure = True
-            else:
-                saw_execution_failure = True
-            continue
-        data = result.get("data") or {}
-        if requires_truncation_recovery(arguments.get("sql"), data):
-            saw_truncation = True
-            candidate = None
-            continue
-        items = data.get("items")
-        columns = ((data.get("metadata") or {}).get("columns") or [])
-        if not isinstance(items, list) or not isinstance(columns, list):
-            continue
-        names = [column.get("name") for column in columns if isinstance(column, dict)]
-        if len(names) != len(columns) or any(not isinstance(name, str) for name in names):
-            continue
-        try:
-            rows = tuple(tuple(item[name] for name in names) for item in items if isinstance(item, dict))
-        except KeyError:
-            continue
-        if len(rows) != len(items):
-            continue
-        canonical_rows = _canonical_rows(rows)
-        candidate = CandidateResult(
-            status="candidate",
-            rows=canonical_rows,
-            fingerprint=_fingerprint(canonical_rows),
-            row_count=len(canonical_rows),
-            modeled_sql=arguments.get("sql") if isinstance(arguments.get("sql"), str) else None,
+        if (
+            arguments.get("mode") == "execute"
+            and result.get("ok") is True
+            and not requires_truncation_recovery(arguments.get("sql"), result.get("data"))
+        ):
+            complete_execute_count += 1
+    if not markers:
+        return CandidateResult("missing_final_evidence", complete_execute_count=complete_execute_count)
+    if len(markers) != 1:
+        return CandidateResult("multiple_final_evidence_markers", complete_execute_count=complete_execute_count)
+    final_id = markers[0]
+    start = starts.get(final_id)
+    finish = finishes.get(final_id)
+    if not start or not finish or start.get("name") != "query_abox" or finish.get("name") != "query_abox":
+        return CandidateResult("unknown_final_evidence", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    arguments = start.get("arguments") or {}
+    if arguments.get("mode") != "execute":
+        return CandidateResult("final_evidence_preflight", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    result = finish.get("result") or {}
+    if result.get("ok") is not True:
+        error_code = str((result.get("error") or {}).get("code") or "")
+        status = (
+            "final_evidence_authorization_rejected" if error_code == "preflight_authorization_rejected"
+            else "final_evidence_guarded" if error_code == "repair_guard"
+            else "final_evidence_execution_failed" if error_code in {"db_error", "physical_execution_failed"}
+            else "final_evidence_failed"
         )
-    if candidate is not None:
-        return candidate
-    if saw_truncation:
-        return CandidateResult(status="unscorable_truncated")
-    if saw_execution_failure:
-        return CandidateResult(status="execution_failed")
-    if saw_validation_failure:
-        return CandidateResult(status="validation_failed")
-    return CandidateResult(status="no_candidate_query")
+        return CandidateResult(status, final_call_id=final_id, error_code=error_code, complete_execute_count=complete_execute_count)
+    data = result.get("data") or {}
+    if not isinstance(data, dict):
+        return CandidateResult("final_evidence_incomplete", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    if requires_truncation_recovery(arguments.get("sql"), data):
+        return CandidateResult("final_evidence_truncated", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    items = data.get("items")
+    metadata = data.get("metadata")
+    columns = (metadata.get("columns") or []) if isinstance(metadata, dict) else []
+    if not isinstance(items, list) or not isinstance(columns, list) or not columns:
+        return CandidateResult("final_evidence_incomplete", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    names = [column.get("name") for column in columns if isinstance(column, dict)]
+    if len(names) != len(columns) or any(not isinstance(name, str) for name in names):
+        return CandidateResult("final_evidence_incomplete", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    try:
+        rows = tuple(tuple(item[name] for name in names) for item in items if isinstance(item, dict))
+    except KeyError:
+        return CandidateResult("final_evidence_incomplete", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    if len(rows) != len(items):
+        return CandidateResult("final_evidence_incomplete", final_call_id=final_id, complete_execute_count=complete_execute_count)
+    canonical_rows = _canonical_rows(rows)
+    return CandidateResult(
+        status="candidate",
+        rows=canonical_rows,
+        fingerprint=_fingerprint(canonical_rows),
+        row_count=len(canonical_rows),
+        modeled_sql=arguments.get("sql") if isinstance(arguments.get("sql"), str) else None,
+        final_call_id=final_id,
+        complete_execute_count=complete_execute_count,
+    )
 
 
 def build_result_enricher(
@@ -414,6 +434,19 @@ def build_result_enricher(
             "comparison_mode": gold.comparison_mode,
             "gold_row_count": gold.row_count,
             "gold_fingerprint": gold.fingerprint,
+            "final_evidence_call_id": candidate.final_call_id,
+            "final_evidence_error_code": candidate.error_code,
+            "complete_execute_count": candidate.complete_execute_count,
+            "multi_query_text_answer_review": candidate.complete_execute_count >= 2,
+            "answer_from_multiple_queries": (
+                candidate.complete_execute_count >= 2
+                and candidate.status != "candidate"
+                and any(
+                    kind == "final_evidence_missing"
+                    and payload.get("outcome") in {"answer", "answer_after_turn_budget"}
+                    for kind, payload in events
+                )
+            ),
         }
         if candidate.status != "candidate":
             return {"result_equivalence": details}
@@ -453,14 +486,41 @@ def summarize_result_equivalence(
     eligible_details = [by_question_id.get(case.question_id, {}) for case in eligible]
     candidates = [item for item in eligible_details if item.get("status") in {"match", "wrong_result"}]
     matches = [item for item in eligible_details if item.get("status") == "match"]
+    eligible_ids = {case.question_id for case in eligible}
+    latest_eligible_records = {
+        str(record.get("id")): record
+        for record in records
+        if str(record.get("id")) in eligible_ids
+    }
+    eligible_records = list(latest_eligible_records.values())
+    failures = [failure for record in eligible_records for failure in record.get("failures") or []]
+    completed_statuses = {"match", "wrong_result"}
     return {
+        "record_scope": "latest_run_per_question",
         "total_cases": len(cases),
         "tbox_coverage": {"in_scope": len(in_scope), "rate": len(in_scope) / len(cases) if cases else 0.0},
         "gold_eligible_cases": len(eligible),
         "candidate_query_rate": len(candidates) / len(eligible) if eligible else 0.0,
+        "final_evidence_completion_rate": len(candidates) / len(eligible) if eligible else 0.0,
         "result_equivalence_rate": len(matches) / len(eligible) if eligible else 0.0,
         "conditional_equivalence_rate": len(matches) / len(candidates) if candidates else 0.0,
         "status_counts": dict(sorted(statuses.items())),
+        "failure_categories": {
+            "authorization_rejections": sum(failure.get("error_code") == "preflight_authorization_rejected" for failure in failures),
+            "backend_execution_failures": sum(
+                failure.get("tool") == "query_abox"
+                and failure.get("error_code") in {"db_error", "physical_execution_failed"}
+                for failure in failures
+            ),
+            "repair_guards": sum(len(record.get("guarded_calls") or []) for record in eligible_records),
+            "incomplete_final_evidence": sum(item.get("status") not in completed_statuses for item in eligible_details),
+            "wrong_results": sum(item.get("status") == "wrong_result" for item in eligible_details),
+            "multi_query_text_answers": sum(bool(record.get("answer_from_multiple_queries") or (record.get("result_equivalence") or {}).get("answer_from_multiple_queries")) for record in eligible_records),
+            "multi_query_text_answer_review_cases": sum(
+                bool((record.get("result_equivalence") or {}).get("multi_query_text_answer_review"))
+                for record in eligible_records
+            ),
+        },
     }
 
 
@@ -517,6 +577,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
         if args.runs < 1:
             raise ValueError("--runs must be at least 1")
+        report_path = Path(args.json)
+        if report_path.exists():
+            existing = json.loads(report_path.read_text(encoding="utf-8"))
+            if not isinstance(existing, dict) or existing.get("format_version", 0) < 2:
+                raise ValueError(f"refusing to overwrite legacy report: {report_path}")
         cases = load_financial_cases(
             manifest_path=args.manifest, questions_path=args.questions, gold_path=args.gold
         )
@@ -559,7 +624,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     record["run"] = run
                 records.extend(run_records)
         report = {
-            "format_version": 1,
+            "format_version": 2,
+            "candidate_selection_version": CANDIDATE_SELECTION_VERSION,
             "generated_at": _SHARED.datetime.now(_SHARED.timezone.utc).isoformat(),
             "suite": "bird-mini-financial-result-equivalence",
             "inputs": _input_metadata(args),
@@ -580,6 +646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             },
             "summary": summarize_result_equivalence(cases, gold_results, records),
             "trace_summary": _SHARED.summarize_records(records),
+            "trace_summary_scope": "all_runs",
             "records": records,
         }
         if args.runs > 1 and records:
@@ -616,9 +683,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"gold: {report['preflight']['gold_status_counts']}")
     if not args.preflight_only:
         print(
-            f"candidate rate: {summary['candidate_query_rate']:.1%}  "
+            f"final evidence completion: {summary['final_evidence_completion_rate']:.1%}  "
             f"equivalence: {summary['result_equivalence_rate']:.1%}  "
             f"conditional: {summary['conditional_equivalence_rate']:.1%}"
+        )
+        trace_summary = report["trace_summary"]
+        usage = trace_summary["performance"]["llm"]["token_usage"]
+        elapsed = trace_summary["performance"]["question_wall_ms"]["sum"]
+        print(
+            f"tool failures: {trace_summary['failed_tool_calls']}  "
+            f"guards: {trace_summary['guarded_tool_calls']}  "
+            f"tokens: {usage['total_tokens']}  elapsed: {elapsed:.0f} ms"
         )
     return 0
 

@@ -50,6 +50,17 @@ def test_load_cases_requires_complete_source_aligned_financial_manifest(tmp_path
     assert loaded[-1].gold_sql == "SELECT 31 AS n"
 
 
+def test_cli_refuses_to_rewrite_legacy_report_before_running(tmp_path: Path, capsys) -> None:
+    helper = _helper()
+    report = tmp_path / "old-report.json"
+    original = '{"format_version": 1, "records": []}'
+    report.write_text(original, encoding="utf-8")
+
+    assert helper.main(["--json", str(report), "--manifest", str(tmp_path / "missing.yaml")]) == 1
+    assert "refusing to overwrite legacy report" in capsys.readouterr().err
+    assert report.read_text(encoding="utf-8") == original
+
+
 def test_gold_order_mode_rejects_ambiguous_and_non_read_only_sql() -> None:
     helper = _helper()
 
@@ -70,7 +81,7 @@ def test_result_comparison_preserves_duplicates_order_and_numeric_tolerance() ->
     assert not helper.rows_equivalent(expected, same_unordered, "ordered")
 
 
-def test_last_complete_execute_query_is_selected_from_trace_events() -> None:
+def test_only_explicit_final_evidence_is_selected_from_multiple_executions() -> None:
     helper = _helper()
     events = [
         (
@@ -103,6 +114,9 @@ def test_last_complete_execute_query_is_selected_from_trace_events() -> None:
                 },
             },
         ),
+        ("final_evidence_query", {"call_id": "answer"}),
+        ("tool_started", {"call_id": "later", "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT 4"}}),
+        ("tool_finished", {"call_id": "later", "name": "query_abox", "result": {"ok": True, "data": {"items": [{"total": 4}], "truncated": False, "metadata": {"columns": [{"name": "total"}]}}}}),
     ]
 
     candidate = helper._candidate_from_events(events)
@@ -136,7 +150,77 @@ def test_later_truncated_execute_invalidates_earlier_exploration_candidate() -> 
 
     candidate = helper._candidate_from_events(events)
 
-    assert candidate.status == "unscorable_truncated"
+    assert candidate.status == "missing_final_evidence"
+
+
+@pytest.mark.parametrize("marker,expected", [
+    (None, "missing_final_evidence"),
+    ("unknown", "unknown_final_evidence"),
+    ("validate", "final_evidence_preflight"),
+    ("failed", "final_evidence_execution_failed"),
+    ("authorization", "final_evidence_authorization_rejected"),
+    ("guarded", "final_evidence_guarded"),
+    ("truncated", "final_evidence_truncated"),
+])
+def test_invalid_final_evidence_markers_keep_distinct_statuses(marker, expected) -> None:
+    helper = _helper()
+    events = [
+        ("tool_started", {"call_id": "validate", "name": "query_abox", "arguments": {"mode": "validate", "sql": "SELECT 1"}}),
+        ("tool_finished", {"call_id": "validate", "name": "query_abox", "result": {"ok": True, "data": {}}}),
+        ("tool_started", {"call_id": "failed", "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT 1"}}),
+        ("tool_finished", {"call_id": "failed", "name": "query_abox", "result": {"ok": False, "error": {"code": "db_error"}}}),
+        ("tool_started", {"call_id": "authorization", "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT 1"}}),
+        ("tool_finished", {"call_id": "authorization", "name": "query_abox", "result": {"ok": False, "error": {"code": "preflight_authorization_rejected"}}}),
+        ("tool_started", {"call_id": "guarded", "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT 1"}}),
+        ("tool_finished", {"call_id": "guarded", "name": "query_abox", "result": {"ok": False, "error": {"code": "repair_guard"}}}),
+        ("tool_started", {"call_id": "truncated", "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT 1"}}),
+        ("tool_finished", {"call_id": "truncated", "name": "query_abox", "result": {"ok": True, "data": {"items": [], "truncated": True}}}),
+    ]
+    if marker is not None:
+        events.append(("final_evidence_query", {"call_id": marker}))
+    assert helper._candidate_from_events(events).status == expected
+
+
+def test_multi_query_prose_answer_is_recorded_without_scoring_as_match() -> None:
+    helper = _helper()
+    case = helper.EvaluationCase("1", 0, "q1", "SELECT 1", "in_scope", None)
+    gold = {"1": helper.GoldResult("valid", "unordered_multiset", helper._canonical_rows([(1,)]), "gold", 1)}
+    events = []
+    for call_id in ("part_1", "part_2"):
+        events.extend([
+            ("tool_started", {"call_id": call_id, "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT 1"}}),
+            ("tool_finished", {"call_id": call_id, "name": "query_abox", "result": {"ok": True, "data": {"items": [{"value": 1}], "truncated": False, "metadata": {"columns": [{"name": "value"}]}}}}),
+        ])
+    events.append(("final_evidence_missing", {"outcome": "answer"}))
+    result = helper.build_result_enricher([case], gold)(helper._SHARED.TraceQuestion("1", "q1"), events)["result_equivalence"]
+    assert result["status"] == "missing_final_evidence"
+    assert result["answer_from_multiple_queries"] is True
+    assert result["multi_query_text_answer_review"] is True
+
+
+def test_summary_separates_final_completion_authorization_backend_and_guards() -> None:
+    helper = _helper()
+    cases = [helper.EvaluationCase(str(i), i, f"q{i}", "SELECT 1", "in_scope", None) for i in range(1, 5)]
+    gold = {case.question_id: helper.GoldResult("valid", "unordered_multiset", helper._canonical_rows([(1,)]), "gold", 1) for case in cases}
+    records = [
+        {"id": "1", "result_equivalence": {"status": "match"}, "failures": [], "guarded_calls": []},
+        {"id": "2", "result_equivalence": {"status": "missing_final_evidence"}, "failures": [{"tool": "query_abox", "error_code": "preflight_authorization_rejected"}], "guarded_calls": []},
+        {"id": "3", "result_equivalence": {"status": "final_evidence_execution_failed"}, "failures": [{"tool": "query_abox", "error_code": "db_error"}], "guarded_calls": [{"tool": "query_abox"}]},
+        {"id": "4", "result_equivalence": {"status": "wrong_result", "answer_from_multiple_queries": True}, "failures": [], "guarded_calls": []},
+    ]
+    summary = helper.summarize_result_equivalence(cases, gold, records)
+    assert summary["final_evidence_completion_rate"] == 0.5
+    assert summary["result_equivalence_rate"] == 0.25
+    assert summary["failure_categories"] == {
+        "authorization_rejections": 1,
+        "backend_execution_failures": 1,
+        "repair_guards": 1,
+        "incomplete_final_evidence": 2,
+        "wrong_results": 1,
+        "multi_query_text_answers": 1,
+        "multi_query_text_answer_review_cases": 0,
+    }
+    assert summary["record_scope"] == "latest_run_per_question"
 
 
 def test_authored_limit_keeps_complete_candidate_despite_row_limit_marker() -> None:
@@ -176,6 +260,7 @@ def test_authored_limit_keeps_complete_candidate_despite_row_limit_marker() -> N
                 },
             },
         ),
+        ("final_evidence_query", {"call_id": "top-nine"}),
     ]
 
     candidate = helper._candidate_from_events(events)
@@ -194,6 +279,7 @@ def test_enricher_and_summary_distinguish_out_of_scope_and_match() -> None:
     answer_events = [
         ("tool_started", {"call_id": "answer", "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT a.id AS id FROM A AS a"}}),
         ("tool_finished", {"call_id": "answer", "name": "query_abox", "result": {"ok": True, "data": {"items": [{"id": 1}], "truncated": False, "metadata": {"columns": [{"name": "id", "type": "int"}]}}}}),
+        ("final_evidence_query", {"call_id": "answer"}),
     ]
     matched = enrich(helper._SHARED.TraceQuestion("1", "q1"), answer_events)["result_equivalence"]
     excluded = enrich(helper._SHARED.TraceQuestion("2", "q2"), [])["result_equivalence"]
@@ -271,10 +357,12 @@ def test_financial_regression_matrix_keeps_result_statuses_distinct() -> None:
     complete = lambda call_id, sql, value: [
         ("tool_started", {"call_id": call_id, "name": "query_abox", "arguments": {"mode": "execute", "sql": sql}}),
         ("tool_finished", {"call_id": call_id, "name": "query_abox", "result": {"ok": True, "data": {"items": [{"value": value}], "truncated": False, "metadata": {"columns": [{"name": "value", "type": "decimal"}]}}}}),
+        ("final_evidence_query", {"call_id": call_id}),
     ]
     truncated = [
         ("tool_started", {"call_id": "truncated", "name": "query_abox", "arguments": {"mode": "execute", "sql": "SELECT 4"}}),
         ("tool_finished", {"call_id": "truncated", "name": "query_abox", "result": {"ok": True, "data": {"items": [], "truncated": True}}}),
+        ("final_evidence_query", {"call_id": "truncated"}),
     ]
     enrich = helper.build_result_enricher(cases, gold)
     records = [
@@ -288,8 +376,8 @@ def test_financial_regression_matrix_keeps_result_statuses_distinct() -> None:
 
     assert summary["status_counts"] == {
         "match": 1,
-        "no_candidate_query": 1,
-        "unscorable_truncated": 1,
+        "missing_final_evidence": 1,
+        "final_evidence_truncated": 1,
         "wrong_result": 1,
     }
 

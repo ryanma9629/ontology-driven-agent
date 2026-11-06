@@ -66,28 +66,20 @@ counted as Oda failures.
 ## Candidate evidence query
 
 One Agent run can perform recall, inspection, validation, and exploratory
-queries. The answer-query candidate is defined as the last successful
-`query_abox` call in `execute` mode whose evidence is complete. Validation-only
-calls are not candidates: the reference Agent preflights the first execution
-as a validation call. A `truncated` marker represents incomplete evidence only
-when it was introduced by a service response budget; an authored `LIMIT` at or
-below the effective row limit remains a complete Top-N result.
+queries. The scorer uses only the `query_abox` call ID named by the single
+`final_evidence_query` trace marker. That call must be an `execute` result with
+complete rows. It never falls back to an exploratory query. A service
+`truncated` marker denotes incomplete evidence when a response budget cut the
+result; an authored `LIMIT` within the effective row limit remains complete.
 
-A later response-budget-truncated execution invalidates any earlier
-exploratory candidate until a later complete execution is observed. This
-prevents an earlier lookup from being compared as final evidence after an
-incomplete analytical read.
-
-This is a deliberately narrow first version. It evaluates a single evidence
-query, not an unstructured prose answer or a result synthesized from several
-queries. The reference Agent emits a `final_evidence_query` trace marker with
-the successful complete execution call ID. The evaluator currently uses its
-existing candidate selection rule.
-
-No successful complete execute call is `no_candidate_query`. A static
-validation failure is `validation_failed`; a physical query failure is
-`execution_failed`; a response that reaches a row or byte cap is
-`unscorable_truncated`.
+Missing, duplicate, unknown, validation-only, failed, and truncated markers
+have distinct result statuses. All remain in the gold-eligible denominator.
+Authorization rejection and backend execution failure are counted separately
+from `repair_guard` interceptions. A text answer assembled from several
+queries can be noted as `answer_from_multiple_queries`; it is not scored as a
+matching final query. Runs with at least two complete executions also carry
+`multi_query_text_answer_review` for separate human review; that flag alone
+does not assert that the prose answer was derived from those queries.
 
 ## Canonical result comparison
 
@@ -117,14 +109,28 @@ For every run, report:
 - `gold_eligible_cases`: in-scope cases with valid, stable, complete gold
   results.
 - `candidate_query_rate`: complete candidate queries divided by eligible cases.
+- `final_evidence_completion_rate`: eligible cases with a successful complete
+  explicitly marked final execution divided by eligible cases.
 - `result_equivalence_rate`: matching candidate results divided by eligible
   cases; no candidate, validation, and execution failures remain in this
   denominator.
 - `conditional_equivalence_rate`: matching candidate results divided by cases
   with a complete candidate query.
-- Failure counts for `out_of_scope`, `gold_invalid`,
-  `gold_ambiguous_order`, `no_candidate_query`, `validation_failed`,
-  `execution_failed`, `unscorable_truncated`, and `wrong_result`.
+- `status_counts`: separate counts for missing or invalid final markers,
+  truncated or failed final execution, and wrong results.
+- `failure_categories`: authorization rejections, backend execution failures,
+  repair guards, incomplete final evidence, wrong results, and multi-query
+  text answers. `trace_summary` retains tool failures, token usage, and elapsed
+  time.
+
+For `--runs >1`, top-level result metrics and failure categories use the latest
+run per question (`record_scope`); `summary.per_run` reports each run separately.
+Top-level `trace_summary` aggregates all runs (`trace_summary_scope`).
+
+Reports use `format_version: 2` and
+`candidate_selection_version: explicit_final_evidence_v2`. The default output
+is `eval-results-report-v2.json`. The evaluator refuses to overwrite an
+existing version 1 report.
 
 The default is one run per question with a pinned model, prompt, T-Box hash,
 and query configuration. `--runs 3` reports each run independently and an
@@ -133,9 +139,9 @@ least one of the three independent runs.
 
 The regression matrix fixes four in-scope financial representatives: question
 92 for fan-out, question 117 for scalar percentage, question 128 for Top-N,
-and question 186 for truncated-evidence handling. Its synthetic trace tests
-keep `match`, `wrong_result`, `no_candidate_query`, and
-`unscorable_truncated` distinct without exposing a gold result to an Agent.
+and question 186 for truncated-evidence handling. Synthetic trace tests keep
+matching, wrong, missing-marker, and truncated-marker outcomes distinct
+without exposing a gold result to an Agent.
 When `ODA_BIRD_MINI_DSN` and the ignored local BIRD assets are available, the
 test suite also source-aligns and gold-preflights those four pinned cases
 against `bird_mini`.
@@ -175,7 +181,7 @@ contains the same independent `trace_summary`.
 Unit tests cover source-order alignment, read-only gold validation, stable
 order classification, canonical scalar handling, duplicate-preserving
 multiset comparison, numeric tolerance, and every failure classification.
-Integration tests use synthetic trace events to prove candidate selection and
+Integration tests use synthetic trace events to prove final evidence selection and
 report aggregation. The end-to-end suite preflights all 32 financial cases,
 then runs the configured Agent evaluation against the local `bird_mini`
 A-Box.
