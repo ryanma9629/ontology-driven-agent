@@ -6,6 +6,7 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -40,6 +41,48 @@ _MISSING_FINAL_EVIDENCE_RESPONSE = (
 _INCOMPLETE_ANALYTICAL_RECOVERY_RESPONSE = (
     "The analysis could not be completed because the required analytical recovery did not complete."
 )
+
+
+def _explicit_row_list_request(messages: list[dict]) -> bool:
+    question = next(
+        (message.get("content") for message in reversed(messages) if message.get("role") == "user"),
+        None,
+    )
+    if not isinstance(question, str):
+        return False
+    if re.search(
+        r"\blist(?:\s+out)?\s+(?:the\s+)?(?:total\s+)?(?:no\.?|number|count|percentage)\s+of\b",
+        question,
+        re.I,
+    ):
+        return False
+    if re.search(
+        r"(?:列出|列举)[^。？?!]{0,30}(?:总数|数量|个数|多少|百分比|比例)",
+        question,
+    ):
+        return False
+    return bool(re.search(
+        r"\blist(?:\s+out)?\s+(?:the|all|each|every|top|bottom)\b|列出|列举",
+        question,
+        re.I,
+    ))
+
+
+def _scalar_aggregate_query(sql: str | None) -> bool:
+    if not sql:
+        return False
+    try:
+        statement = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot_errors.SqlglotError:
+        return False
+    if not isinstance(statement, sqlglot.exp.Select) or statement.args.get("group"):
+        return False
+    if len(statement.expressions) != 1:
+        return False
+    projection = statement.expressions[0]
+    if isinstance(projection, sqlglot.exp.Alias):
+        projection = projection.this
+    return isinstance(projection, sqlglot.exp.AggFunc)
 
 
 _GROUNDING_TOOLS = frozenset(
@@ -1381,6 +1424,8 @@ def _complete_turn(
     failed_tools: list[dict[str, Any]] = []
     successful_query = False
     complete_evidence_ids: set[str] = set()
+    complete_evidence_sql: dict[str, str] = {}
+    row_list_requested = _explicit_row_list_request(messages)
     selected_final_evidence: str | None = None
     partial_rows: list[dict] = []
     marker_turn_pending = False
@@ -1433,7 +1478,20 @@ def _complete_turn(
         return _MISSING_FINAL_EVIDENCE_RESPONSE
 
     def final_evidence_directive() -> str:
-        ids = ", ".join(sorted(complete_evidence_ids))
+        eligible_ids = sorted(
+            call_id for call_id in complete_evidence_ids
+            if not (
+                row_list_requested
+                and _scalar_aggregate_query(complete_evidence_sql.get(call_id))
+            )
+        )
+        if not eligible_ids:
+            return (
+                "No successful row-list query is eligible as final evidence. "
+                "A scalar aggregate such as COUNT(*) may be exploratory, "
+                "but cannot answer a request to list records."
+            )
+        ids = ", ".join(eligible_ids)
         return (
             "Call submit_final_evidence with the call_id of one successful complete "
             f"query_abox execution. Valid execution tool call IDs: {ids}. "
@@ -1573,15 +1631,35 @@ def _complete_turn(
                 continue
             if name == "submit_final_evidence":
                 evidence_id = arguments.get("call_id")
+                shape_mismatch = (
+                    row_list_requested
+                    and isinstance(evidence_id, str)
+                    and _scalar_aggregate_query(complete_evidence_sql.get(evidence_id))
+                )
                 valid = (
                     not batch_has_query
                     and isinstance(evidence_id, str)
                     and evidence_id in complete_evidence_ids
+                    and not shape_mismatch
                     and selected_final_evidence is None
                 )
                 if valid:
                     selected_final_evidence = evidence_id
-                guarded.append((call_id, name, arguments, {"ok": True, "data": {"call_id": evidence_id}} if valid else {"ok": False, "error": {"code": "validation_error", "message": "Final evidence must identify one successful complete query_abox execution."}}))
+                error_message = (
+                    "Final evidence for a row-list request cannot be a scalar aggregate query."
+                    if shape_mismatch
+                    else "Final evidence must identify one successful complete query_abox execution."
+                )
+                guarded.append(
+                    (
+                        call_id,
+                        name,
+                        arguments,
+                        {"ok": True, "data": {"call_id": evidence_id}}
+                        if valid
+                        else {"ok": False, "error": {"code": "validation_error", "message": error_message}},
+                    )
+                )
                 continue
             routed_arguments = preflight_controller.route(name, arguments)
             authored_by_route[id(routed_arguments)] = arguments
@@ -1671,6 +1749,7 @@ def _complete_turn(
                     and tool_outcome.get("ok")
                 ):
                     complete_evidence_ids.clear()
+                    complete_evidence_sql.clear()
                     selected_final_evidence = None
             truncation_controller.observe(name, semantic_arguments, tool_outcome)
             analytical_plan_controller.observe(name, semantic_arguments, tool_outcome)
@@ -1685,6 +1764,9 @@ def _complete_turn(
             ):
                 successful_query = True
                 complete_evidence_ids.add(call_id)
+                sql = semantic_arguments.get("sql")
+                if isinstance(sql, str):
+                    complete_evidence_sql[call_id] = sql
                 items = (tool_outcome.get("data") or {}).get("items")
                 if isinstance(items, list):
                     partial_rows = [item for item in items[:3] if isinstance(item, dict)]

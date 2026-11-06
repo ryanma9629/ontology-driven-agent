@@ -4205,6 +4205,85 @@ def test_reference_agent_marks_missing_final_evidence_when_selection_is_invalid(
     assert calls == 4
 
 
+@pytest.mark.parametrize(("question", "expected_call_id"), [
+    ("For accounts in 1993, list the account ID and district name.", "rows-result"),
+    ("列出账户编号和地区名称。", "rows-result"),
+    ("How many accounts are there?", "count-result"),
+    ("How many accounts are on the list?", "count-result"),
+    ("List out the no. of accounts.", "count-result"),
+    ("List the total number of accounts.", "count-result"),
+    ("请列出账户总数。", "count-result"),
+])
+def test_explicit_row_list_requires_non_scalar_final_evidence(
+    question: str, expected_call_id: str
+) -> None:
+    from contextlib import nullcontext
+
+    count_sql = "SELECT COUNT(*) AS account_count FROM Account AS account"
+    rows_sql = (
+        "SELECT account.account_id AS account_id, district.name AS district_name "
+        "FROM Account AS account JOIN District AS district "
+        "ON account.servicing_district = district LIMIT 10"
+    )
+    events: list[tuple[str, dict]] = []
+
+    class Service:
+        def trace_listener(self, callback):
+            return nullcontext()
+
+        def query(self, query, parameters=None, **kwargs):
+            if kwargs.get("mode") == "validate":
+                return {"preflight_id": "count-plan" if query == count_sql else "rows-plan"}
+            if kwargs.get("preflight_id") == "count-plan":
+                return {"items": [{"account_count": 21}], "truncated": False}
+            return {"items": [{"account_id": 1, "district_name": "Prague"}], "truncated": False}
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if not json.loads(request.content).get("tools"):
+            return httpx.Response(200, json=_content_response("Account 1."))
+        if calls <= 4:
+            sql = count_sql if calls <= 2 else rows_sql
+            call_id = ("count-plan-call", "count-result", "rows-plan-call", "rows-result")[calls - 1]
+            arguments = {"sql": sql, "parameters": {}} if calls % 2 else {
+                "preflight_id": "count-plan" if calls == 2 else "rows-plan"
+            }
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": arguments,
+            }], call_id=call_id))
+        if calls <= 6:
+            call_id = "count-result" if calls == 5 else "rows-result"
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": call_id},
+            }], call_id=f"marker-{calls}"))
+        return httpx.Response(200, json=_content_response("Account 1."))
+
+    agent = StrictDemoAgent(
+        Service(), _chat_client(handler), max_turns=5,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+    agent.run(question)
+
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [
+        {"call_id": expected_call_id}
+    ]
+
+
+def test_grouped_counts_remain_row_evidence() -> None:
+    from oda.agent.tool_runner import _scalar_aggregate_query
+
+    sql = (
+        "SELECT district.region AS region, COUNT(account.account_id) AS account_count "
+        "FROM District AS district JOIN Account AS account "
+        "ON district.accounts = account GROUP BY district.region"
+    )
+
+    assert not _scalar_aggregate_query(sql)
+
+
 def test_final_evidence_marker_recovers_when_model_submits_preflight_id(service) -> None:
     """A completed query can still be marked after the model confuses two IDs."""
     sql = "SELECT COUNT(i.invoice_id) AS invoice_count FROM Invoice AS i"

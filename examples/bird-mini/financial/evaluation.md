@@ -71,6 +71,10 @@ queries. The scorer uses only the `query_abox` call ID named by the single
 complete rows. It never falls back to an exploratory query. A service
 `truncated` marker denotes incomplete evidence when a response budget cut the
 result; an authored `LIMIT` within the effective row limit remains complete.
+When the reference Agent recognizes an explicit record-list request, it rejects
+a top-level scalar aggregate such as `COUNT(*)` as final evidence; the count
+may still be used for exploration. Ambiguous wording uses the ordinary final
+evidence rule.
 
 Missing, duplicate, unknown, validation-only, failed, and truncated markers
 have distinct result statuses. All remain in the gold-eligible denominator.
