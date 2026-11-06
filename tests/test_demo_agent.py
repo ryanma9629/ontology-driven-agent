@@ -4244,6 +4244,58 @@ def test_reference_agent_marks_missing_final_evidence_when_selection_is_invalid(
     assert calls == 4
 
 
+def test_invalid_final_evidence_id_exposes_eligible_execution_call_ids(berka_catalog) -> None:
+    from contextlib import nullcontext
+
+    class Service:
+        semantic_catalog = berka_catalog
+
+        def trace_listener(self, callback):
+            return nullcontext()
+
+        def query(self, query, parameters=None, **kwargs):
+            if kwargs.get("mode") == "validate":
+                return {"preflight_id": "validated-query"}
+            return {"items": [{"account_id": 1}], "truncated": False}
+
+    sql = "SELECT account.account_id AS account_id FROM Account AS account LIMIT 1"
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="preflight"))
+        if calls == 2:
+            body = json.loads(request.content)
+            preflight = json.loads([
+                message for message in body["messages"] if message["role"] == "tool"
+            ][-1]["content"])
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox",
+                "arguments": {"preflight_id": preflight["data"]["preflight_id"]},
+            }], call_id="evidence"))
+        if calls == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "wrong-id"},
+            }], call_id="wrong-marker"))
+        if calls == 4:
+            body = json.loads(request.content)
+            failed_marker = json.loads([
+                message for message in body["messages"] if message["role"] == "tool"
+            ][-1]["content"])
+            assert "Valid execution tool call IDs: evidence" in failed_marker["error"]["message"]
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "evidence"},
+            }], call_id="correct-marker"))
+        return httpx.Response(200, json=_content_response("Account 1."))
+
+    agent = StrictDemoAgent(Service(), _chat_client(handler), max_turns=6)
+    assert agent.run("Show one account") == "Account 1."
+
+
 @pytest.mark.parametrize(("question", "expected_call_id"), [
     ("For accounts in 1993, list the account ID and district name.", "rows-result"),
     ("列出账户编号和地区名称。", "rows-result"),
@@ -4382,7 +4434,17 @@ def test_bird_119_row_lookup_finishes_after_rejected_count(
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal index
-        if not json.loads(request.content).get("tools"):
+        body = json.loads(request.content)
+        if index == 1 and expected_markers:
+            recovery_messages = [
+                message["content"] for message in body["messages"]
+                if message["role"] == "user" and "recovery" in message["content"].lower()
+            ]
+            assert any(
+                "row_lookup" in message and "COUNT(*)" in message
+                for message in recovery_messages
+            )
+        if not body.get("tools"):
             return httpx.Response(200, json=_content_response("Account 1, Prague."))
         call_id, name, arguments = calls[index]
         index += 1

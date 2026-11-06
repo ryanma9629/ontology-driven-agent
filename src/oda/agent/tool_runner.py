@@ -1060,6 +1060,16 @@ class _RepairController:
             return None
         recovery.directive_delivered = True
         models = ", ".join(task["models"])
+        if self._row_list_requested and recovery.scalar_aggregate_rejected:
+            return (
+                "Row-list recovery is required before an evidence-based answer. "
+                f"The public Models are {models}. COUNT(*) is exploratory and cannot answer "
+                "the request to list records. Call find_entity_paths, then get_modeled_sql_recipe "
+                "with recipe=row_lookup on the discovered public Link path. "
+                "Project the requested record fields with aliases, preserve the question's filters, "
+                "and execute a bounded row-list query with query_abox. "
+                "Do not switch to an aggregate recipe for this record-list request."
+            )
         return (
             "Analytical recovery is required before an evidence-based answer. "
             f"The public Models are {models}; the requested analytical shape is {task['shape']}. "
@@ -1738,6 +1748,8 @@ def _complete_turn(
                     if shape_mismatch
                     else "Final evidence must identify one successful complete query_abox execution."
                 )
+                if not valid:
+                    error_message += " " + final_evidence_directive()
                 guarded.append(
                     (
                         call_id,

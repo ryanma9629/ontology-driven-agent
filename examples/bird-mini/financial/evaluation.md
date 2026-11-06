@@ -82,6 +82,9 @@ marker.
 A discovered `row_lookup` also permits bounded multi-column sorting for an
 explicit record-list request. Cross-Model aggregates, window calculations, and
 explicit top/highest/lowest requests retain analytical planning.
+If a list request first produces a rejected scalar count, recovery directs the
+Agent to the discovered `row_lookup` route. An invalid final evidence selection
+returns the eligible execution tool call IDs so the Agent can retry the marker.
 
 Missing, duplicate, unknown, validation-only, failed, and truncated markers
 have distinct result statuses. All remain in the gold-eligible denominator.
