@@ -555,7 +555,7 @@ class _AnalyticalPlanController:
             if table.name not in cte_names
         ]
         models = frozenset(table.name for table in tables)
-        if len(models) < 2 or not self._is_analytical(statement):
+        if len(models) < 2 or not self._is_analytical(statement, self._catalog):
             return None
         hops = self._canonical_hops(statement, tables)
         return _AnalyticalRoute(tables[0].name, models, hops)
@@ -654,14 +654,52 @@ class _AnalyticalPlanController:
         return aliases
 
     @staticmethod
-    def _is_analytical(statement: sqlglot.exp.Expression) -> bool:
+    def _is_identity_order(
+        statement: sqlglot.exp.Expression, catalog: SemanticCatalog | None
+    ) -> bool:
+        if catalog is None:
+            return False
+        tables = list(statement.find_all(sqlglot.exp.Table))
+        order = statement.args.get("order")
+        if not tables or not isinstance(order, sqlglot.exp.Order):
+            return False
+        root = tables[0]
+        try:
+            model = catalog.model(root.name)
+        except OdaError:
+            return False
+        key_sources = {
+            column.source for column in model.hidden if column.name in model.key_columns
+        }
+        public_keys = {
+            column.name for column in model.columns if column.source in key_sources
+        }
+        ordered_keys = {
+            expression.this.name
+            for expression in order.expressions
+            if isinstance(expression.this, sqlglot.exp.Column)
+            and expression.this.table == root.alias_or_name
+            and expression.this.name in public_keys
+        }
+        return (
+            bool(public_keys)
+            and len(order.expressions) == len(ordered_keys)
+            and ordered_keys == public_keys
+        )
+
+    @staticmethod
+    def _is_analytical(
+        statement: sqlglot.exp.Expression, catalog: SemanticCatalog | None = None
+    ) -> bool:
         if any(isinstance(expression, sqlglot.exp.AggFunc) for expression in statement.walk()):
             return True
         if any(isinstance(expression, sqlglot.exp.Div) for expression in statement.walk()):
             return True
-        if statement.find(sqlglot.exp.Order) is not None and statement.find(sqlglot.exp.Limit) is not None:
+        if statement.find(sqlglot.exp.Extract) is not None:
             return True
-        return statement.find(sqlglot.exp.Extract) is not None
+        if statement.find(sqlglot.exp.Order) is not None and statement.find(sqlglot.exp.Limit) is not None:
+            return not _AnalyticalPlanController._is_identity_order(statement, catalog)
+        return False
 
     @staticmethod
     def _analytical_shape(sql: object) -> str:
@@ -683,7 +721,9 @@ class _AnalyticalPlanController:
         return "aggregate"
 
 
-def is_cross_model_analytical_query(sql: object) -> bool:
+def is_cross_model_analytical_query(
+    sql: object, catalog: SemanticCatalog | None = None
+) -> bool:
     """Whether Modeled SQL needs a public analytical route and recipe."""
     if not isinstance(sql, str) or not sql.strip():
         return False
@@ -701,7 +741,7 @@ def is_cross_model_analytical_query(sql: object) -> bool:
         for table in statement.find_all(sqlglot.exp.Table)
         if table.name not in cte_names
     }
-    return len(models) >= 2 and _AnalyticalPlanController._is_analytical(statement)
+    return len(models) >= 2 and _AnalyticalPlanController._is_analytical(statement, catalog)
 
 
 @dataclass
@@ -740,7 +780,7 @@ class _RepairController:
         if name != "query_abox":
             return None
         recovery_task = self.analytical_plan_recovery_task()
-        if recovery_task is not None and is_cross_model_analytical_query(arguments.get("sql")):
+        if recovery_task is not None and is_cross_model_analytical_query(arguments.get("sql"), self._catalog):
             return {
                 "ok": False,
                 "error": {

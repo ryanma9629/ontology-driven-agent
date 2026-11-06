@@ -1617,6 +1617,47 @@ def test_cross_model_ratio_ranking_and_time_queries_require_an_analytical_plan(s
         assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
 
 
+def test_bird_119_ordered_linked_rows_do_not_require_an_analytical_plan(berka_catalog) -> None:
+    """A bounded row listing ordered by identity is not a ranking analysis."""
+    from oda.agent.tool_runner import _AnalyticalPlanController, is_cross_model_analytical_query
+
+    sql = (
+        "SELECT account.account_id AS account_id, district.name AS district_name, "
+        "district.region AS district_region FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district "
+        "WHERE account.statement_frequency = :frequency "
+        "AND account.opened_on >= CAST('1993-01-01' AS DATE) "
+        "AND account.opened_on <= CAST('1993-12-31' AS DATE) "
+        "ORDER BY account.account_id LIMIT 100"
+    )
+
+    blocked = _AnalyticalPlanController(berka_catalog).guard(
+        "query_abox", {"sql": sql, "mode": "validate"}
+    )
+
+    assert blocked is None
+    assert not is_cross_model_analytical_query(sql, berka_catalog)
+
+
+def test_cross_model_business_sort_still_requires_an_analytical_plan(berka_catalog) -> None:
+    from oda.agent.tool_runner import _AnalyticalPlanController, is_cross_model_analytical_query
+
+    sql = (
+        "SELECT account.account_id AS account_id, district.name AS district_name "
+        "FROM Account AS account JOIN District AS district "
+        "ON account.servicing_district = district "
+        "ORDER BY account.opened_on ASC LIMIT 10"
+    )
+
+    blocked = _AnalyticalPlanController(berka_catalog).guard(
+        "query_abox", {"sql": sql, "mode": "validate"}
+    )
+
+    assert blocked is not None
+    assert blocked["error"]["details"]["repair_class"] == "analytical_plan_required"
+    assert is_cross_model_analytical_query(sql, berka_catalog)
+
+
 def test_single_model_aggregate_does_not_require_an_analytical_path_plan(service) -> None:
     """A bounded aggregate over one Semantic Model retains the ordinary query flow."""
     requests: list[dict] = []
