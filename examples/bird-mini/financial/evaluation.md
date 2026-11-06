@@ -75,6 +75,10 @@ When the reference Agent recognizes an explicit record-list request, it rejects
 a top-level scalar aggregate such as `COUNT(*)` as final evidence; the count
 may still be used for exploration. Ambiguous wording uses the ordinary final
 evidence rule.
+For such a request, a successful `row_lookup` on the discovered public Link
+path can supply final evidence when an exploratory scalar aggregate on that
+route was rejected. The query still requires preflight and an explicit final
+marker.
 
 Missing, duplicate, unknown, validation-only, failed, and truncated markers
 have distinct result statuses. All remain in the gold-eligible denominator.

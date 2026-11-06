@@ -580,6 +580,11 @@ class _AnalyticalPlanController:
         return terms
 
     def _analytical_query_route(self, sql: object) -> _AnalyticalRoute | None:
+        return self._query_route(sql, require_analytical=True)
+
+    def _query_route(
+        self, sql: object, *, require_analytical: bool
+    ) -> _AnalyticalRoute | None:
         if not isinstance(sql, str) or not sql.strip():
             return None
         try:
@@ -598,7 +603,9 @@ class _AnalyticalPlanController:
             if table.name not in cte_names
         ]
         models = frozenset(table.name for table in tables)
-        if len(models) < 2 or not self._is_analytical(statement, self._catalog):
+        if len(models) < 2 or (
+            require_analytical and not self._is_analytical(statement, self._catalog)
+        ):
             return None
         hops = self._canonical_hops(statement, tables)
         return _AnalyticalRoute(tables[0].name, models, hops)
@@ -818,8 +825,10 @@ class _AnalyticalPlanRecovery:
     route: _AnalyticalRoute
     models: tuple[str, ...]
     shape: str
+    scalar_aggregate_rejected: bool = False
     path_found: bool = False
     recipe_found: bool = False
+    row_lookup_found: bool = False
     directive_delivered: bool = False
     recovered_routes: set[_AnalyticalRoute] = field(default_factory=set)
 
@@ -827,8 +836,11 @@ class _AnalyticalPlanRecovery:
 class _RepairController:
     """Keep repair guidance and retry limits local to one agent turn."""
 
-    def __init__(self, catalog: SemanticCatalog | None = None) -> None:
+    def __init__(
+        self, catalog: SemanticCatalog | None = None, *, row_list_requested: bool = False
+    ) -> None:
         self._catalog = catalog
+        self._row_list_requested = row_list_requested
         self._streaks: dict[tuple[str, str, str], int] = {}
         self._open_classes_by_route: dict[str, set[str]] = {}
         self._analytical_recoveries: list[_AnalyticalRecovery] = []
@@ -901,6 +913,7 @@ class _RepairController:
             if name in _GROUNDING_TOOLS:
                 self._open_classes_by_route.clear()
             if name == "query_abox" and arguments.get("mode", "execute") == "execute":
+                self._clear_row_lookup_plan_recovery(arguments)
                 self._clear_recovery(arguments)
                 fingerprint = _query_route_fingerprint(arguments)
                 if fingerprint is not None:
@@ -973,6 +986,7 @@ class _RepairController:
             route=route,
             models=tuple(sorted(route.models)),
             shape=_AnalyticalPlanController._analytical_shape(arguments.get("sql")),
+            scalar_aggregate_rejected=_scalar_aggregate_query(arguments.get("sql")),
         )
 
     def _analytical_query_route(self, sql: object) -> _AnalyticalRoute | None:
@@ -1017,12 +1031,18 @@ class _RepairController:
                 path for path in paths if self._matches_recovery_route(recovery.route, path)
             )
             recovery.path_found = bool(recovery.recovered_routes)
-        elif (
-            name == "get_modeled_sql_recipe"
-            and recovery.path_found
-            and arguments.get("recipe") in _AnalyticalPlanController._ANALYTICAL_RECIPES
-        ):
+        elif name == "get_modeled_sql_recipe" and recovery.path_found:
             route = _AnalyticalPlanController._recipe_route(arguments, data)
+            if arguments.get("recipe") == "row_lookup":
+                recovery.row_lookup_found = (
+                    route is not None
+                    and route in recovery.recovered_routes
+                    and self._matches_recovery_route(recovery.route, route)
+                )
+                return
+            recovery.row_lookup_found = False
+            if arguments.get("recipe") not in _AnalyticalPlanController._ANALYTICAL_RECIPES:
+                return
             plan = _AnalyticalPlanController._evidence_plan(
                 arguments.get("evidence_plan"), route, data
             )
@@ -1032,6 +1052,24 @@ class _RepairController:
                 and route in recovery.recovered_routes
             )
         if recovery.path_found and recovery.recipe_found:
+            self._analytical_plan_recovery = None
+
+    def _clear_row_lookup_plan_recovery(self, arguments: dict) -> None:
+        recovery = self._analytical_plan_recovery
+        sql = arguments.get("sql")
+        if (
+            not self._row_list_requested
+            or recovery is None
+            or not recovery.scalar_aggregate_rejected
+            or not recovery.row_lookup_found
+            or not isinstance(sql, str)
+            or is_cross_model_analytical_query(sql, self._catalog)
+        ):
+            return
+        route = _AnalyticalPlanController(self._catalog)._query_route(
+            sql, require_analytical=False
+        )
+        if route is not None and self._matches_recovery_route(recovery.route, route):
             self._analytical_plan_recovery = None
 
     def _matches_recovery_route(
@@ -1431,7 +1469,9 @@ def _complete_turn(
     marker_turn_pending = False
     marker_retries_remaining = 1
     extension_failures = 0
-    repair_controller = _RepairController(getattr(service, "semantic_catalog", None))
+    repair_controller = _RepairController(
+        getattr(service, "semantic_catalog", None), row_list_requested=row_list_requested
+    )
     preflight_controller = _QueryPreflightController()
     final_preflight_execution_controller = _FinalPreflightExecutionController()
     truncation_controller = _TruncationController()

@@ -4284,6 +4284,124 @@ def test_grouped_counts_remain_row_evidence() -> None:
     assert not _scalar_aggregate_query(sql)
 
 
+def test_bird_119_row_lookup_finishes_after_rejected_count(berka_catalog) -> None:
+    from contextlib import nullcontext
+
+    count_sql = (
+        "SELECT COUNT(*) AS matching_accounts FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district"
+    )
+    rows_sql = (
+        "SELECT account.account_id AS account_id, district.name AS district_name, "
+        "district.region AS district_region FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district "
+        "ORDER BY account.account_id LIMIT 100"
+    )
+    hops = [{"from": "Account", "link": "servicing_district", "to": "District"}]
+    events: list[tuple[str, dict]] = []
+
+    class Service:
+        semantic_catalog = berka_catalog
+
+        def trace_listener(self, callback):
+            return nullcontext()
+
+        def relate(self, concept_a, concept_b, kind_a=None, kind_b=None):
+            return {"paths": [{"hops": hops}]}
+
+        def modeled_sql_recipe(self, recipe, root_model, link_path=None):
+            return {"recipe": recipe, "root_model": root_model, "path_context": {"hops": hops}}
+
+        def query(self, query, parameters=None, **kwargs):
+            if kwargs.get("mode") == "validate":
+                return {"preflight_id": "rows-plan"}
+            return {
+                "items": [{"account_id": 1, "district_name": "Prague", "district_region": "Prague"}],
+                "truncated": False,
+            }
+
+    calls = [
+        ("count", "query_abox", {"sql": count_sql, "parameters": {}}),
+        ("path", "find_entity_paths", {"concept_a": "Account", "concept_b": "District"}),
+        ("recipe", "get_modeled_sql_recipe", {
+            "recipe": "row_lookup", "root_model": "Account", "link_path": ["servicing_district"],
+        }),
+        ("rows-plan-call", "query_abox", {"sql": rows_sql, "parameters": {}}),
+        ("rows-result", "query_abox", {"preflight_id": "rows-plan"}),
+        ("marker", "submit_final_evidence", {"call_id": "rows-result"}),
+    ]
+    index = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal index
+        if not json.loads(request.content).get("tools"):
+            return httpx.Response(200, json=_content_response("Account 1, Prague."))
+        call_id, name, arguments = calls[index]
+        index += 1
+        return httpx.Response(200, json=_tool_call_response([{
+            "name": name, "arguments": arguments,
+        }], call_id=call_id))
+
+    agent = StrictDemoAgent(
+        Service(), _chat_client(handler), max_turns=5,
+        trace=lambda kind, payload: events.append((kind, payload)),
+    )
+    agent.run("For accounts in 1993, list the account ID, district name and region.")
+
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [
+        {"call_id": "rows-result"}
+    ]
+
+
+@pytest.mark.parametrize(("row_list_requested", "rejected_sql", "successful_sql"), [
+    (
+        False,
+        "SELECT COUNT(*) AS n FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district",
+        "SELECT account.account_id AS account_id, district.name AS district_name "
+        "FROM Account AS account JOIN District AS district "
+        "ON account.servicing_district = district",
+    ),
+    (
+        True,
+        "SELECT COUNT(*) AS n FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district",
+        "SELECT client.client_id AS client_id, district.name AS district_name "
+        "FROM Client AS client JOIN District AS district "
+        "ON client.home_district = district",
+    ),
+    (
+        True,
+        "SELECT district.region AS region, COUNT(account.account_id) AS account_count "
+        "FROM Account AS account JOIN District AS district "
+        "ON account.servicing_district = district "
+        "GROUP BY district.region ORDER BY account_count DESC LIMIT 10",
+        "SELECT account.account_id AS account_id, district.name AS district_name "
+        "FROM Account AS account JOIN District AS district "
+        "ON account.servicing_district = district",
+    ),
+])
+def test_row_lookup_recovery_keeps_unrelated_analytical_plan(
+    berka_catalog, row_list_requested: bool, rejected_sql: str, successful_sql: str
+) -> None:
+    from oda.agent.tool_runner import _RepairController
+
+    controller = _RepairController(
+        berka_catalog, row_list_requested=row_list_requested
+    )
+    controller.open_analytical_plan_recovery({"sql": rejected_sql})
+    hops = [{"from": "Account", "link": "servicing_district", "to": "District"}]
+    controller.observe("find_entity_paths", {}, {"ok": True, "data": {"paths": [{"hops": hops}]}})
+    controller.observe("get_modeled_sql_recipe", {
+        "recipe": "row_lookup", "root_model": "Account", "link_path": ["servicing_district"],
+    }, {"ok": True, "data": {"path_context": {"hops": hops}}})
+    controller.observe("query_abox", {"sql": successful_sql, "mode": "execute"}, {
+        "ok": True, "data": {"items": [{"id": 1}], "truncated": False},
+    })
+
+    assert controller.analytical_plan_recovery_task() is not None
+
+
 def test_final_evidence_marker_recovers_when_model_submits_preflight_id(service) -> None:
     """A completed query can still be marked after the model confuses two IDs."""
     sql = "SELECT COUNT(i.invoice_id) AS invoice_count FROM Invoice AS i"
