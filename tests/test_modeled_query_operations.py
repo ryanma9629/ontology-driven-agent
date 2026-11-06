@@ -106,6 +106,9 @@ def test_preflight_executes_the_validated_query_and_rejects_another_principal(ha
     result = operations.query(None, preflight_id=token, principal="caller:a")
     assert result["items"] == [{"name": "Ada"}]
     assert result["metadata"]["schema_ver"] == harness.snapshot_hash
+    with pytest.raises(OdaError) as reused:
+        operations.query(None, preflight_id=token, principal="caller:a")
+    assert reused.value.code == "preflight_authorization_rejected"
 
 
 def test_preflight_rejects_changed_execution_arguments(harness) -> None:

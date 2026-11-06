@@ -144,7 +144,7 @@ def create_mcp(
             {"sql": sql, "parameters": parameters, "digest": digest, "include_refs": include_refs,
              "mode": mode, "expected_schema_ver": expected_schema_ver, "preflight_id": preflight_id},
             lambda arguments: service.query(
-                arguments["sql"], arguments.get("parameters", {}),
+                arguments.get("sql"), arguments.get("parameters"),
                 digest=arguments.get("digest", True),
                 include_refs=arguments.get("include_refs", False),
                 mode=arguments.get("mode", "execute"),

@@ -40,6 +40,8 @@ class ModeledQueryOperations:
         self._emit = emit
         self._exploration_token = object()
         self._preflights: dict[str, tuple[float, str, str, QueryConfig, ValidatedModeledQuery, CompiledABoxQuery, bool, bool]] = {}
+        self._preflight_attempts: dict[str, int] = {}
+        self._preflight_inflight: set[str] = set()
         self._preflight_lock = threading.Lock()
 
     def query(
@@ -80,8 +82,11 @@ class ModeledQueryOperations:
             with self._preflight_lock:
                 now = time.monotonic()
                 self._preflights = {key: value for key, value in self._preflights.items() if value[0] > now}
+                self._preflight_attempts = {key: value for key, value in self._preflight_attempts.items() if key in self._preflights}
                 if len(self._preflights) >= 512:
-                    self._preflights.pop(next(iter(self._preflights)))
+                    oldest = next(iter(self._preflights))
+                    self._preflights.pop(oldest)
+                    self._preflight_attempts.pop(oldest, None)
                 self._preflights[token] = (now + 120, principal, self._snapshot_hash, self._config.query.model_copy(deep=True), validated, compiled, digest, include_refs)
             return {
                 "mode": "validate",
@@ -110,12 +115,23 @@ class ModeledQueryOperations:
     def execute_preflight(self, preflight_id: str, *, principal: str = "service") -> dict:
         with self._preflight_lock:
             entry = self._preflights.get(preflight_id)
-        if entry is None or entry[0] <= time.monotonic() or entry[1] != principal or entry[2] != self._snapshot_hash or entry[3] != self._config.query:
-            raise OdaError("preflight_authorization_rejected", "Preflight authorization is invalid or expired.", "Run a new static preflight.", {"failure_stage": "preflight_authorization"})
+            if entry is None or entry[0] <= time.monotonic() or entry[1] != principal or entry[2] != self._snapshot_hash or entry[3] != self._config.query or self._preflight_attempts.get(preflight_id, 0) >= 2 or preflight_id in self._preflight_inflight:
+                raise OdaError("preflight_authorization_rejected", "Preflight authorization is invalid or expired.", "Run a new static preflight.", {"failure_stage": "preflight_authorization"})
+            self._preflight_attempts[preflight_id] = self._preflight_attempts.get(preflight_id, 0) + 1
+            self._preflight_inflight.add(preflight_id)
         _, _, _, budget, validated, compiled, digest, include_refs = entry
         canonical_sql = validated.ast.sql(dialect="", pretty=False)
         physical_sql = self._physical_diagnostics(compiled)
-        result = self._backend.execute(compiled, validated.bound_parameters, budget)
+        try:
+            result = self._backend.execute(compiled, validated.bound_parameters, budget)
+        except BaseException:
+            with self._preflight_lock:
+                self._preflight_inflight.discard(preflight_id)
+            raise
+        with self._preflight_lock:
+            self._preflights.pop(preflight_id, None)
+            self._preflight_attempts.pop(preflight_id, None)
+            self._preflight_inflight.discard(preflight_id)
         self._record_execution(canonical_sql, physical_sql, result)
         return self._response(canonical_sql, validated.bound_parameters, validated, compiled, result, digest=digest, include_refs=include_refs)
 

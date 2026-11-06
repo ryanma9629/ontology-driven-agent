@@ -136,6 +136,17 @@ def test_query_tool(mcp) -> None:
     assert len(result["data"]["items"]) == 8
 
 
+def test_query_tool_executes_preflight_id_without_repeating_sql(mcp) -> None:
+    validated = _call(
+        mcp, "query_abox", sql="SELECT e.employee_id AS employee_id FROM Employee AS e LIMIT 1",
+        mode="validate",
+    )
+    assert validated["ok"] is True
+    executed = _call(mcp, "query_abox", preflight_id=validated["data"]["preflight_id"])
+    assert executed["ok"] is True
+    assert len(executed["data"]["items"]) == 1
+
+
 def test_mcp_normalizes_query_arguments_with_the_canonical_contract() -> None:
     class Service:
         @contextmanager
