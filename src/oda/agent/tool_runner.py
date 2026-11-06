@@ -1329,6 +1329,7 @@ def _complete_turn(
     selected_final_evidence: str | None = None
     partial_rows: list[dict] = []
     marker_turn_pending = False
+    marker_retries_remaining = 1
     extension_failures = 0
     repair_controller = _RepairController(getattr(service, "semantic_catalog", None))
     preflight_controller = _QueryPreflightController()
@@ -1375,6 +1376,14 @@ def _complete_turn(
                 + json.dumps(partial_rows, ensure_ascii=False, default=str)
             )
         return _MISSING_FINAL_EVIDENCE_RESPONSE
+
+    def final_evidence_directive() -> str:
+        ids = ", ".join(sorted(complete_evidence_ids))
+        return (
+            "Call submit_final_evidence with the call_id of one successful complete "
+            f"query_abox execution. Valid execution tool call IDs: {ids}. "
+            "These are tool call IDs, not preflight_id values."
+        )
 
     def finish_incomplete_analytical_recovery() -> str:
         if outcome is not None:
@@ -1658,6 +1667,14 @@ def _complete_turn(
             )
         if turn >= final_regular_turn:
             if marker_turn_pending:
+                if (
+                    selected_final_evidence is None
+                    and marker_retries_remaining > 0
+                    and any(name == "submit_final_evidence" for _, name, _ in parsed)
+                ):
+                    marker_retries_remaining -= 1
+                    messages.append({"role": "user", "content": final_evidence_directive()})
+                    continue
                 return finish_turn_budget()
             if extension_status == "backend_failed" and extension_failures < 1:
                 extension_failures += 1
@@ -1682,7 +1699,7 @@ def _complete_turn(
                 return finish_incomplete_evidence()
             if require_final_evidence and successful_query and selected_final_evidence is None:
                 marker_turn_pending = True
-                messages.append({"role": "user", "content": "Call submit_final_evidence with the successful complete query_abox call ID now."})
+                messages.append({"role": "user", "content": final_evidence_directive()})
                 continue
             return finish_turn_budget()
     if require_final_evidence and successful_query and selected_final_evidence is None:

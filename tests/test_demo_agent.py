@@ -4116,18 +4116,60 @@ def test_reference_agent_marks_missing_final_evidence_when_selection_is_invalid(
             return httpx.Response(200, json=_tool_call_response([{
                 "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
             }], call_id="evidence"))
-        if calls == 3:
+        if calls in {3, 4}:
             return httpx.Response(200, json=_tool_call_response([{
                 "name": "submit_final_evidence", "arguments": {"call_id": "unknown"},
             }]))
         return httpx.Response(200, json=_content_response("No final evidence was obtained."))
 
-    agent = StrictDemoAgent(service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload)))
+    agent = StrictDemoAgent(service, _chat_client(handler), max_turns=2,
+                            trace=lambda kind, payload: events.append((kind, payload)))
     answer = agent.run("Show one invoice")
     assert agent.last_outcome == "incomplete_evidence"
     assert "could not be completed" in answer
     assert not any(kind == "final_evidence_query" for kind, _ in events)
     assert any(kind == "final_evidence_missing" for kind, _ in events)
+    assert calls == 4
+
+
+def test_final_evidence_marker_recovers_when_model_submits_preflight_id(service) -> None:
+    """A completed query can still be marked after the model confuses two IDs."""
+    sql = "SELECT COUNT(i.invoice_id) AS invoice_count FROM Invoice AS i"
+    events: list[tuple[str, dict]] = []
+    calls = 0
+    preflight_id = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls, preflight_id
+        calls += 1
+        body = json.loads(request.content)
+        if calls == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="validation"))
+        if calls == 2:
+            validated = json.loads([m for m in body["messages"] if m["role"] == "tool"][-1]["content"])
+            preflight_id = validated["data"]["preflight_id"]
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"preflight_id": preflight_id},
+            }], call_id="evidence"))
+        if calls == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": preflight_id},
+            }], call_id="wrong_marker"))
+        if calls == 4:
+            assert body.get("tools")
+            assert any(m["role"] == "user" and "evidence" in m["content"] for m in body["messages"])
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "evidence"},
+            }], call_id="correct_marker"))
+        return httpx.Response(200, json=_content_response("There is one invoice."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), max_turns=2,
+                            trace=lambda kind, payload: events.append((kind, payload)))
+    assert agent.run("How many invoices are there?") == "There is one invoice."
+    assert agent.last_outcome == "answer_after_turn_budget"
+    assert [p for kind, p in events if kind == "final_evidence_query"] == [{"call_id": "evidence"}]
 
 
 @pytest.mark.parametrize("failure_code", ["db_error", "preflight_authorization_rejected"])
