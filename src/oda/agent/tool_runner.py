@@ -68,6 +68,16 @@ def _explicit_row_list_request(messages: list[dict]) -> bool:
     ))
 
 
+def _explicit_ranked_request(messages: list[dict]) -> bool:
+    question = next(
+        (message.get("content") for message in reversed(messages) if message.get("role") == "user"),
+        None,
+    )
+    return isinstance(question, str) and bool(
+        re.search(r"\b(?:top|highest|lowest)\b|最高|最低|前[一二三四五六七八九十\d]+", question, re.I)
+    )
+
+
 def _scalar_aggregate_query(sql: str | None) -> bool:
     if not sql:
         return False
@@ -381,10 +391,14 @@ class _AnalyticalPlanController:
         {"grouped_aggregate", "ranked_aggregate", "multi_model_aggregate", "segmented_aggregate"}
     )
 
-    def __init__(self, catalog: SemanticCatalog | None = None) -> None:
+    def __init__(
+        self, catalog: SemanticCatalog | None = None, *, row_list_requested: bool = False
+    ) -> None:
         self._catalog = catalog
+        self._row_list_requested = row_list_requested
         self._discovered_routes: set[_AnalyticalRoute] = set()
         self._evidence_plans: set[_EvidencePlan] = set()
+        self._row_lookup_routes: set[_AnalyticalRoute] = set()
 
     def guard(self, name: str, arguments: dict) -> dict | None:
         if name != "query_abox" or arguments.get("mode", "execute") not in {"validate", "execute"}:
@@ -395,6 +409,10 @@ class _AnalyticalPlanController:
             for plan in self._evidence_plans
         ):
             return None
+        if self._row_list_requested:
+            row_route = self._row_lookup_route(arguments.get("sql"))
+            if row_route is not None and row_route in self._row_lookup_routes:
+                return None
         details = {"repair_class": "analytical_plan_required"}
         return {
             "ok": False,
@@ -411,15 +429,42 @@ class _AnalyticalPlanController:
         if name == "find_entity_paths":
             self._discovered_routes.update(self._routes_from_paths(outcome.get("data")))
             return
-        if (
-            name != "get_modeled_sql_recipe"
-            or arguments.get("recipe") not in self._ANALYTICAL_RECIPES
-        ):
+        if name != "get_modeled_sql_recipe":
             return
         route = self._recipe_route(arguments, outcome.get("data"))
+        if route is None or route not in self._discovered_routes:
+            return
+        if arguments.get("recipe") == "row_lookup":
+            self._row_lookup_routes.add(route)
+            return
+        if arguments.get("recipe") not in self._ANALYTICAL_RECIPES:
+            return
         plan = self._evidence_plan(arguments.get("evidence_plan"), route, outcome.get("data"))
-        if route is not None and plan is not None and route in self._discovered_routes:
+        if plan is not None:
             self._evidence_plans.add(plan)
+
+    def _row_lookup_route(self, sql: object) -> _AnalyticalRoute | None:
+        if not isinstance(sql, str):
+            return None
+        try:
+            statement = sqlglot.parse_one(sql, read="postgres")
+        except sqlglot_errors.SqlglotError:
+            return None
+        if not isinstance(statement, sqlglot.exp.Select):
+            return None
+        if statement.args.get("limit") is None:
+            return None
+        if any(isinstance(node, (sqlglot.exp.AggFunc, sqlglot.exp.Div, sqlglot.exp.Window))
+               for node in statement.walk()):
+            return None
+        if statement.find(sqlglot.exp.Group) or statement.find(sqlglot.exp.Having):
+            return None
+        if any(
+            extract.find_ancestor(sqlglot.exp.Where) is None
+            for extract in statement.find_all(sqlglot.exp.Extract)
+        ):
+            return None
+        return self._query_route(sql, require_analytical=False)
 
     @staticmethod
     def _routes_from_paths(data: object) -> set[_AnalyticalRoute]:
@@ -850,7 +895,11 @@ class _RepairController:
         if name != "query_abox":
             return None
         recovery_task = self.analytical_plan_recovery_task()
-        if recovery_task is not None and is_cross_model_analytical_query(arguments.get("sql"), self._catalog):
+        if (
+            recovery_task is not None
+            and is_cross_model_analytical_query(arguments.get("sql"), self._catalog)
+            and not self._matching_row_lookup_recovery_route(arguments.get("sql"))
+        ):
             return {
                 "ok": False,
                 "error": {
@@ -1055,22 +1104,20 @@ class _RepairController:
             self._analytical_plan_recovery = None
 
     def _clear_row_lookup_plan_recovery(self, arguments: dict) -> None:
+        if self._matching_row_lookup_recovery_route(arguments.get("sql")):
+            self._analytical_plan_recovery = None
+
+    def _matching_row_lookup_recovery_route(self, sql: object) -> bool:
         recovery = self._analytical_plan_recovery
-        sql = arguments.get("sql")
         if (
             not self._row_list_requested
             or recovery is None
             or not recovery.scalar_aggregate_rejected
             or not recovery.row_lookup_found
-            or not isinstance(sql, str)
-            or is_cross_model_analytical_query(sql, self._catalog)
         ):
-            return
-        route = _AnalyticalPlanController(self._catalog)._query_route(
-            sql, require_analytical=False
-        )
-        if route is not None and self._matches_recovery_route(recovery.route, route):
-            self._analytical_plan_recovery = None
+            return False
+        route = _AnalyticalPlanController(self._catalog)._row_lookup_route(sql)
+        return route is not None and self._matches_recovery_route(recovery.route, route)
 
     def _matches_recovery_route(
         self, rejected: _AnalyticalRoute, recovered: _AnalyticalRoute
@@ -1464,19 +1511,20 @@ def _complete_turn(
     complete_evidence_ids: set[str] = set()
     complete_evidence_sql: dict[str, str] = {}
     row_list_requested = _explicit_row_list_request(messages)
+    row_lookup_sort_requested = row_list_requested and not _explicit_ranked_request(messages)
     selected_final_evidence: str | None = None
     partial_rows: list[dict] = []
     marker_turn_pending = False
     marker_retries_remaining = 1
     extension_failures = 0
     repair_controller = _RepairController(
-        getattr(service, "semantic_catalog", None), row_list_requested=row_list_requested
+        getattr(service, "semantic_catalog", None), row_list_requested=row_lookup_sort_requested
     )
     preflight_controller = _QueryPreflightController()
     final_preflight_execution_controller = _FinalPreflightExecutionController()
     truncation_controller = _TruncationController()
     analytical_plan_controller = _AnalyticalPlanController(
-        getattr(service, "semantic_catalog", None)
+        getattr(service, "semantic_catalog", None), row_list_requested=row_lookup_sort_requested
     )
 
     def finish_with_outcome(kind: str) -> None:

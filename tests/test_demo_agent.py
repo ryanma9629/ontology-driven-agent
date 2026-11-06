@@ -1662,6 +1662,45 @@ def test_bird_119_year_filter_does_not_require_an_analytical_plan(
     assert not is_cross_model_analytical_query(sql, berka_catalog)
 
 
+def test_grounded_row_lookup_allows_bounded_multi_column_sort(berka_catalog) -> None:
+    from oda.agent.tool_runner import _AnalyticalPlanController
+
+    sql = (
+        "SELECT account.account_id AS account_id, district.name AS district_name, "
+        "district.region AS district_region FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district "
+        "WHERE account.opened_on >= :from_date AND account.opened_on < :to_date "
+        "AND account.statement_frequency = :statement_frequency "
+        "ORDER BY district.region, district.name, account.account_id LIMIT 100"
+    )
+    hops = [{"from": "Account", "link": "servicing_district", "to": "District"}]
+    controller = _AnalyticalPlanController(berka_catalog, row_list_requested=True)
+    blocked_without_recipe = controller.guard("query_abox", {"sql": sql, "mode": "validate"})
+    assert blocked_without_recipe is not None
+    assert blocked_without_recipe["error"]["details"]["repair_class"] == "analytical_plan_required"
+
+    controller.observe("find_entity_paths", {}, {
+        "ok": True, "data": {"paths": [{"hops": hops}]},
+    })
+    controller.observe("get_modeled_sql_recipe", {
+        "recipe": "row_lookup", "root_model": "Account", "link_path": ["servicing_district"],
+    }, {"ok": True, "data": {"path_context": {"hops": hops}}})
+
+    assert controller.guard("query_abox", {"sql": sql, "mode": "validate"}) is None
+    assert controller._row_lookup_route(sql.rsplit(" LIMIT ", 1)[0]) is None
+    aggregate_sql = (
+        "SELECT district.region AS region, COUNT(account.account_id) AS account_count "
+        "FROM Account AS account JOIN District AS district "
+        "ON account.servicing_district = district GROUP BY district.region "
+        "ORDER BY account_count DESC LIMIT 10"
+    )
+    blocked_aggregate = controller.guard(
+        "query_abox", {"sql": aggregate_sql, "mode": "validate"}
+    )
+    assert blocked_aggregate is not None
+    assert blocked_aggregate["error"]["details"]["repair_class"] == "analytical_plan_required"
+
+
 @pytest.mark.parametrize("sql", [
     (
         "SELECT account.account_id AS account_id, district.name AS district_name "
@@ -4284,7 +4323,16 @@ def test_grouped_counts_remain_row_evidence() -> None:
     assert not _scalar_aggregate_query(sql)
 
 
-def test_bird_119_row_lookup_finishes_after_rejected_count(berka_catalog) -> None:
+@pytest.mark.parametrize(("question", "expected_markers"), [
+    (
+        "For accounts in 1993, list the account ID, district name and region.",
+        [{"call_id": "rows-result"}],
+    ),
+    ("List the top nine districts by number of account holders.", []),
+])
+def test_bird_119_row_lookup_finishes_after_rejected_count(
+    berka_catalog, question: str, expected_markers: list[dict]
+) -> None:
     from contextlib import nullcontext
 
     count_sql = (
@@ -4295,7 +4343,7 @@ def test_bird_119_row_lookup_finishes_after_rejected_count(berka_catalog) -> Non
         "SELECT account.account_id AS account_id, district.name AS district_name, "
         "district.region AS district_region FROM Account AS account "
         "JOIN District AS district ON account.servicing_district = district "
-        "ORDER BY account.account_id LIMIT 100"
+        "ORDER BY district.region, district.name, account.account_id LIMIT 100"
     )
     hops = [{"from": "Account", "link": "servicing_district", "to": "District"}]
     events: list[tuple[str, dict]] = []
@@ -4346,11 +4394,9 @@ def test_bird_119_row_lookup_finishes_after_rejected_count(berka_catalog) -> Non
         Service(), _chat_client(handler), max_turns=5,
         trace=lambda kind, payload: events.append((kind, payload)),
     )
-    agent.run("For accounts in 1993, list the account ID, district name and region.")
+    agent.run(question)
 
-    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [
-        {"call_id": "rows-result"}
-    ]
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == expected_markers
 
 
 @pytest.mark.parametrize(("row_list_requested", "rejected_sql", "successful_sql"), [

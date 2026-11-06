@@ -79,6 +79,9 @@ For such a request, a successful `row_lookup` on the discovered public Link
 path can supply final evidence when an exploratory scalar aggregate on that
 route was rejected. The query still requires preflight and an explicit final
 marker.
+A discovered `row_lookup` also permits bounded multi-column sorting for an
+explicit record-list request. Cross-Model aggregates, window calculations, and
+explicit top/highest/lowest requests retain analytical planning.
 
 Missing, duplicate, unknown, validation-only, failed, and truncated markers
 have distinct result statuses. All remain in the gold-eligible denominator.
