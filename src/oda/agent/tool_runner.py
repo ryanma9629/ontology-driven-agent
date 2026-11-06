@@ -695,7 +695,10 @@ class _AnalyticalPlanController:
             return True
         if any(isinstance(expression, sqlglot.exp.Div) for expression in statement.walk()):
             return True
-        if statement.find(sqlglot.exp.Extract) is not None:
+        if any(
+            extract.find_ancestor(sqlglot.exp.Where) is None
+            for extract in statement.find_all(sqlglot.exp.Extract)
+        ):
             return True
         if statement.find(sqlglot.exp.Order) is not None and statement.find(sqlglot.exp.Limit) is not None:
             return not _AnalyticalPlanController._is_identity_order(statement, catalog)

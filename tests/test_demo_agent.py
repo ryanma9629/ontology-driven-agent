@@ -1639,15 +1639,44 @@ def test_bird_119_ordered_linked_rows_do_not_require_an_analytical_plan(berka_ca
     assert not is_cross_model_analytical_query(sql, berka_catalog)
 
 
-def test_cross_model_business_sort_still_requires_an_analytical_plan(berka_catalog) -> None:
+def test_bird_119_year_filter_does_not_require_an_analytical_plan(berka_catalog) -> None:
     from oda.agent.tool_runner import _AnalyticalPlanController, is_cross_model_analytical_query
 
     sql = (
+        "SELECT account.account_id AS account_id, district.name AS district_name, "
+        "district.region AS district_region FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district "
+        "WHERE account.statement_frequency = :frequency "
+        "AND EXTRACT(YEAR FROM account.opened_on) = :opened_year "
+        "ORDER BY account.account_id LIMIT 100"
+    )
+
+    blocked = _AnalyticalPlanController(berka_catalog).guard(
+        "query_abox", {"sql": sql, "mode": "validate"}
+    )
+
+    assert blocked is None
+    assert not is_cross_model_analytical_query(sql, berka_catalog)
+
+
+@pytest.mark.parametrize("sql", [
+    (
         "SELECT account.account_id AS account_id, district.name AS district_name "
         "FROM Account AS account JOIN District AS district "
         "ON account.servicing_district = district "
         "ORDER BY account.opened_on ASC LIMIT 10"
-    )
+    ),
+    (
+        "SELECT account.account_id AS account_id, "
+        "EXTRACT(YEAR FROM account.opened_on) AS opened_year, "
+        "district.name AS district_name FROM Account AS account "
+        "JOIN District AS district ON account.servicing_district = district LIMIT 10"
+    ),
+])
+def test_cross_model_business_sort_and_time_projection_require_an_analytical_plan(
+    berka_catalog, sql: str
+) -> None:
+    from oda.agent.tool_runner import _AnalyticalPlanController, is_cross_model_analytical_query
 
     blocked = _AnalyticalPlanController(berka_catalog).guard(
         "query_abox", {"sql": sql, "mode": "validate"}
