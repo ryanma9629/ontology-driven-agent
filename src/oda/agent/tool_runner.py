@@ -25,7 +25,7 @@ from ..query_diagnostics import (
 from ..runtime.config import DEFAULT_CONFIG
 from ..transport.tool_arguments import normalize_tool_arguments
 from .chat import ChatClient
-from .prompts import TOOL_SPECS, WIND_DOWN_PROMPT
+from .prompts import AGENT_TOOL_SPECS, WIND_DOWN_PROMPT
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 _TRUNCATION_RECOVERY_TURNS = 2
 _INCOMPLETE_EVIDENCE_RESPONSE = (
     "The analysis could not be completed because the available evidence result was truncated."
+)
+_MISSING_FINAL_EVIDENCE_RESPONSE = (
+    "The analysis could not be completed because no complete final evidence query was selected."
 )
 _INCOMPLETE_ANALYTICAL_RECOVERY_RESPONSE = (
     "The analysis could not be completed because the required analytical recovery did not complete."
@@ -116,22 +119,56 @@ class _QueryPreflightController:
     """Require static validation before the Reference Agent reads the A-Box."""
 
     def __init__(self) -> None:
-        self._validated_queries: set[str] = set()
+        self._validated_queries: dict[str, str] = {}
+        self._validated_arguments: dict[str, dict] = {}
+        self._rejected_arguments: dict[str, dict] = {}
 
     def route(self, name: str, arguments: dict) -> dict:
         if name != "query_abox" or arguments.get("mode", "execute") != "execute":
             return arguments
+        if arguments.get("preflight_id"):
+            rejected = self._rejected_arguments.get(arguments["preflight_id"])
+            if rejected is not None:
+                return {**rejected, "mode": "validate"}
+            return {"preflight_id": arguments["preflight_id"]}
         fingerprint = _query_preflight_fingerprint(arguments)
         if fingerprint is not None and fingerprint in self._validated_queries:
-            return {**arguments, "mode": "execute"}
+            return {"preflight_id": self._validated_queries[fingerprint]}
         return {**arguments, "mode": "validate"}
 
     def observe(self, name: str, arguments: dict, outcome: dict) -> None:
+        if name == "query_abox" and arguments.get("mode", "execute") == "execute":
+            fingerprint = _query_preflight_fingerprint(arguments)
+            rejected = (outcome.get("error") or {}).get("code") == "preflight_authorization_rejected"
+            if outcome.get("ok") or rejected:
+                if fingerprint is not None:
+                    used_id = self._validated_queries.pop(fingerprint, None)
+                    if used_id is not None:
+                        if rejected:
+                            self._rejected_arguments[used_id] = self._validated_arguments[used_id]
+                        self._validated_arguments.pop(used_id, None)
+                preflight_id = arguments.get("preflight_id")
+                if preflight_id is not None:
+                    if rejected and preflight_id in self._validated_arguments:
+                        self._rejected_arguments[preflight_id] = self._validated_arguments[preflight_id]
+                    self._validated_queries = {
+                        key: value for key, value in self._validated_queries.items()
+                        if value != preflight_id
+                    }
+                    self._validated_arguments.pop(preflight_id, None)
+            return
         if name != "query_abox" or arguments.get("mode") != "validate" or not outcome.get("ok"):
             return
         fingerprint = _query_preflight_fingerprint(arguments)
-        if fingerprint is not None:
-            self._validated_queries.add(fingerprint)
+        preflight_id = (outcome.get("data") or {}).get("preflight_id")
+        if fingerprint is not None and isinstance(preflight_id, str):
+            self._validated_queries[fingerprint] = preflight_id
+            self._validated_arguments[preflight_id] = arguments
+
+    def semantic_arguments(self, routed: dict, authored: dict) -> dict:
+        preflight_id = routed.get("preflight_id")
+        validated = self._validated_arguments.get(preflight_id) if isinstance(preflight_id, str) else None
+        return {**validated, "mode": "execute"} if validated is not None else authored
 
 
 class _FinalPreflightExecutionController:
@@ -139,6 +176,7 @@ class _FinalPreflightExecutionController:
 
     def __init__(self) -> None:
         self._pending_fingerprint: str | None = None
+        self._pending_preflight_id: str | None = None
         self._execution_claimed = False
 
     def observe(self, name: str, arguments: dict, outcome: dict) -> None:
@@ -146,10 +184,10 @@ class _FinalPreflightExecutionController:
             name != "query_abox"
             or arguments.get("mode") != "validate"
             or not outcome.get("ok")
-            or not is_cross_model_analytical_query(arguments.get("sql"))
         ):
             return
         self._pending_fingerprint = _query_preflight_fingerprint(arguments)
+        self._pending_preflight_id = (outcome.get("data") or {}).get("preflight_id")
 
     @property
     def pending(self) -> bool:
@@ -157,12 +195,13 @@ class _FinalPreflightExecutionController:
 
     def clear(self) -> None:
         self._pending_fingerprint = None
+        self._pending_preflight_id = None
         self._execution_claimed = False
 
     def directive(self) -> str:
         return (
-            "Execute the exact preflighted Modeled SQL now with query_abox. "
-            "Keep the SQL, parameters, and expected_schema_ver unchanged. "
+            "Execute the exact preflighted Modeled SQL now with query_abox using only "
+            f"preflight_id={self._pending_preflight_id}. "
             "Do not explore, plan, validate again, or alter the request."
         )
 
@@ -171,8 +210,11 @@ class _FinalPreflightExecutionController:
             return None
         if (
             name == "query_abox"
-            and arguments.get("mode") == "execute"
-            and _query_preflight_fingerprint(arguments) == self._pending_fingerprint
+            and arguments.get("mode", "execute") == "execute"
+            and (
+                _query_preflight_fingerprint(arguments) == self._pending_fingerprint
+                or arguments.get("preflight_id") == self._pending_preflight_id
+            )
             and not self._execution_claimed
         ):
             self._execution_claimed = True
@@ -185,16 +227,30 @@ class _FinalPreflightExecutionController:
                 "details": {"repair_class": "strategy_reset_required"},
                 "repair": {
                     "circuit": "open",
-                    "next_step": "Execute the exact preflighted query without changing it.",
+                    "next_step": "Execute the validated preflight_id without SQL or parameters.",
                 },
             },
         }
 
-    def finish_extension_batch(self) -> bool:
-        if self._execution_claimed:
-            self.clear()
-            return True
-        return False
+    def finish_extension_batch(self, outcomes: list[tuple[str, str, dict, dict]]) -> str | None:
+        if not self._execution_claimed:
+            return None
+        for _, name, arguments, outcome in outcomes:
+            if name != "query_abox" or not (
+                _query_preflight_fingerprint(arguments) == self._pending_fingerprint
+                or arguments.get("preflight_id") == self._pending_preflight_id
+            ):
+                continue
+            if outcome.get("ok"):
+                self.clear()
+                return "executed"
+            if (outcome.get("error") or {}).get("code") == "preflight_authorization_rejected":
+                self.clear()
+                return "authorization_rejected"
+            self._execution_claimed = False
+            return "backend_failed"
+        self._execution_claimed = False
+        return "backend_failed"
 
 
 class _TruncationController:
@@ -1063,14 +1119,17 @@ def _run_tool(service: OdaService, name: str, arguments: dict) -> dict:
                         arguments["recipe"], arguments["root_model"], link_path, arguments["evidence_plan"]
                     )
         elif name == "query_abox":
-            data = service.query(
-                arguments["sql"],
-                arguments.get("parameters", {}),
-                digest=arguments.get("digest", True),
-                include_refs=arguments.get("include_refs", False),
-                mode=arguments.get("mode", "execute"),
-                expected_schema_ver=arguments.get("expected_schema_ver"),
-            )
+            if arguments.get("preflight_id"):
+                data = service.query(None, preflight_id=arguments["preflight_id"])
+            else:
+                data = service.query(
+                    arguments["sql"],
+                    arguments.get("parameters", {}),
+                    digest=arguments.get("digest", True),
+                    include_refs=arguments.get("include_refs", False),
+                    mode=arguments.get("mode", "execute"),
+                    expected_schema_ver=arguments.get("expected_schema_ver"),
+                )
         elif name == "invoke_action":
             with service.admit_tool(name, mode=arguments["mode"]):
                 data = service.invoke_public_action(**arguments)
@@ -1168,12 +1227,13 @@ def _run_traced_tool(
     name: str,
     arguments: dict,
     trace: Optional[Callable[[str, dict], None]],
+    trace_arguments: dict | None = None,
 ) -> dict:
     """Run one tool with a correlated, invocation-scoped trace lifecycle."""
     if trace is not None:
         trace(
             "tool_started",
-            {"call_id": call_id, "name": name, "arguments": arguments},
+            {"call_id": call_id, "name": name, "arguments": trace_arguments or arguments},
         )
 
     service_events: list[dict] = []
@@ -1258,12 +1318,18 @@ def _complete_turn(
     outcome: Optional[dict] = None,
     attempts: Optional[list] = None,
     max_parallel_tools: Optional[int] = None,
+    require_final_evidence: bool = True,
 ) -> str:
     """Run the tool loop over *messages* until the model answers directly."""
     if max_parallel_tools is None:
         max_parallel_tools = DEFAULT_CONFIG.agent.max_parallel_tools
     failed_tools: list[dict[str, Any]] = []
     successful_query = False
+    complete_evidence_ids: set[str] = set()
+    selected_final_evidence: str | None = None
+    partial_rows: list[dict] = []
+    marker_turn_pending = False
+    extension_failures = 0
     repair_controller = _RepairController(getattr(service, "semantic_catalog", None))
     preflight_controller = _QueryPreflightController()
     final_preflight_execution_controller = _FinalPreflightExecutionController()
@@ -1273,6 +1339,8 @@ def _complete_turn(
     )
 
     def finish_with_outcome(kind: str) -> None:
+        if trace is not None and selected_final_evidence is None:
+            trace("final_evidence_missing", {"outcome": kind})
         if trace is None or not failed_tools:
             return
         status = "recovered" if kind in {"answer", "answer_after_turn_budget", "clarify", "wound_down"} else "fatal"
@@ -1296,6 +1364,18 @@ def _complete_turn(
         finish_with_outcome("incomplete_evidence")
         return _INCOMPLETE_EVIDENCE_RESPONSE
 
+    def finish_missing_final_evidence() -> str:
+        if outcome is not None:
+            outcome["kind"] = "incomplete_evidence"
+        finish_with_outcome("incomplete_evidence")
+        if partial_rows:
+            return (
+                _MISSING_FINAL_EVIDENCE_RESPONSE
+                + " Partial query rows (unverified as the final answer): "
+                + json.dumps(partial_rows, ensure_ascii=False, default=str)
+            )
+        return _MISSING_FINAL_EVIDENCE_RESPONSE
+
     def finish_incomplete_analytical_recovery() -> str:
         if outcome is not None:
             outcome["kind"] = "incomplete_evidence"
@@ -1306,6 +1386,8 @@ def _complete_turn(
     final_recovery_turn = final_regular_turn + _TRUNCATION_RECOVERY_TURNS
 
     def finish_turn_budget() -> str:
+        if require_final_evidence and successful_query and selected_final_evidence is None:
+            return finish_missing_final_evidence()
         messages.append({"role": "user", "content": WIND_DOWN_PROMPT})
         try:
             final = chat.complete(messages, [])
@@ -1320,7 +1402,7 @@ def _complete_turn(
         finish_with_outcome(kind)
         return final.content or "[no answer produced]"
 
-    for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS + 1):
+    for turn in range(max_turns + _TRUNCATION_RECOVERY_TURNS + 5):
         analytical_recovery_directive = repair_controller.next_analytical_plan_recovery_directive()
         if analytical_recovery_directive is not None:
             messages.append({"role": "user", "content": analytical_recovery_directive})
@@ -1340,7 +1422,7 @@ def _complete_turn(
                 },
             )
         try:
-            result = chat.complete(messages, TOOL_SPECS)
+            result = chat.complete(messages, AGENT_TOOL_SPECS)
         except OdaError as exc:
             if outcome is not None:
                 outcome["kind"] = "chat_error"
@@ -1369,6 +1451,8 @@ def _complete_turn(
                     outcome["kind"] = "clarify"
                 finish_with_outcome("clarify")
                 return content[len("[clarify]"):].strip()
+            if require_final_evidence and successful_query and selected_final_evidence is None:
+                return finish_missing_final_evidence()
             if outcome is not None:
                 outcome["kind"] = "answer"
             finish_with_outcome("answer")
@@ -1414,15 +1498,37 @@ def _complete_turn(
 
         guarded: list[tuple[str, str, dict, dict]] = []
         runnable: list[tuple[str, str, dict]] = []
+        authored_by_route: dict[int, dict] = {}
+        semantic_by_route: dict[int, dict] = {}
+        batch_has_query = any(name == "query_abox" for _, name, _ in parsed)
         for call_id, name, arguments in parsed:
+            if marker_turn_pending and name != "submit_final_evidence":
+                guarded.append((call_id, name, arguments, {"ok": False, "error": {
+                    "code": "repair_guard", "message": "select one complete final evidence call before answering"
+                }}))
+                continue
+            if name == "submit_final_evidence":
+                evidence_id = arguments.get("call_id")
+                valid = (
+                    not batch_has_query
+                    and isinstance(evidence_id, str)
+                    and evidence_id in complete_evidence_ids
+                    and selected_final_evidence is None
+                )
+                if valid:
+                    selected_final_evidence = evidence_id
+                guarded.append((call_id, name, arguments, {"ok": True, "data": {"call_id": evidence_id}} if valid else {"ok": False, "error": {"code": "validation_error", "message": "Final evidence must identify one successful complete query_abox execution."}}))
+                continue
             routed_arguments = preflight_controller.route(name, arguments)
+            authored_by_route[id(routed_arguments)] = arguments
+            semantic_by_route[id(routed_arguments)] = preflight_controller.semantic_arguments(routed_arguments, arguments)
             final_preflight_outcome = final_preflight_execution_controller.guard(
-                name, routed_arguments
+                name, arguments
             )
             if final_preflight_outcome is not None:
                 guarded.append((call_id, name, routed_arguments, final_preflight_outcome))
                 continue
-            guarded_outcome = repair_controller.guard(name, routed_arguments)
+            guarded_outcome = repair_controller.guard(name, arguments)
             if guarded_outcome is not None:
                 guarded.append((call_id, name, routed_arguments, guarded_outcome))
                 continue
@@ -1438,16 +1544,17 @@ def _complete_turn(
                 continue
             runnable.append((call_id, name, routed_arguments))
 
-        if final_preflight_execution_controller.finish_extension_batch():
-            final_recovery_turn += 1
-
+        order = {call_id: i for i, (call_id, _, _) in enumerate(parsed)}
         if len(runnable) == 1:
             outcomes = [
                 (
                     call_id,
                     name,
                     args,
-                    _run_traced_tool(service, call_id, name, args, trace),
+                    _run_traced_tool(
+                        service, call_id, name, args, trace,
+                        semantic_by_route[id(args)] if "preflight_id" in args else None,
+                    ),
                 )
                 for call_id, name, args in runnable
             ]
@@ -1457,7 +1564,8 @@ def _complete_turn(
             ) as pool:
                 future_map = {
                     pool.submit(
-                        _run_traced_tool, service, call_id, name, args, trace
+                        _run_traced_tool, service, call_id, name, args, trace,
+                        semantic_by_route[id(args)] if "preflight_id" in args else None,
                     ): (call_id, name, args) for call_id, name, args in runnable
                 }
                 outcomes = []
@@ -1472,25 +1580,50 @@ def _complete_turn(
             for call_id, name, arguments, outcome in guarded
         )
 
-        order = {call_id: i for i, (call_id, _, _) in enumerate(parsed)}
         outcomes.sort(key=lambda item: order[item[0]])
 
+        extension_status = final_preflight_execution_controller.finish_extension_batch(outcomes)
+        if extension_status is not None:
+            final_recovery_turn += 1
+
         for call_id, name, arguments, tool_outcome in outcomes:
-            preflight_controller.observe(name, arguments, tool_outcome)
-            if turn == final_regular_turn:
-                final_preflight_execution_controller.observe(name, arguments, tool_outcome)
-            truncation_controller.observe(name, arguments, tool_outcome)
-            analytical_plan_controller.observe(name, arguments, tool_outcome)
-            repair_controller.observe(name, arguments, tool_outcome)
+            if name == "submit_final_evidence" and tool_outcome.get("ok") and trace is not None:
+                trace("final_evidence_query", {"call_id": arguments["call_id"]})
+            authored_arguments = authored_by_route.get(id(arguments), arguments)
+            semantic_arguments = (
+                arguments if arguments.get("mode") == "validate"
+                else semantic_by_route.get(id(arguments), authored_arguments)
+            )
+            preflight_controller.observe(
+                name,
+                semantic_arguments,
+                tool_outcome,
+            )
+            if turn >= final_regular_turn:
+                final_preflight_execution_controller.observe(name, semantic_arguments, tool_outcome)
+                if (
+                    name == "query_abox"
+                    and semantic_arguments.get("mode") == "validate"
+                    and tool_outcome.get("ok")
+                ):
+                    complete_evidence_ids.clear()
+                    selected_final_evidence = None
+            truncation_controller.observe(name, semantic_arguments, tool_outcome)
+            analytical_plan_controller.observe(name, semantic_arguments, tool_outcome)
+            repair_controller.observe(name, semantic_arguments, tool_outcome)
             if (
                 name == "query_abox"
                 and arguments.get("mode", "execute") == "execute"
                 and tool_outcome.get("ok") is True
                 and not requires_truncation_recovery(
-                    arguments.get("sql"), tool_outcome.get("data")
+                    semantic_arguments.get("sql"), tool_outcome.get("data")
                 )
             ):
                 successful_query = True
+                complete_evidence_ids.add(call_id)
+                items = (tool_outcome.get("data") or {}).get("items")
+                if isinstance(items, list):
+                    partial_rows = [item for item in items[:3] if isinstance(item, dict)]
             if not tool_outcome.get("ok"):
                 error = tool_outcome.get("error") or {}
                 details = error.get("details") if isinstance(error, dict) else None
@@ -1524,10 +1657,18 @@ def _complete_turn(
                 }
             )
         if turn >= final_regular_turn:
+            if marker_turn_pending:
+                return finish_turn_budget()
+            if extension_status == "backend_failed" and extension_failures < 1:
+                extension_failures += 1
+                messages.append({"role": "user", "content": final_preflight_execution_controller.directive()})
+                continue
+            if extension_status == "authorization_rejected":
+                messages.append({"role": "user", "content": "The preflight authorization was rejected. Preflight the exact SQL again before execution."})
+                continue
             if (
-                turn == final_regular_turn
-                and final_preflight_execution_controller.pending
-                and not successful_query
+                final_preflight_execution_controller.pending
+                and extension_status != "backend_failed"
             ):
                 messages.append(
                     {"role": "user", "content": final_preflight_execution_controller.directive()}
@@ -1539,7 +1680,13 @@ def _complete_turn(
                 return finish_incomplete_analytical_recovery()
             if truncation_controller.pending:
                 return finish_incomplete_evidence()
+            if require_final_evidence and successful_query and selected_final_evidence is None:
+                marker_turn_pending = True
+                messages.append({"role": "user", "content": "Call submit_final_evidence with the successful complete query_abox call ID now."})
+                continue
             return finish_turn_budget()
+    if require_final_evidence and successful_query and selected_final_evidence is None:
+        return finish_missing_final_evidence()
     if outcome is not None:
         outcome["kind"] = "exhausted"
     finish_with_outcome("exhausted")

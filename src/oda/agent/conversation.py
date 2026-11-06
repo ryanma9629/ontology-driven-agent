@@ -68,6 +68,7 @@ class DemoAgent:
         self._max_parallel_tools = agent_config.max_parallel_tools
         self._system_prompt = system_prompt
         self._trace = trace
+        self._require_final_evidence = True
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
         self.last_grounding: dict = {}
@@ -88,6 +89,7 @@ class DemoAgent:
             outcome=outcome,
             attempts=attempts,
             max_parallel_tools=self._max_parallel_tools,
+            require_final_evidence=self._require_final_evidence,
         )
         self.last_outcome = outcome.get("kind", "unknown")
         self.last_attempts = attempts
@@ -117,6 +119,7 @@ class Conversation:
         self._max_clarifications = agent_config.max_clarifications
         self._messages: list[dict] = [{"role": "system", "content": system_prompt}]
         self._trace = trace
+        self._require_final_evidence = True
         self.last_outcome: str = ""
         self.last_attempts: list[dict] = []
         self.last_grounding: dict = {}
@@ -135,6 +138,7 @@ class Conversation:
             outcome=outcome,
             attempts=attempts,
             max_parallel_tools=self._max_parallel_tools,
+            require_final_evidence=self._require_final_evidence,
         )
         kind = outcome.get("kind", "unknown")
         if kind == "clarify":

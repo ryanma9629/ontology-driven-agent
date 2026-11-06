@@ -13,10 +13,27 @@ import json
 import httpx
 import pytest
 
-from oda.agent import ChatClient, DemoAgent, TOOL_SPECS
+from oda.agent import ChatClient, Conversation as StrictConversation, DemoAgent as StrictDemoAgent, TOOL_SPECS
 from oda.application.service import OdaService
+from oda.errors import OdaError
 from oda.abox.modeled_sql.catalog import compile_semantic_catalog
 from oda.tbox.loader import load_tbox
+
+
+class DemoAgent(StrictDemoAgent):
+    """Keep focused legacy tool-loop tests independent of final evidence selection."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._require_final_evidence = False
+
+
+class Conversation(StrictConversation):
+    """Keep focused dialogue tests independent of final evidence selection."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._require_final_evidence = False
 
 
 def _chat_client(handler) -> ChatClient:
@@ -66,10 +83,14 @@ def _content_response(text: str) -> dict:
 def _force_response_budget_truncation(service, monkeypatch, sql: str) -> None:
     """Make one execute response look like a service row-budget cap."""
     real_query = service.query
+    preflight_sql: dict[str, str] = {}
 
-    def truncated_query(query, parameters, **kwargs):
+    def truncated_query(query, parameters=None, **kwargs):
         result = real_query(query, parameters, **kwargs)
-        if kwargs.get("mode") == "execute" and query == sql:
+        if kwargs.get("mode") == "validate":
+            preflight_sql[result["preflight_id"]] = query
+        executed_sql = preflight_sql.get(kwargs.get("preflight_id"), query)
+        if kwargs.get("mode", "execute") == "execute" and executed_sql == sql:
             return {
                 **result,
                 "items": result["items"][:20],
@@ -1815,7 +1836,6 @@ def test_prompt_requires_multi_question_answers_to_cover_each_subgoal() -> None:
 
 
 def test_multi_question_turn_does_not_add_local_subgoal_checklist(service) -> None:
-    from oda.agent import Conversation
 
     seen_messages: list[list[dict]] = []
 
@@ -1873,7 +1893,6 @@ def test_agent_recalls_then_answers(service) -> None:
 
 
 def test_chat_trace_omits_system_prompt_and_decodes_embedded_json(service) -> None:
-    from oda.agent import Conversation
 
     calls = 0
     events: list[tuple[str, dict]] = []
@@ -2483,8 +2502,8 @@ def test_final_turn_preflight_refusal_winds_down_without_execution(service) -> N
     assert all(payload["service_events"] == [] for payload in query_events)
 
 
-def test_final_turn_preflight_does_not_extend_nonanalytical_query(service) -> None:
-    """Simple final-turn preflights retain the ordinary turn budget."""
+def test_final_turn_preflight_extends_single_model_query(service) -> None:
+    """Simple final-turn preflights also reserve one execution opportunity."""
     requests: list[dict] = []
     events: list[tuple[str, dict]] = []
     sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
@@ -2496,11 +2515,15 @@ def test_final_turn_preflight_does_not_extend_nonanalytical_query(service) -> No
             return httpx.Response(200, json=_tool_call_response([{
                 "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
             }]))
-        assert not any(
-            message["role"] == "user" and "Execute the exact preflighted" in message["content"]
-            for message in body["messages"]
-        )
-        return httpx.Response(200, json=_content_response("The query did not complete."))
+        if len(requests) == 2:
+            assert any(
+                message["role"] == "user" and "Execute the exact preflighted" in message["content"]
+                for message in body["messages"]
+            )
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }]))
+        return httpx.Response(200, json=_content_response("Invoice 1."))
 
     agent = DemoAgent(
         service,
@@ -2509,11 +2532,11 @@ def test_final_turn_preflight_does_not_extend_nonanalytical_query(service) -> No
         trace=lambda kind, payload: events.append((kind, payload)),
     )
 
-    assert agent.run("Show one invoice.") == "The query did not complete."
-    assert agent.last_outcome == "wound_down"
-    assert len(requests) == 2
+    assert agent.run("Show one invoice.") == "Invoice 1."
+    assert agent.last_outcome == "answer_after_turn_budget"
+    assert len(requests) == 3
     started = [payload for kind, payload in events if kind == "tool_started"]
-    assert [payload["arguments"]["mode"] for payload in started] == ["validate"]
+    assert [payload["arguments"]["mode"] for payload in started] == ["validate", "execute"]
 
 
 def test_final_turn_extension_rejects_extra_or_changed_calls(service) -> None:
@@ -3253,7 +3276,6 @@ def test_agent_survives_chat_timeout(service) -> None:
 
 
 def test_conversation_carries_history_between_turns(service) -> None:
-    from oda.agent import Conversation
 
     request_bodies: list[dict] = []
 
@@ -3278,7 +3300,6 @@ def test_conversation_carries_history_between_turns(service) -> None:
 
 
 def test_verbose_trace_reports_llm_and_tool_steps(service) -> None:
-    from oda.agent import Conversation
 
     calls: list[dict] = []
     events: list[tuple[str, dict]] = []
@@ -3387,7 +3408,6 @@ def test_public_query_trace_uses_an_allowlisted_event_dto() -> None:
 
 def test_unexpected_tool_error_is_sanitized_for_agent_and_trace() -> None:
     """Unexpected service exceptions never cross the agent's public boundary."""
-    from oda.agent import Conversation
 
     secret_dsn = "postgresql://secret-user:secret-password@db/oda"
     physical_sql = "SELECT * FROM physical_customer__do_not_publish"
@@ -3438,7 +3458,6 @@ def test_unexpected_tool_error_is_sanitized_for_agent_and_trace() -> None:
 
 def test_trace_pairs_tool_lifecycle_before_the_next_llm_request(service) -> None:
     """Tool lifecycle events belong to the current agent turn and are ordered."""
-    from oda.agent import Conversation
 
     calls = 0
     events: list[tuple[str, dict]] = []
@@ -3471,7 +3490,6 @@ def test_trace_pairs_tool_lifecycle_before_the_next_llm_request(service) -> None
 
 
 def test_trace_marks_failed_tool_as_recovered_when_turn_answers(service) -> None:
-    from oda.agent import Conversation
 
     calls = 0
     events: list[tuple[str, dict]] = []
@@ -3513,7 +3531,6 @@ def test_trace_marks_failed_tool_as_recovered_when_turn_answers(service) -> None
 
 
 def test_trace_marks_failed_tool_as_fatal_when_turn_errors(service) -> None:
-    from oda.agent import Conversation
 
     calls = 0
     events: list[tuple[str, dict]] = []
@@ -3633,7 +3650,6 @@ def test_demo_action_dispatch_forwards_canonical_preview() -> None:
 
 
 def test_conversation_reports_outcome_and_attempts(service) -> None:
-    from oda.agent import Conversation
 
     calls: list[dict] = []
 
@@ -3675,7 +3691,6 @@ def test_turn_budget_with_query_evidence_is_reported_separately(service) -> None
 
 def test_conversation_does_not_self_check_answer(service) -> None:
     """Demo answers should not carry post-hoc numeric self-check state."""
-    from oda.agent import Conversation
 
     calls = 0
 
@@ -3709,7 +3724,6 @@ def test_conversation_does_not_self_check_answer(service) -> None:
 
 
 def test_demo_agent_does_not_expose_self_check_state(service) -> None:
-    from oda.agent import Conversation
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -3723,7 +3737,6 @@ def test_demo_agent_does_not_expose_self_check_state(service) -> None:
 
 def test_conversation_clarifies_and_continues(service) -> None:
     """Ambiguous intent -> [clarify] turn -> user answer -> task continues."""
-    from oda.agent import Conversation
 
     calls = 0
 
@@ -3769,7 +3782,6 @@ def test_conversation_clarifies_and_continues(service) -> None:
 
 def test_clarify_capped_at_two(service) -> None:
     """After two clarification rounds the [clarify] output is a plain answer."""
-    from oda.agent import Conversation
 
     calls = 0
 
@@ -3804,7 +3816,6 @@ def test_one_shot_detects_clarification(service) -> None:
 
 def test_conversation_builds_grounding(service) -> None:
     """The user-facing grounding summary collects concepts/query/refs."""
-    from oda.agent import Conversation
 
     calls = 0
 
@@ -3870,7 +3881,6 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
     """
     import threading
 
-    from oda.agent import Conversation
 
     lock = threading.Lock()
     entered = 0
@@ -3933,7 +3943,6 @@ def test_parallel_tool_calls_execute_concurrently(service, monkeypatch) -> None:
 
 def test_parallel_tool_results_in_call_order(service) -> None:
     """Results are attached to their own ids, in the original call order."""
-    from oda.agent import Conversation
 
     calls = 0
 
@@ -4005,7 +4014,6 @@ def test_prompt_has_retry_rule() -> None:
 
 def test_agent_retries_after_tool_failure(service) -> None:
     """A failing tool call is followed by a corrected retry, then success."""
-    from oda.agent import Conversation
 
     calls = 0
 
@@ -4050,3 +4058,299 @@ def test_agent_retries_after_tool_failure(service) -> None:
     assert conversation.last_attempts[0]["ok"] is False
     assert conversation.last_attempts[0]["error_code"] == "validation_error"
     assert conversation.last_attempts[1]["ok"] is True
+
+
+def test_reference_agent_executes_preflight_id_and_selects_final_evidence(service, monkeypatch) -> None:
+    events: list[tuple[str, dict]] = []
+    requests: list[tuple[object, dict]] = []
+    real_query = service.query
+
+    def observe_query(sql, parameters=None, **kwargs):
+        requests.append((sql, kwargs))
+        return real_query(sql, parameters, **kwargs)
+
+    monkeypatch.setattr(service, "query", observe_query)
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="preflight"))
+        if calls == 2:
+            body = json.loads(request.content)
+            preflight = json.loads([message for message in body["messages"] if message["role"] == "tool"][-1]["content"])
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"preflight_id": preflight["data"]["preflight_id"]},
+            }], call_id="evidence"))
+        if calls == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "evidence"},
+            }], call_id="marker"))
+        return httpx.Response(200, json=_content_response("Invoice 1."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload)))
+    assert agent.run("Show one invoice") == "Invoice 1."
+    assert requests[0][0] == sql and requests[0][1]["mode"] == "validate"
+    assert requests[1][0] is None and isinstance(requests[1][1]["preflight_id"], str)
+    assert any(kind == "tool_started" and payload["call_id"] == "evidence" and payload["arguments"]["sql"] == sql for kind, payload in events)
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [{"call_id": "evidence"}]
+
+
+def test_reference_agent_marks_missing_final_evidence_when_selection_is_invalid(service) -> None:
+    events: list[tuple[str, dict]] = []
+    calls = 0
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="preflight"))
+        if calls == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="evidence"))
+        if calls == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "unknown"},
+            }]))
+        return httpx.Response(200, json=_content_response("No final evidence was obtained."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload)))
+    answer = agent.run("Show one invoice")
+    assert agent.last_outcome == "incomplete_evidence"
+    assert "could not be completed" in answer
+    assert not any(kind == "final_evidence_query" for kind, _ in events)
+    assert any(kind == "final_evidence_missing" for kind, _ in events)
+
+
+@pytest.mark.parametrize("failure_code", ["db_error", "preflight_authorization_rejected"])
+def test_reference_agent_retries_execution_or_repreflights_after_rejection(
+    service, monkeypatch, failure_code: str
+) -> None:
+    events: list[tuple[str, dict]] = []
+    requests: list[tuple[object, dict]] = []
+    real_query = service.query
+    failed = False
+
+    def flaky_query(sql, parameters=None, **kwargs):
+        nonlocal failed
+        requests.append((sql, kwargs))
+        if kwargs.get("preflight_id") and not failed:
+            failed = True
+            raise OdaError(failure_code, "synthetic execution failure")
+        return real_query(sql, parameters, **kwargs)
+
+    monkeypatch.setattr(service, "query", flaky_query)
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+    calls = 0
+    first_preflight_id: str | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls, first_preflight_id
+        calls += 1
+        if calls == 2:
+            body = json.loads(request.content)
+            preflight = json.loads([message for message in body["messages"] if message["role"] == "tool"][-1]["content"])
+            first_preflight_id = preflight["data"]["preflight_id"]
+        if calls in {1, 2, 3} or (failure_code == "preflight_authorization_rejected" and calls == 4):
+            call_id = "evidence" if calls == (4 if failure_code == "preflight_authorization_rejected" else 3) else f"query_{calls}"
+            arguments = (
+                {"preflight_id": first_preflight_id}
+                if calls == 3 and failure_code == "preflight_authorization_rejected"
+                else {"sql": sql, "parameters": {}}
+            )
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": arguments,
+            }], call_id=call_id))
+        if calls == (5 if failure_code == "preflight_authorization_rejected" else 4):
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "evidence"},
+            }], call_id="marker"))
+        return httpx.Response(200, json=_content_response("Invoice 1."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), trace=lambda kind, payload: events.append((kind, payload)))
+    assert agent.run("Show one invoice") == "Invoice 1."
+    assert agent.last_outcome == "answer"
+    modes = [kwargs.get("mode", "execute") for _, kwargs in requests]
+    assert modes == (["validate", "execute", "validate", "execute"] if failure_code == "preflight_authorization_rejected" else ["validate", "execute", "execute"])
+    assert all(sql is None for sql, kwargs in requests if kwargs.get("preflight_id"))
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [{"call_id": "evidence"}]
+
+
+@pytest.mark.parametrize("failure_code", ["db_error", "preflight_authorization_rejected"])
+def test_final_turn_preflight_survives_execution_failure_and_selects_evidence(
+    service, monkeypatch, failure_code: str
+) -> None:
+    sql = """
+        SELECT customer.country AS country, SUM(invoice.total) AS sales
+        FROM Customer AS customer
+        JOIN Invoice AS invoice ON customer.invoices = invoice
+        GROUP BY customer.country
+        ORDER BY sales DESC
+        LIMIT 10
+    """
+    events: list[tuple[str, dict]] = []
+    real_query = service.query
+    failed = False
+
+    def flaky_query(query, parameters=None, **kwargs):
+        nonlocal failed
+        if kwargs.get("preflight_id") and not failed:
+            failed = True
+            raise OdaError(failure_code, "synthetic execution failure")
+        return real_query(query, parameters, **kwargs)
+
+    monkeypatch.setattr(service, "query", flaky_query)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths", "arguments": {"concept_a": "Customer", "concept_b": "Invoice"},
+            }]))
+        if calls == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe", "arguments": {
+                    "recipe": "multi_model_aggregate", "root_model": "Customer",
+                    "link_path": ["invoices"], "evidence_plan": {
+                        "root_grain": "Customer", "final_projection_aliases": ["country", "sales"],
+                        "filters": [], "result_shape": "bounded_rows",
+                    },
+                },
+            }]))
+        last_query_turn = 6 if failure_code == "preflight_authorization_rejected" else 5
+        if calls <= last_query_turn:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="evidence" if calls == last_query_turn else f"query_{calls}"))
+        if calls == last_query_turn + 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "evidence"},
+            }], call_id="marker"))
+        return httpx.Response(200, json=_content_response("United States leads."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), max_turns=3,
+                            trace=lambda kind, payload: events.append((kind, payload)))
+    assert agent.run("Which customer country has the highest sales?") == "United States leads."
+    assert agent.last_outcome == "answer_after_turn_budget"
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [{"call_id": "evidence"}]
+
+
+def test_single_model_final_turn_requires_executed_evidence_marker(service) -> None:
+    sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+    events: list[tuple[str, dict]] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="evidence" if calls == 2 else "preflight"))
+        if calls == 3:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "evidence"},
+            }], call_id="marker"))
+        return httpx.Response(200, json=_content_response("Invoice 1."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), max_turns=1,
+                            trace=lambda kind, payload: events.append((kind, payload)))
+    assert agent.run("Show one invoice") == "Invoice 1."
+    assert agent.last_outcome == "answer_after_turn_budget"
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [{"call_id": "evidence"}]
+
+
+@pytest.mark.parametrize("sql", [
+    """SELECT i.invoice_id AS invoice_id, i.total AS total
+       FROM Invoice AS i JOIN Customer AS c ON i.customer = c
+       WHERE i.invoice_date >= CAST('2010-01-01' AS TIMESTAMP) AND c.country = 'USA'
+       ORDER BY i.total ASC LIMIT 1""",
+    """SELECT i.invoice_id AS invoice_id, c.city AS city, c.country AS country
+       FROM Invoice AS i JOIN Customer AS c ON i.customer = c
+       WHERE i.invoice_date >= CAST('2010-01-01' AS TIMESTAMP)
+       ORDER BY i.invoice_id LIMIT 10""",
+])
+def test_final_turn_completes_bird_98_119_query_shapes(service, sql: str) -> None:
+    """Final-turn execution covers ranked filtering and linked projections."""
+    events: list[tuple[str, dict]] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "find_entity_paths", "arguments": {"concept_a": "Invoice", "concept_b": "Customer"},
+            }]))
+        if calls == 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "get_modeled_sql_recipe", "arguments": {
+                    "recipe": "multi_model_aggregate", "root_model": "Invoice",
+                    "link_path": ["customer"], "evidence_plan": {
+                        "root_grain": "Invoice", "final_projection_aliases": (
+                            ["invoice_id", "total"] if "i.total AS total" in sql
+                            else ["invoice_id", "city", "country"]
+                        ),
+                        "filters": [], "result_shape": "bounded_rows",
+                    },
+                },
+            }]))
+        if calls <= 4:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": sql, "parameters": {}},
+            }], call_id="evidence" if calls == 4 else "preflight"))
+        if calls == 5:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "submit_final_evidence", "arguments": {"call_id": "evidence"},
+            }], call_id="marker"))
+        return httpx.Response(200, json=_content_response("Completed."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), max_turns=3,
+                            trace=lambda kind, payload: events.append((kind, payload)))
+    assert agent.run("Find invoices") == "Completed."
+    assert agent.last_outcome == "answer_after_turn_budget"
+    assert [payload for kind, payload in events if kind == "final_evidence_query"] == [{"call_id": "evidence"}]
+
+
+def test_final_preflight_invalidates_earlier_exploratory_evidence(service) -> None:
+    exploratory_sql = "SELECT i.invoice_id AS invoice_id FROM Invoice AS i LIMIT 1"
+    final_sql = "SELECT COUNT(i.invoice_id) AS invoice_count FROM Invoice AS i"
+    events: list[tuple[str, dict]] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            return httpx.Response(200, json=_tool_call_response([{
+                "name": "query_abox", "arguments": {"sql": exploratory_sql, "parameters": {}},
+            }], call_id="exploration" if calls == 2 else f"query_{calls}"))
+        if calls == 3:
+            return httpx.Response(200, json=_tool_call_response([
+                {"name": "query_abox", "arguments": {"sql": final_sql, "parameters": {}}},
+                {"name": "submit_final_evidence", "arguments": {"call_id": "exploration"}},
+            ], call_id="batch"))
+        return httpx.Response(200, json=_content_response("Exploratory answer."))
+
+    agent = StrictDemoAgent(service, _chat_client(handler), max_turns=3,
+                            trace=lambda kind, payload: events.append((kind, payload)))
+    answer = agent.run("How many invoices are there?")
+    assert agent.last_outcome == "incomplete_evidence"
+    assert "could not be completed" in answer
+    assert not any(kind == "final_evidence_query" for kind, _ in events)
+    assert any(
+        kind == "tool_finished"
+        and payload["name"] == "submit_final_evidence"
+        and payload["result"].get("error", {}).get("code") == "validation_error"
+        for kind, payload in events
+    )

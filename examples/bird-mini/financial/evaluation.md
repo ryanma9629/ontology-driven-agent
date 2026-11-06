@@ -80,8 +80,9 @@ incomplete analytical read.
 
 This is a deliberately narrow first version. It evaluates a single evidence
 query, not an unstructured prose answer or a result synthesized from several
-queries. A later agent protocol may introduce an explicit
-`final_evidence_query` trace marker without changing the comparison contract.
+queries. The reference Agent emits a `final_evidence_query` trace marker with
+the successful complete execution call ID. The evaluator currently uses its
+existing candidate selection rule.
 
 No successful complete execute call is `no_candidate_query`. A static
 validation failure is `validation_failed`; a physical query failure is

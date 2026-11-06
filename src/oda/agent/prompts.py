@@ -25,7 +25,8 @@ SYSTEM_PROMPT = (
     "every projection and relation, named :parameters, and Link joins in the form "
     "source.link = target_alias, regardless of which Model appears first in SQL. "
     "Before A-Box execution, preflight the exact Modeled SQL, parameters, and expected_schema_ver with "
-    "query_abox mode=validate. Execute only after a matching valid preflight; any change requires a new preflight. "
+    "query_abox mode=validate. Execute with the returned preflight_id alone; any change requires a new preflight. "
+    "After the complete answer query executes, call submit_final_evidence with its successful query_abox tool call ID before answering. "
     "A Link is not a projected Property: never SELECT, GROUP BY, or filter a Link directly. "
     "Never infer a join from similar Property names, physical foreign-key or storage names, shared "
     "values, or general domain knowledge. Never use physical table or column names, SELECT *, writes, "
@@ -88,3 +89,20 @@ WIND_DOWN_PROMPT = (
 # Keep the exported name stable for existing OpenAI-compatible clients, but
 # derive the actual function surface from the canonical tool-contract registry.
 TOOL_SPECS = demo_tool_specs()
+
+AGENT_TOOL_SPECS = [
+    *TOOL_SPECS,
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_final_evidence",
+            "description": "Mark one successful complete query_abox execution as the final answer evidence for this Agent run.",
+            "parameters": {
+                "type": "object",
+                "properties": {"call_id": {"type": "string"}},
+                "required": ["call_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
