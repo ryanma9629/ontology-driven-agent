@@ -674,13 +674,25 @@ class _AnalyticalPlanController:
         public_keys = {
             column.name for column in model.columns if column.source in key_sources
         }
-        ordered_keys = {
-            expression.this.name
-            for expression in order.expressions
-            if isinstance(expression.this, sqlglot.exp.Column)
-            and expression.this.table == root.alias_or_name
-            and expression.this.name in public_keys
+        projected_key_aliases = {
+            projection.alias: projection.this.name
+            for projection in statement.expressions
+            if isinstance(projection, sqlglot.exp.Alias)
+            and isinstance(projection.this, sqlglot.exp.Column)
+            and projection.this.table == root.alias_or_name
+            and projection.this.name in public_keys
         }
+        ordered_keys: set[str] = set()
+        for expression in order.expressions:
+            column = expression.this
+            if not isinstance(column, sqlglot.exp.Column):
+                return False
+            if column.table == root.alias_or_name and column.name in public_keys:
+                ordered_keys.add(column.name)
+            elif not column.table and column.name in projected_key_aliases:
+                ordered_keys.add(projected_key_aliases[column.name])
+            else:
+                return False
         return (
             bool(public_keys)
             and len(order.expressions) == len(ordered_keys)

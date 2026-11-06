@@ -1639,7 +1639,10 @@ def test_bird_119_ordered_linked_rows_do_not_require_an_analytical_plan(berka_ca
     assert not is_cross_model_analytical_query(sql, berka_catalog)
 
 
-def test_bird_119_year_filter_does_not_require_an_analytical_plan(berka_catalog) -> None:
+@pytest.mark.parametrize("order_by", ["account.account_id", "account_id"])
+def test_bird_119_year_filter_does_not_require_an_analytical_plan(
+    berka_catalog, order_by: str
+) -> None:
     from oda.agent.tool_runner import _AnalyticalPlanController, is_cross_model_analytical_query
 
     sql = (
@@ -1648,7 +1651,7 @@ def test_bird_119_year_filter_does_not_require_an_analytical_plan(berka_catalog)
         "JOIN District AS district ON account.servicing_district = district "
         "WHERE account.statement_frequency = :frequency "
         "AND EXTRACT(YEAR FROM account.opened_on) = :opened_year "
-        "ORDER BY account.account_id LIMIT 100"
+        f"ORDER BY {order_by} LIMIT 100"
     )
 
     blocked = _AnalyticalPlanController(berka_catalog).guard(
